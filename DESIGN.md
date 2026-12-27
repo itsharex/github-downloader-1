@@ -16,7 +16,9 @@
 | [下载任务](docs/design/downloads/light.png) | 速度、任务概览、存储三列，低矮窗口和空队列使用双卡，下方是任务列表 |
 | [我的应用](docs/design/my-apps/grid-light.png) | 中性状态汇总、筛选搜索、版本对比卡片、居中详情弹窗 |
 | [应用商城](docs/design/app-store/grid-light.png) / [快捷下载](docs/design/app-store/quick-download-light.png) | 分类侧栏、系统与架构筛选、加号添加与对勾移除、版本详情弹窗、快捷下载弹窗 |
-| [共用应用详情](docs/design/README.md#app-detail) / [浅色](docs/design/app-detail/light.png) / [深色](docs/design/app-detail/dark.png) / [窄窗口](docs/design/app-detail/narrow-light.png) | 我的应用与应用商城共用标题、页签、README 和版本下载区。仅我的应用显示「自动下载」页签 |
+| [共用应用详情](docs/design/README.md#app-detail) / [浅色](docs/design/app-detail/light.png) / [深色](docs/design/app-detail/dark.png) / [窄窗口](docs/design/app-detail/narrow-light.png) | 我的应用与应用商城共用标题、页签、README 和版本下载区 |
+| [更新日志](docs/design/README.md#release-notes) / [发行附件](docs/design/README.md#release-assets) | 两个入口共用，含译文、全部系统筛选和多选状态 |
+| [自动下载](docs/design/README.md#auto-download) | 仅我的应用显示，含已启用、无规则草稿和高级设置展开状态 |
 | [网络诊断](docs/design/diagnostics/collapsed-light.png) / [展开](docs/design/diagnostics/expanded-light.png) | 检测结论、前后对照、备用通道、高级详情 |
 | [应用设置](docs/design/settings/general-light.png) | 保留顶部主导航，设置内部使用左侧分类和右侧表单 |
 

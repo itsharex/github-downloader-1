@@ -1,7 +1,7 @@
 <!DOCTYPE html><html lang="zh-CN"><head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>自动下载 — 高级设置展开 — GitHub Downloader</title>
+  <title>OBS Studio · 自动下载（高级设置展开）— GitTrove</title>
   <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
   <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
 globalThis.tailwind = globalThis.tailwind || {};
@@ -156,598 +156,261 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
   <link href="https://fonts.googleapis.com/css2?family=Alata&amp;family=Instrument+Sans:wght@400;500;600;700&amp;family=Red+Hat+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet">
   <style>
     [hidden] { display: none !important; }
-    .custom-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
-    .custom-scroll::-webkit-scrollbar-track { background: transparent; }
-    .custom-scroll::-webkit-scrollbar-thumb { background: rgba(115, 118, 134, 0.25); border-radius: 9999px; }
-    .custom-scroll::-webkit-scrollbar-thumb:hover { background: rgba(115, 118, 134, 0.4); }
+    .gittrove-bg { background-color: #F6F8FC; }
   </style>
 </head>
-<body class="bg-light-surface-container text-light-on-surface font-body antialiased selection:bg-light-primary/15 selection:text-light-primary">
+<body class="gittrove-bg text-light-on-surface font-body antialiased selection:bg-light-primary-container selection:text-light-on-primary-container">
 
-  <!-- Desktop Window / Repository Detail Modal Shell (1280x800 Native Desktop Density) -->
-  <div class="min-h-[1024px] w-full flex items-center justify-center p-gutter-md" data-stitch-vh="min-h-[1024px]===min-h-screen">
-    <div class="w-full max-w-[1220px] bg-light-surface-container-lowest border border-light-outline-variant/70 rounded-lg shadow-sm flex flex-col overflow-hidden">
+  <div class="min-h-[1024px] max-w-[1280px] mx-auto px-6 py-5 pb-24 flex flex-col gap-4" data-stitch-vh="min-h-[1024px]===min-h-screen">
 
-      <!-- Top Repository Info Header -->
-      <header class="px-gutter-lg pt-gutter-md pb-0 border-b border-light-outline-variant/50 bg-light-surface-container-lowest">
-        <div class="flex flex-wrap items-center justify-between gap-gutter-md pb-3">
-          <!-- Left: Repo Identity & Metadata -->
-          <div class="flex items-center gap-3 min-w-0">
-            <div class="w-9 h-9 rounded-md bg-light-surface-container-low border border-light-outline-variant/60 flex items-center justify-center text-light-primary shrink-0">
-              <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M12 2L2 7l10 5 10-5-10-5z"></path>
-                <path d="M2 17l10 5 10-5"></path>
-                <path d="M2 12l10 5 10-5"></path>
-              </svg>
-            </div>
-            <div class="min-w-0">
-              <div class="flex items-center gap-2 flex-wrap">
-                <h1 data-design-text-token="headline-md" class="font-title text-headline-md text-light-on-surface">ClashMetaForAndroid</h1>
-                <span data-design-text-token="label-sm" class="font-mono text-label-sm text-light-on-surface-variant bg-light-surface-container-low border border-light-outline-variant/50 px-2 py-0.5 rounded-sm">MetaCubeX/ClashMetaForAndroid</span>
-                <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-success-container text-on-success-container">
-                  <span class="w-1.5 h-1.5 rounded-full bg-success"></span>
-                  <span data-design-text-token="label-sm" class="font-mono text-label-sm tabular-nums">v6.0.5</span>
-                </span>
-              </div>
-              <div class="flex items-center gap-3 mt-0.5 text-light-on-surface-variant">
-                <span data-design-text-token="body-sm" class="font-body text-body-sm">最新发布：2026-12-15 14:20</span>
-                <span class="text-light-outline-variant">·</span>
-                <span data-design-text-token="body-sm" class="font-body text-body-sm">共 6 个发行附件</span>
-              </div>
-            </div>
-          </div>
-
-          <!-- Right: Version Switcher, GitHub Link & Close -->
-          <div class="flex items-center gap-2 shrink-0">
-            <label for="preview-version-select" class="sr-only">切换预览版本</label>
-            <select id="preview-version-select" class="h-8 rounded-sm border border-light-outline-variant/70 bg-light-surface-container-lowest text-light-on-surface font-mono text-label-sm px-2.5 pr-7 focus:outline-none focus:ring-1 focus:ring-light-primary focus:border-light-primary cursor-pointer">
-              <option value="v6.0.5" selected>v6.0.5 (最新)</option>
-              <option value="v6.0.4">v6.0.4</option>
-              <option value="v6.0.3">v6.0.3</option>
-            </select>
-
-            <a href="#github-release" class="inline-flex items-center gap-1.5 h-8 px-3 rounded-sm border border-light-outline-variant/70 bg-light-surface-container-lowest text-light-on-surface hover:bg-light-surface-container-low transition-colors">
-              <svg class="w-3.5 h-3.5 text-light-on-surface-variant" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
-                <polyline points="15 3 21 3 21 9"></polyline>
-                <line x1="10" y1="14" x2="21" y2="3"></line>
-              </svg>
-              <span data-design-text-token="label-sm" class="font-label text-label-sm">GitHub 发布页</span>
-            </a>
-
-            <button type="button" aria-label="关闭弹窗" title="关闭" class="w-8 h-8 inline-flex items-center justify-center rounded-sm text-light-on-surface-variant hover:bg-light-surface-container-low hover:text-light-on-surface transition-colors cursor-pointer">
-              <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <line x1="18" y1="6" x2="6" y2="18"></line>
-                <line x1="6" y1="6" x2="18" y2="18"></line>
-              </svg>
-            </button>
-          </div>
+    <!-- 1. Top App Identity Header -->
+    <header class="rounded-lg bg-light-surface-container-lowest border border-light-outline-variant/65 px-5 py-4 flex flex-wrap items-center justify-between gap-4">
+      <div class="flex items-center gap-4 min-w-0">
+        <div class="w-14 h-14 rounded-lg bg-[#181B23] text-white flex items-center justify-center shrink-0 border border-black/10">
+          <svg class="w-8 h-8" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="M12 7a5 5 0 0 1 4.33 2.5"></path><path d="M7.67 14.5A5 5 0 0 1 12 7"></path><path d="M16.33 14.5A5 5 0 0 1 7.67 14.5"></path></svg>
         </div>
-
-        <!-- 4 Navigation Tabs -->
-        <nav aria-label="仓库详情选项卡" class="flex items-center gap-gutter-lg -mb-px">
-          <a href="#detail" class="py-2.5 border-b-2 border-transparent text-light-on-surface-variant hover:text-light-on-surface transition-colors">
-            <span data-design-text-token="label-lg" class="font-label text-label-lg">详情</span>
-          </a>
-          <a href="#changelog" class="py-2.5 border-b-2 border-transparent text-light-on-surface-variant hover:text-light-on-surface transition-colors">
-            <span data-design-text-token="label-lg" class="font-label text-label-lg">更新日志</span>
-          </a>
-          <a href="#assets" class="py-2.5 border-b-2 border-transparent text-light-on-surface-variant hover:text-light-on-surface transition-colors">
-            <span data-design-text-token="label-lg" class="font-label text-label-lg">发行附件</span>
-          </a>
-          <a href="#auto-download" aria-current="page" class="py-2.5 border-b-2 border-light-primary text-light-primary">
-            <span data-design-text-token="label-lg" class="font-label text-label-lg">自动下载</span>
-          </a>
-        </nav>
-      </header>
-
-      <!-- Compact Auto-Download Status Bar -->
-      <section aria-label="自动下载状态" class="px-gutter-lg py-2.5 bg-light-surface-container-low/60 border-b border-light-outline-variant/50 flex flex-wrap items-center justify-between gap-gutter-sm">
-        <div class="flex items-center gap-3 flex-wrap">
-          <button id="master-auto-toggle" data-component-id="toggle-standard-on" data-component-type="toggle" data-component-variant="standard" type="button" role="switch" aria-checked="true" aria-label="启用当前仓库自动下载" class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-light-primary bg-light-primary p-0.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary">
-            <span id="master-auto-thumb" class="pointer-events-none inline-block h-3.5 w-3.5 translate-x-4 rounded-full bg-light-on-primary shadow-sm transition-transform"></span>
-          </button>
-
-          <div class="flex items-center gap-2">
-            <span id="master-status-text" data-design-text-token="label-lg" class="font-label text-label-lg text-light-on-surface">自动下载已启用</span>
-            <span id="master-status-badge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-success-container text-on-success-container">
-              <span class="w-1.5 h-1.5 rounded-full bg-success"></span>
-              <span data-design-text-token="label-sm" class="font-label text-label-sm">运行中</span>
-            </span>
-          </div>
-
-          <span class="text-light-outline-variant">|</span>
-          <span id="enabled-rules-count" data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant tabular-nums">已启用 1 条匹配规则</span>
+        <div class="min-w-0 flex flex-col gap-1">
+          <h1 class="font-headline text-headline-lg text-light-on-surface truncate">OBS Studio</h1>
+          <p class="font-mono text-label-sm text-light-on-surface-variant flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            <span class="text-light-on-surface font-medium">obsproject/obs-studio</span>
+            <span class="text-light-outline">·</span>
+            <span class="tabular-nums">v33.0.3</span>
+            <span class="text-light-outline">·</span>
+            <span class="font-body">发布于 2026-12-18</span>
+            <span class="text-light-outline">·</span>
+            <span class="font-body">14 个发行附件</span>
+          </p>
         </div>
+      </div>
 
-        <button id="btn-open-batch" type="button" class="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-sm border border-light-outline-variant/70 bg-light-surface-container-lowest text-light-on-surface hover:bg-light-surface-container-low transition-colors cursor-pointer">
-          <svg class="w-3.5 h-3.5 text-light-primary" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-            <polyline points="7 10 12 15 17 10"></polyline>
-            <line x1="12" y1="15" x2="12" y2="3"></line>
-          </svg>
-          <span data-design-text-token="label-sm" class="font-label text-label-sm">历史批量下载</span>
+      <div class="flex flex-wrap items-center gap-2 shrink-0">
+        <div class="relative">
+          <select aria-label="切换发行版本" class="h-8 pl-3 pr-8 rounded-sm border border-light-outline-variant/75 bg-light-surface-container-lowest text-light-on-surface font-mono text-label-sm appearance-none cursor-pointer">
+            <option value="33.0.3" selected>v33.0.3 (最新)</option>
+            <option value="33.0.2">v33.0.2</option>
+          </select>
+          <svg class="w-3.5 h-3.5 text-light-on-surface-variant pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>
+        </div>
+        <a href="#github-release" class="h-8 px-3 rounded-sm border border-light-outline-variant/75 bg-light-surface-container-lowest text-light-on-surface font-label text-label-sm inline-flex items-center gap-1.5">
+          <span>GitHub 发布页</span>
+          <svg class="w-3.5 h-3.5 text-light-on-surface-variant" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>
+        </a>
+        <button type="button" class="h-8 px-3 rounded-sm border border-light-outline-variant/75 bg-light-surface-container-lowest text-light-on-surface font-label text-label-sm inline-flex items-center gap-1.5">
+          <svg class="w-3.5 h-3.5 text-light-on-surface-variant" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12a9 9 0 1 1-2.64-6.36"></path><path d="M21 3v6h-6"></path></svg>
+          <span>重新检查</span>
         </button>
-      </section>
+        <button type="button" aria-label="关闭详情" class="w-8 h-8 rounded-sm border border-light-outline-variant/75 bg-light-surface-container-lowest text-light-on-surface-variant inline-flex items-center justify-center">
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+    </header>
 
-      <!-- Main 58:42 Split Workspace -->
-      <main class="grid grid-cols-1 lg:grid-cols-12 flex-1 bg-light-surface-container-lowest">
+    <!-- 2. Detail 4-Tab Pill Navigation -->
+    <nav aria-label="详情页标签" class="flex items-center justify-between gap-4 shrink-0">
+      <div class="inline-flex items-center gap-1 p-1 rounded-full bg-light-surface-container-lowest border border-light-outline-variant/55">
+        <button type="button" class="px-4 py-1.5 rounded-full text-light-on-surface-variant font-label text-label-lg">详情</button>
+        <button type="button" class="px-4 py-1.5 rounded-full text-light-on-surface-variant font-label text-label-lg">更新日志</button>
+        <button type="button" class="px-4 py-1.5 rounded-full text-light-on-surface-variant font-label text-label-lg">发行附件</button>
+        <button type="button" aria-current="page" class="px-4 py-1.5 rounded-full bg-light-inverse-surface text-light-inverse-on-surface font-label text-label-lg">自动下载</button>
+      </div>
+    </nav>
 
-        <!-- Left Pane (~58% -> 7/12): Rules Editor, Download Strategy, Advanced Options -->
-        <section aria-label="规则与策略配置" class="lg:col-span-7 border-b lg:border-b-0 lg:border-r border-light-outline-variant/50 p-gutter-lg flex flex-col gap-5 custom-scroll">
+    <!-- 3. Top Subscription Status Bar (Unsaved Changes Indicator) -->
+    <section class="rounded-lg bg-light-surface-container-lowest border border-light-outline-variant/65 px-5 py-3.5 flex flex-wrap items-center justify-between gap-4">
+      <div class="flex flex-wrap items-center gap-3.5">
+        <label class="inline-flex items-center gap-2.5 cursor-pointer select-none">
+          <span class="relative inline-flex items-center">
+            <input type="checkbox" checked class="sr-only">
+            <span class="w-10 h-[22px] rounded-full bg-light-primary block"></span>
+            <span class="w-4 h-4 rounded-full bg-white shadow-sm absolute left-[22px]"></span>
+          </span>
+          <span class="font-title text-title-sm font-semibold text-light-on-surface">自动下载已启用</span>
+        </label>
+        <span class="text-light-outline">·</span>
+        <span class="text-[13px] text-light-on-surface-variant">当前已启用 <strong class="font-semibold text-light-on-surface tabular-nums">1</strong> 条规则</span>
+        <span class="px-2 py-0.5 rounded-xs bg-[#FFFBEB] text-[#B45309] border border-[#F59E0B]/40 font-label text-label-sm font-medium">配置存在未保存修改</span>
+      </div>
 
-          <!-- Section 1: Matching Rules Editor -->
-          <div class="flex flex-col gap-3">
-            <div class="flex items-center justify-between gap-2">
-              <div class="flex items-center gap-2">
-                <h2 data-design-text-token="title-md" class="font-title text-title-md text-light-on-surface">匹配规则</h2>
-                <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant">按规则顺序匹配 Release 附件</span>
-              </div>
-              <button id="btn-add-rule" type="button" class="inline-flex items-center gap-1 h-7 px-2.5 rounded-sm border border-light-primary/35 bg-light-primary/5 text-light-primary hover:bg-light-primary/10 transition-colors cursor-pointer">
-                <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <line x1="12" y1="5" x2="12" y2="19"></line>
-                  <line x1="5" y1="12" x2="19" y2="12"></line>
-                </svg>
-                <span data-design-text-token="label-sm" class="font-label text-label-sm">添加规则</span>
-              </button>
-            </div>
+      <button type="button" class="h-8 px-3 rounded-sm border border-light-outline-variant/75 bg-light-surface-container-lowest text-light-on-surface font-label text-label-sm inline-flex items-center gap-1.5 cursor-pointer">
+        <svg class="w-3.5 h-3.5 text-light-on-surface-variant" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+        <span>历史批量下载</span>
+      </button>
+    </section>
 
-            <!-- Rule Card 1 (Expanded) -->
-            <div id="rules-container" class="flex flex-col gap-2.5">
-              <article class="rule-card rounded-md border border-light-outline-variant/70 bg-light-surface-container-lowest overflow-hidden">
-                <!-- Rule Card Header -->
-                <div class="px-3.5 py-2.5 bg-light-surface-container-low/50 border-b border-light-outline-variant/50 flex items-center justify-between gap-2">
-                  <div class="flex items-center gap-2 min-w-0 flex-1">
-                    <button type="button" class="rule-collapse-btn w-5 h-5 inline-flex items-center justify-center rounded-sm text-light-on-surface-variant hover:text-light-on-surface cursor-pointer" aria-expanded="true" aria-label="折叠规则">
-                      <svg class="w-3.5 h-3.5 transition-transform" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
-                    </button>
-                    <input type="text" value="Android ARM64 正式版" aria-label="规则名称" class="rule-name-input bg-transparent border-0 p-0 font-title text-label-lg text-light-on-surface focus:ring-0 w-48 truncate">
-                    <span class="rule-summary hidden font-mono text-label-sm text-light-on-surface-variant truncate">格式: apk · 包含: v8a, arm64 · 排除: debug, symbols</span>
-                  </div>
+    <!-- 4. Two-Column Layout -->
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
 
-                  <div class="flex items-center gap-1.5 shrink-0">
-                    <button type="button" title="复制规则" aria-label="复制规则" class="h-6 px-2 rounded-sm text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors cursor-pointer inline-flex items-center gap-1">
-                      <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
-                      <span data-design-text-token="label-sm" class="font-label text-label-sm">复制</span>
-                    </button>
-                    <button type="button" title="删除规则" aria-label="删除规则" class="h-6 px-2 rounded-sm text-light-on-surface-variant hover:bg-light-error-container hover:text-light-on-error-container transition-colors cursor-pointer inline-flex items-center gap-1">
-                      <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path></svg>
-                      <span data-design-text-token="label-sm" class="font-label text-label-sm">删除</span>
-                    </button>
-                    <span class="text-light-outline-variant/60 mx-0.5">|</span>
-                    <button type="button" role="switch" aria-checked="true" aria-label="启用规则" class="rule-enable-toggle relative inline-flex h-4 w-7 shrink-0 cursor-pointer items-center rounded-full border border-light-primary bg-light-primary p-0.5 transition-colors">
-                      <span class="pointer-events-none inline-block h-2.5 w-2.5 translate-x-3 rounded-full bg-light-on-primary shadow-sm transition-transform"></span>
-                    </button>
-                  </div>
-                </div>
+      <!-- Left Column (~60%) -->
+      <div class="lg:col-span-7 flex flex-col gap-4">
 
-                <!-- Rule Card Body -->
-                <div class="rule-body p-3.5 flex flex-col gap-3">
-                  <!-- Match Mode -->
-                  <div class="flex items-center justify-between gap-3">
-                    <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant">匹配方式</span>
-                    <div class="inline-flex items-center p-0.5 rounded-sm bg-light-surface-container-low border border-light-outline-variant/50">
-                      <button type="button" data-mode="all" class="match-mode-btn px-2.5 py-1 rounded-sm bg-light-surface-container-lowest text-light-on-surface shadow-sm font-label text-label-sm cursor-pointer">全部匹配</button>
-                      <button type="button" data-mode="any" class="match-mode-btn px-2.5 py-1 rounded-sm text-light-on-surface-variant hover:text-light-on-surface font-label text-label-sm cursor-pointer">任意匹配</button>
-                    </div>
-                  </div>
-
-                  <!-- File Format Tag Input -->
-                  <div class="grid grid-cols-[88px_1fr] items-start gap-2.5">
-                    <label class="pt-1.5 font-label text-label-sm text-light-on-surface-variant">文件格式</label>
-                    <div class="tag-input-box min-h-[32px] px-2 py-1 rounded-sm border border-light-outline-variant/70 bg-light-surface-container-lowest flex flex-wrap items-center gap-1.5 focus-within:border-light-primary focus-within:ring-1 focus-within:ring-light-primary" data-field="ext">
-                      <span class="tag-chip inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-light-primary/10 text-light-primary font-mono text-label-sm">
-                        <span>apk</span>
-                        <button type="button" class="tag-remove hover:text-light-on-surface cursor-pointer" aria-label="移除 apk">×</button>
-                      </span>
-                      <input type="text" placeholder="输入后缀回车，如 apk、zip" class="tag-text-input flex-1 min-w-[120px] border-0 p-0 text-label-sm font-mono bg-transparent focus:ring-0 placeholder:text-light-outline/80">
-                    </div>
-                  </div>
-
-                  <!-- Include Keywords Tag Input -->
-                  <div class="grid grid-cols-[88px_1fr] items-start gap-2.5">
-                    <label class="pt-1.5 font-label text-label-sm text-light-on-surface-variant">包含关键词</label>
-                    <div class="tag-input-box min-h-[32px] px-2 py-1 rounded-sm border border-light-outline-variant/70 bg-light-surface-container-lowest flex flex-wrap items-center gap-1.5 focus-within:border-light-primary focus-within:ring-1 focus-within:ring-light-primary" data-field="include">
-                      <span class="tag-chip inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-light-surface-container text-light-on-surface font-mono text-label-sm">
-                        <span>v8a</span>
-                        <button type="button" class="tag-remove hover:text-light-error cursor-pointer" aria-label="移除 v8a">×</button>
-                      </span>
-                      <span class="tag-chip inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-light-surface-container text-light-on-surface font-mono text-label-sm">
-                        <span>arm64</span>
-                        <button type="button" class="tag-remove hover:text-light-error cursor-pointer" aria-label="移除 arm64">×</button>
-                      </span>
-                      <input type="text" placeholder="输入关键词回车..." class="tag-text-input flex-1 min-w-[120px] border-0 p-0 text-label-sm font-mono bg-transparent focus:ring-0 placeholder:text-light-outline/80">
-                    </div>
-                  </div>
-
-                  <!-- Exclude Keywords Tag Input -->
-                  <div class="grid grid-cols-[88px_1fr] items-start gap-2.5">
-                    <label class="pt-1.5 font-label text-label-sm text-light-on-surface-variant">排除关键词</label>
-                    <div class="tag-input-box min-h-[32px] px-2 py-1 rounded-sm border border-light-outline-variant/70 bg-light-surface-container-lowest flex flex-wrap items-center gap-1.5 focus-within:border-light-primary focus-within:ring-1 focus-within:ring-light-primary" data-field="exclude">
-                      <span class="tag-chip inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-light-error-container/60 text-light-on-error-container font-mono text-label-sm">
-                        <span>debug</span>
-                        <button type="button" class="tag-remove hover:bg-light-surface-container-low/50 cursor-pointer" aria-label="移除 debug">×</button>
-                      </span>
-                      <span class="tag-chip inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-light-error-container/60 text-light-on-error-container font-mono text-label-sm">
-                        <span>symbols</span>
-                        <button type="button" class="tag-remove hover:bg-light-surface-container-low/50 cursor-pointer" aria-label="移除 symbols">×</button>
-                      </span>
-                      <input type="text" placeholder="输入排除词回车..." class="tag-text-input flex-1 min-w-[120px] border-0 p-0 text-label-sm font-mono bg-transparent focus:ring-0 placeholder:text-light-outline/80">
-                    </div>
-                  </div>
-                </div>
-              </article>
-            </div>
-          </div>
-
-          <!-- Section 2: Download Strategy (Compact 2-Col Grid) -->
-          <div class="pt-3 border-t border-light-outline-variant/50 flex flex-col gap-3">
-            <h2 data-design-text-token="title-md" class="font-title text-title-md text-light-on-surface">下载策略</h2>
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2.5">
-              <div class="flex items-center justify-between gap-2 py-1">
-                <label for="sel-version-range" class="font-label text-label-sm text-light-on-surface-variant shrink-0">版本范围</label>
-                <select id="sel-version-range" class="h-8 w-40 rounded-sm border border-light-outline-variant/70 bg-light-surface-container-lowest font-label text-label-sm text-light-on-surface px-2.5 pr-7 focus:ring-1 focus:ring-light-primary focus:border-light-primary cursor-pointer">
-                  <option selected>跟随全局</option>
-                  <option>仅正式版</option>
-                  <option>包含预发布</option>
-                </select>
-              </div>
-
-              <div class="flex items-center justify-between gap-2 py-1">
-                <label for="sel-download-policy" class="font-label text-label-sm text-light-on-surface-variant shrink-0">下载策略</label>
-                <select id="sel-download-policy" class="h-8 w-40 rounded-sm border border-light-outline-variant/70 bg-light-surface-container-lowest font-label text-label-sm text-light-on-surface px-2.5 pr-7 focus:ring-1 focus:ring-light-primary focus:border-light-primary cursor-pointer">
-                  <option selected>仅最新版本</option>
-                  <option>补齐缺失版本</option>
-                </select>
-              </div>
-
-              <div class="flex items-center justify-between gap-2 py-1">
-                <label for="sel-start-scope" class="font-label text-label-sm text-light-on-surface-variant shrink-0">起始范围</label>
-                <select id="sel-start-scope" class="h-8 w-40 rounded-sm border border-light-outline-variant/70 bg-light-surface-container-lowest font-label text-label-sm text-light-on-surface px-2.5 pr-7 focus:ring-1 focus:ring-light-primary focus:border-light-primary cursor-pointer">
-                  <option selected>下次发行</option>
-                  <option>包含当前版本</option>
-                </select>
-              </div>
-
-              <div class="flex items-center justify-between gap-2 py-1">
-                <span class="font-label text-label-sm text-light-on-surface-variant">应用到当前版本</span>
-                <button type="button" role="switch" aria-checked="false" aria-label="将新规则应用到当前版本" class="inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-light-outline-variant bg-light-surface-container-highest p-0.5 transition-colors">
-                  <span class="pointer-events-none inline-block h-3.5 w-3.5 translate-x-0 rounded-full bg-light-surface-container-lowest shadow-sm transition-transform"></span>
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <!-- Section 3: Advanced Settings (Default Collapsed) -->
-          <div class="pt-3 border-t border-light-outline-variant/50">
-            <button id="btn-toggle-advanced" type="button" aria-expanded="true" class="w-full flex items-center justify-between py-1 text-left group cursor-pointer">
-              <div class="flex items-center gap-2">
-                <svg id="adv-chevron" class="w-3.5 h-3.5 text-light-on-surface-variant transition-transform rotate-90" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
-                <span data-design-text-token="label-lg" class="font-title text-label-lg text-light-on-surface">高级设置</span>
-                <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant">默认目录 · 组织方式 · 单版本限额</span>
-              </div>
-              <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-primary group-hover:underline">收起</span>
+        <!-- Section 1: 匹配规则 -->
+        <section class="rounded-lg bg-light-surface-container-lowest border border-light-outline-variant/65 p-5 flex flex-col gap-3">
+          <div class="flex items-center justify-between gap-3">
+            <h2 class="font-title text-title-md font-semibold text-light-on-surface">匹配规则</h2>
+            <button type="button" class="h-8 px-3 rounded-sm bg-light-primary text-light-on-primary font-label text-label-sm font-medium inline-flex items-center gap-1.5">
+              <span>+ 添加规则</span>
             </button>
-
-            <div id="advanced-panel" class="mt-3 pt-3 border-t border-light-outline-variant/40 flex flex-col gap-3">
-              <div class="flex items-center justify-between gap-3">
-                <span class="font-label text-label-sm text-light-on-surface-variant">默认下载目录</span>
-                <div class="flex items-center gap-2">
-                  <span class="font-mono text-label-sm text-light-on-surface bg-light-surface-container-low px-2.5 py-1 rounded-sm border border-light-outline-variant/50">全局目录 (~/Downloads/GitHub)</span>
-                  <button type="button" class="h-7 px-2.5 rounded-sm border border-light-outline-variant/70 bg-light-surface-container-lowest text-light-on-surface hover:bg-light-surface-container-low font-label text-label-sm cursor-pointer">选择文件夹...</button>
-                </div>
+          </div>
+          <div class="rounded-md border border-light-outline-variant/70 p-3.5 flex flex-col gap-2">
+            <div class="flex items-center justify-between gap-3">
+              <div class="flex items-center gap-2 min-w-0">
+                <span class="w-2 h-2 rounded-full bg-[#10B981]"></span>
+                <span class="font-medium text-[14px] text-light-on-surface truncate">Windows x64 安装包</span>
+                <span class="px-1.5 py-0.5 rounded-xs bg-[#ECFDF5] text-[#047857] font-label text-[11px] font-medium">已启用</span>
               </div>
-              <div class="flex items-center justify-between gap-3">
-                <label for="sel-dir-layout" class="font-label text-label-sm text-light-on-surface-variant">目录组织方式</label>
-                <select id="sel-dir-layout" class="h-8 w-52 rounded-sm border border-light-outline-variant/70 bg-light-surface-container-lowest font-label text-label-sm text-light-on-surface px-2.5 pr-7 cursor-pointer">
-                  <option selected>按仓库和版本组织</option>
-                  <option>按仓库组织</option>
-                  <option>平铺至根目录</option>
-                </select>
-              </div>
-              <div class="grid grid-cols-2 gap-4">
-                <div class="flex items-center justify-between gap-2">
-                  <label for="inp-max-files" class="font-label text-label-sm text-light-on-surface-variant">单版本最大文件数</label>
-                  <div class="flex items-center gap-1.5">
-                    <input id="inp-max-files" type="number" value="5" min="1" class="h-8 w-20 rounded-sm border border-light-outline-variant/70 bg-light-surface-container-lowest font-mono text-label-sm text-right px-2 tabular-nums">
-                    <span class="font-label text-label-sm text-light-on-surface-variant">个</span>
-                  </div>
-                </div>
-                <div class="flex items-center justify-between gap-2">
-                  <label for="inp-max-size" class="font-label text-label-sm text-light-on-surface-variant">单版本最大总大小</label>
-                  <div class="flex items-center gap-1.5">
-                    <input id="inp-max-size" type="number" value="512" min="1" class="h-8 w-24 rounded-sm border border-light-outline-variant/70 bg-light-surface-container-lowest font-mono text-label-sm text-right px-2 tabular-nums">
-                    <span class="font-label text-label-sm text-light-on-surface-variant">MB</span>
-                  </div>
-                </div>
+              <div class="flex items-center gap-1.5">
+                <button type="button" class="h-7 px-2.5 rounded-sm border border-light-outline-variant/70 text-light-on-surface font-label text-label-sm">编辑</button>
+                <button type="button" class="h-7 px-2.5 rounded-sm border border-light-outline-variant/70 text-light-on-surface-variant font-label text-label-sm">删除</button>
               </div>
             </div>
+            <div class="flex flex-wrap items-center gap-x-4 text-[12px] text-light-on-surface-variant">
+              <span>平台：<strong class="text-light-on-surface font-medium">Windows · x64</strong></span>
+              <span>类型：<strong class="font-mono text-light-on-surface font-medium">.exe</strong></span>
+              <span>包含：<code class="font-mono bg-light-surface-container-low px-1.5 py-0.5 rounded text-light-on-surface">Installer</code></span>
+            </div>
           </div>
-
         </section>
 
-        <!-- Right Pane (~42% -> 5/12): Live Match Preview -->
-        <aside aria-label="实时匹配预览" class="lg:col-span-5 bg-light-surface-container-low/35 p-gutter-lg flex flex-col gap-3.5 custom-scroll">
-          <!-- Preview Header -->
-          <div class="flex items-start justify-between gap-2">
-            <div>
-              <div class="flex items-center gap-2">
-                <h2 data-design-text-token="title-md" class="font-title text-title-md text-light-on-surface">实时匹配预览</h2>
-                <span class="px-1.5 py-0.5 rounded-sm bg-light-primary/10 text-light-primary font-mono text-label-sm tabular-nums">v6.0.5</span>
+        <!-- Section 2: 下载策略 -->
+        <section class="rounded-lg bg-light-surface-container-lowest border border-light-outline-variant/65 p-5 flex flex-col gap-3.5">
+          <h2 class="font-title text-title-md font-semibold text-light-on-surface">下载策略</h2>
+          <div class="grid grid-cols-1 sm:grid-cols-12 items-center gap-2 sm:gap-4">
+            <div class="sm:col-span-4">
+              <label class="block text-[13.5px] font-medium text-light-on-surface">版本范围</label>
+            </div>
+            <div class="sm:col-span-8 relative max-w-xs">
+              <select class="w-full h-9 pl-3 pr-8 rounded-sm border border-light-outline-variant/75 bg-light-surface-container-lowest text-light-on-surface text-body-sm appearance-none">
+                <option selected>仅正式版（推荐）</option>
+                <option>正式版与预发布版</option>
+              </select>
+              <svg class="w-3.5 h-3.5 text-light-on-surface-variant pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            </div>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-12 items-center gap-2 sm:gap-4">
+            <div class="sm:col-span-4">
+              <label class="block text-[13.5px] font-medium text-light-on-surface">下载范围</label>
+            </div>
+            <div class="sm:col-span-8 relative max-w-xs">
+              <select class="w-full h-9 pl-3 pr-8 rounded-sm border border-light-outline-variant/75 bg-light-surface-container-lowest text-light-on-surface text-body-sm appearance-none">
+                <option selected>仅下载最新匹配版本</option>
+                <option>下载所有新增匹配版本</option>
+              </select>
+              <svg class="w-3.5 h-3.5 text-light-on-surface-variant pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            </div>
+          </div>
+        </section>
+
+        <!-- Section 3: 高级设置 (Expanded) -->
+        <details open class="rounded-lg bg-light-surface-container-lowest border border-light-outline-variant/65 overflow-hidden">
+          <summary class="px-5 py-3.5 border-b border-light-outline-variant/50 bg-light-surface-container-low/40 flex items-center justify-between cursor-pointer select-none list-none">
+            <div class="flex items-center gap-2.5">
+              <svg class="w-4 h-4 text-light-on-surface-variant" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>
+              <span class="font-title text-title-sm font-semibold text-light-on-surface">高级设置</span>
+            </div>
+            <span class="text-label-sm text-light-on-surface-variant">收起</span>
+          </summary>
+
+          <div class="p-5 flex flex-col gap-4">
+            <!-- 默认下载目录 -->
+            <div class="grid grid-cols-1 sm:grid-cols-12 items-start gap-2 sm:gap-4">
+              <div class="sm:col-span-4 pt-1.5">
+                <label class="block text-[13.5px] font-medium text-light-on-surface">默认下载目录</label>
+                <span class="block text-[12px] text-light-on-surface-variant">独立于全局下载目录的保存路径</span>
               </div>
-              <p id="preview-summary" data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant mt-0.5 tabular-nums">
-                匹配 2 个文件 · 预计下载总大小 46.8 MB
-              </p>
+              <div class="sm:col-span-8 flex items-center gap-2">
+                <input type="text" value="C:\Users\Administrator\Downloads\GitTrove\OBS-Studio" class="flex-1 h-9 px-3 rounded-sm border border-light-outline-variant/75 bg-light-surface-container-lowest font-mono text-[12.5px] text-light-on-surface">
+                <button type="button" class="h-9 px-3 rounded-sm border border-light-outline-variant/75 bg-light-surface-container-lowest text-light-on-surface hover:bg-light-surface-container-low font-label text-label-sm shrink-0 cursor-pointer">选择目录</button>
+              </div>
             </div>
 
-            <label class="inline-flex items-center gap-1.5 cursor-pointer select-none pt-0.5">
-              <input id="chk-only-matched" type="checkbox" class="rounded-sm border-light-outline-variant text-light-primary focus:ring-light-primary w-3.5 h-3.5 cursor-pointer">
-              <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant">仅显示匹配文件</span>
+            <!-- 文件组织方式 -->
+            <div class="grid grid-cols-1 sm:grid-cols-12 items-center gap-2 sm:gap-4">
+              <div class="sm:col-span-4">
+                <label class="block text-[13.5px] font-medium text-light-on-surface">文件组织方式</label>
+                <span class="block text-[12px] text-light-on-surface-variant">自动下载附件的本地归档结构</span>
+              </div>
+              <div class="sm:col-span-8 relative max-w-xs">
+                <select class="w-full h-9 pl-3 pr-8 rounded-sm border border-light-outline-variant/75 bg-light-surface-container-lowest text-light-on-surface text-body-sm appearance-none cursor-pointer">
+                  <option selected>按版本号创建子目录</option>
+                  <option>直接保存在目标目录</option>
+                  <option>按仓库名称归档</option>
+                </select>
+                <svg class="w-3.5 h-3.5 text-light-on-surface-variant pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>
+              </div>
+            </div>
+
+            <!-- 单版本下载限额 -->
+            <div class="grid grid-cols-1 sm:grid-cols-12 items-center gap-2 sm:gap-4">
+              <div class="sm:col-span-4">
+                <label class="block text-[13.5px] font-medium text-light-on-surface">单版本下载限额</label>
+                <span class="block text-[12px] text-light-on-surface-variant">防止规则过宽时一次下载过多文件</span>
+              </div>
+              <div class="sm:col-span-8 flex items-center gap-2 max-w-xs">
+                <input type="number" value="3" min="1" max="20" class="w-24 h-9 px-3 rounded-sm border border-light-outline-variant/75 bg-light-surface-container-lowest font-mono text-body-sm text-light-on-surface tabular-nums">
+                <span class="text-[12.5px] text-light-on-surface-variant">个文件 / 版本</span>
+              </div>
+            </div>
+          </div>
+        </details>
+
+      </div>
+
+      <!-- Right Column (~40%): Live Match Preview -->
+      <aside class="lg:col-span-5 rounded-lg bg-light-surface-container-lowest border border-light-outline-variant/65 overflow-hidden flex flex-col">
+        <div class="px-5 py-4 border-b border-light-outline-variant/50 bg-light-surface-container-low/40 flex flex-col gap-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <h2 class="font-title text-title-md font-semibold text-light-on-surface">实时匹配预览</h2>
+            <span class="font-mono text-label-sm text-light-on-surface-variant">预览版本：v33.0.3</span>
+          </div>
+          <div class="flex items-center justify-between gap-2 text-[12.5px]">
+            <label class="inline-flex items-center gap-1.5 text-light-on-surface cursor-pointer select-none">
+              <input type="checkbox" checked class="rounded-xs border-light-outline-variant text-light-primary">
+              <span>只看匹配项</span>
             </label>
+            <span class="text-light-on-surface-variant tabular-nums">已匹配 <strong class="text-[#047857] font-semibold">1</strong> / 14 个文件</span>
           </div>
-
-          <!-- Compact Asset List -->
-          <div id="preview-list" class="flex flex-col divide-y divide-light-outline-variant/45 border border-light-outline-variant/60 rounded-md bg-light-surface-container-lowest overflow-hidden">
-
-            <!-- Matched Item 1 -->
-            <div class="preview-row px-3 py-2.5 flex items-center justify-between gap-2.5 bg-success-container/20" data-matched="true">
-              <div class="flex items-center gap-2.5 min-w-0">
-                <svg class="w-4 h-4 text-success shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                  <polyline points="14 2 14 8 20 8"></polyline>
-                </svg>
-                <div class="min-w-0">
-                  <p class="font-mono text-label-sm text-light-on-surface truncate">cmfa-2.11.5-meta-arm64-v8a-release.apk</p>
-                  <span class="font-mono text-label-sm text-light-on-surface-variant tabular-nums">24.6 MB</span>
-                </div>
-              </div>
-              <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-success-container text-on-success-container font-label text-label-sm shrink-0">
-                <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                已匹配
-              </span>
-            </div>
-
-            <!-- Matched Item 2 -->
-            <div class="preview-row px-3 py-2.5 flex items-center justify-between gap-2.5 bg-success-container/20" data-matched="true">
-              <div class="flex items-center gap-2.5 min-w-0">
-                <svg class="w-4 h-4 text-success shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                  <polyline points="14 2 14 8 20 8"></polyline>
-                </svg>
-                <div class="min-w-0">
-                  <p class="font-mono text-label-sm text-light-on-surface truncate">cmfa-2.11.5-foss-arm64-v8a-release.apk</p>
-                  <span class="font-mono text-label-sm text-light-on-surface-variant tabular-nums">22.2 MB</span>
-                </div>
-              </div>
-              <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-success-container text-on-success-container font-label text-label-sm shrink-0">
-                <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                已匹配
-              </span>
-            </div>
-
-            <!-- Unmatched Item 1 (Expanded Reason Example) -->
-            <div class="preview-row px-3 py-2.5 flex flex-col gap-1.5 bg-light-surface-container-low/40 hover:bg-light-surface-container-low/70 cursor-pointer transition-opacity" data-matched="false">
-              <div class="flex items-center justify-between gap-2.5">
-                <div class="flex items-center gap-2.5 min-w-0">
-                  <svg class="w-4 h-4 text-light-outline shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                    <polyline points="14 2 14 8 20 8"></polyline>
-                  </svg>
-                  <div class="min-w-0">
-                    <p class="font-mono text-label-sm text-light-on-surface-variant truncate">cmfa-2.11.5-meta-arm64-v8a-debug.apk</p>
-                    <span class="font-mono text-label-sm text-light-on-surface-variant tabular-nums">26.4 MB</span>
-                  </div>
-                </div>
-                <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-light-surface-container text-light-on-surface-variant font-label text-label-sm shrink-0">
-                  未匹配
-                </span>
-              </div>
-              <p class="reason-text pl-6 font-body text-label-sm text-light-error">
-                未匹配原因：命中排除关键词 “debug”
-              </p>
-            </div>
-
-            <!-- Unmatched Item 2 -->
-            <div class="preview-row px-3 py-2.5 flex flex-col gap-1.5 bg-light-surface-container-low/40 hover:bg-light-surface-container-low/70 cursor-pointer transition-opacity" data-matched="false">
-              <div class="flex items-center justify-between gap-2.5">
-                <div class="flex items-center gap-2.5 min-w-0">
-                  <svg class="w-4 h-4 text-light-outline shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                    <polyline points="14 2 14 8 20 8"></polyline>
-                  </svg>
-                  <div class="min-w-0">
-                    <p class="font-mono text-label-sm text-light-on-surface-variant truncate">cmfa-2.11.5-meta-armeabi-v7a-release.apk</p>
-                    <span class="font-mono text-label-sm text-light-on-surface-variant tabular-nums">21.8 MB</span>
-                  </div>
-                </div>
-                <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-light-surface-container text-light-on-surface-variant font-label text-label-sm shrink-0">
-                  未匹配
-                </span>
-              </div>
-              <p class="reason-text hidden pl-6 font-body text-label-sm text-light-on-surface-variant">
-                未匹配原因：缺少包含关键词 “v8a”、“arm64”
-              </p>
-            </div>
-
-            <!-- Unmatched Item 3 -->
-            <div class="preview-row px-3 py-2.5 flex flex-col gap-1.5 bg-light-surface-container-low/40 hover:bg-light-surface-container-low/70 cursor-pointer transition-opacity" data-matched="false">
-              <div class="flex items-center justify-between gap-2.5">
-                <div class="flex items-center gap-2.5 min-w-0">
-                  <svg class="w-4 h-4 text-light-outline shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                    <polyline points="14 2 14 8 20 8"></polyline>
-                  </svg>
-                  <div class="min-w-0">
-                    <p class="font-mono text-label-sm text-light-on-surface-variant truncate">cmfa-2.11.5-meta-universal-release.apk</p>
-                    <span class="font-mono text-label-sm text-light-on-surface-variant tabular-nums">48.1 MB</span>
-                  </div>
-                </div>
-                <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-light-surface-container text-light-on-surface-variant font-label text-label-sm shrink-0">
-                  未匹配
-                </span>
-              </div>
-              <p class="reason-text hidden pl-6 font-body text-label-sm text-light-on-surface-variant">
-                未匹配原因：缺少包含关键词 “v8a”、“arm64”
-              </p>
-            </div>
-
-            <!-- Unmatched Item 4 -->
-            <div class="preview-row px-3 py-2.5 flex flex-col gap-1.5 bg-light-surface-container-low/40 hover:bg-light-surface-container-low/70 cursor-pointer transition-opacity" data-matched="false">
-              <div class="flex items-center justify-between gap-2.5">
-                <div class="flex items-center gap-2.5 min-w-0">
-                  <svg class="w-4 h-4 text-light-outline shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path>
-                  </svg>
-                  <div class="min-w-0">
-                    <p class="font-mono text-label-sm text-light-on-surface-variant truncate">cmfa-2.11.5-native-symbols.zip</p>
-                    <span class="font-mono text-label-sm text-light-on-surface-variant tabular-nums">64.2 MB</span>
-                  </div>
-                </div>
-                <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-light-surface-container text-light-on-surface-variant font-label text-label-sm shrink-0">
-                  未匹配
-                </span>
-              </div>
-              <p class="reason-text hidden pl-6 font-body text-label-sm text-light-on-surface-variant">
-                未匹配原因：文件格式不符合（需 apk）且命中排除词 “symbols”
-              </p>
-            </div>
-          </div>
-
-          <p data-design-text-token="label-sm" class="font-body text-label-sm text-light-on-surface-variant">
-            提示：点击任意未匹配文件行可展开查看未匹配原因。
-          </p>
-        </aside>
-      </main>
-
-      <!-- Bottom Fixed Action Bar -->
-      <footer class="px-gutter-lg py-3 border-t border-light-outline-variant/60 bg-light-surface-container-low/50 flex flex-wrap items-center justify-between gap-gutter-sm">
-        <div class="flex items-center gap-2">
-          <span class="w-2 h-2 rounded-full bg-warning"></span>
-          <span id="footer-status" data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant tabular-nums">
-            有未保存的更改 · 1 条启用规则预计匹配 2 个文件 (46.8 MB)
-          </span>
         </div>
 
-        <div class="flex items-center gap-2">
-          <button type="button" class="h-8 px-3.5 rounded-sm border border-light-outline-variant/70 bg-light-surface-container-lowest text-light-on-surface hover:bg-light-surface-container-low font-label text-label-sm transition-colors cursor-pointer">
-            取消
-          </button>
-          <button id="btn-save-settings" type="button" class="h-8 px-4 rounded-sm bg-light-primary text-light-on-primary hover:opacity-95 font-label text-label-sm shadow-sm transition-opacity cursor-pointer">
-            保存设置
-          </button>
+        <div class="divide-y divide-light-outline-variant/45">
+          <div class="px-4 py-3 flex items-start justify-between gap-3 bg-[#ECFDF5]/40">
+            <div class="min-w-0">
+              <p class="font-mono text-[12.5px] font-medium text-light-on-surface break-all">OBS-Studio-33.0.3-Windows-x64-Installer.exe</p>
+              <p class="text-[11.5px] text-light-on-surface-variant mt-0.5 flex flex-wrap items-center gap-x-2">
+                <span class="font-mono tabular-nums">184.8 MiB</span>
+                <span>·</span>
+                <span class="text-[#047857]">命中规则：Windows x64 安装包</span>
+              </p>
+            </div>
+            <span class="px-2 py-0.5 rounded-xs bg-[#ECFDF5] text-[#047857] border border-[#10B981]/30 font-label text-[11px] font-medium shrink-0">已匹配</span>
+          </div>
         </div>
-      </footer>
+
+        <div class="px-4 py-2.5 border-t border-light-outline-variant/50 bg-light-surface-container-low/40 text-[11.5px] text-light-on-surface-variant">
+          提示：预览仅用于验证规则对当前版本附件的匹配效果，不会自动创建下载任务。
+        </div>
+      </aside>
+
     </div>
   </div>
 
-  <script>
-    (function () {
-      // Master toggle -> updates Save button text ("保存设置" vs "保存草稿")
-      const masterToggle = document.getElementById('master-auto-toggle');
-      const masterThumb = document.getElementById('master-auto-thumb');
-      const masterStatusText = document.getElementById('master-status-text');
-      const masterStatusBadge = document.getElementById('master-status-badge');
-      const saveBtn = document.getElementById('btn-save-settings');
+  <!-- Fixed Bottom Status & Action Bar (Unsaved Changes) -->
+  <div class="fixed bottom-0 inset-x-0 bg-light-surface-container-lowest border-t border-light-outline-variant/75 px-6 py-3">
+    <div class="max-w-[1280px] mx-auto flex flex-wrap items-center justify-between gap-4">
+      <div class="flex items-center gap-2 text-[13px] text-[#B45309]">
+        <span class="w-2 h-2 rounded-full bg-[#F59E0B]"></span>
+        <span>配置存在未保存修改，请保存以应用新的高级设置。</span>
+      </div>
+      <div class="flex items-center gap-2.5">
+        <button type="button" class="h-9 px-3.5 rounded-sm border border-light-outline-variant/75 bg-light-surface-container-lowest text-light-on-surface hover:bg-light-surface-container-low font-label text-label-sm cursor-pointer">
+          取消
+        </button>
+        <button type="button" class="h-9 px-4 rounded-sm bg-light-primary text-light-on-primary hover:opacity-95 font-label text-label-sm font-medium cursor-pointer">
+          保存配置
+        </button>
+      </div>
+    </div>
+  </div>
 
-      if (masterToggle) {
-        masterToggle.addEventListener('click', function () {
-          const isOn = masterToggle.getAttribute('aria-checked') === 'true';
-          masterToggle.setAttribute('aria-checked', String(!isOn));
-          if (isOn) {
-            masterToggle.classList.remove('bg-light-primary', 'border-light-primary');
-            masterToggle.classList.add('bg-light-surface-container-highest', 'border-light-outline-variant');
-            masterThumb.classList.remove('translate-x-4', 'bg-light-on-primary');
-            masterThumb.classList.add('translate-x-0', 'bg-light-surface-container-lowest');
-            masterStatusText.textContent = '自动下载已停用（草稿模式）';
-            masterStatusBadge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-light-outline"></span><span class="font-label text-label-sm">已停用</span>';
-            masterStatusBadge.className = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-light-surface-container text-light-on-surface-variant';
-            saveBtn.textContent = '保存草稿';
-          } else {
-            masterToggle.classList.add('bg-light-primary', 'border-light-primary');
-            masterToggle.classList.remove('bg-light-surface-container-highest', 'border-light-outline-variant');
-            masterThumb.classList.add('translate-x-4', 'bg-light-on-primary');
-            masterThumb.classList.remove('translate-x-0', 'bg-light-surface-container-lowest');
-            masterStatusText.textContent = '自动下载已启用';
-            masterStatusBadge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-success"></span><span class="font-label text-label-sm">运行中</span>';
-            masterStatusBadge.className = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-success-container text-on-success-container';
-            saveBtn.textContent = '保存设置';
-          }
-        });
-      }
-
-      // Collapse/expand rule card
-      document.querySelectorAll('.rule-collapse-btn').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          const card = btn.closest('.rule-card');
-          const body = card.querySelector('.rule-body');
-          const summary = card.querySelector('.rule-summary');
-          const expanded = btn.getAttribute('aria-expanded') === 'true';
-          btn.setAttribute('aria-expanded', String(!expanded));
-          body.hidden = expanded;
-          summary.classList.toggle('hidden', !expanded);
-          btn.querySelector('svg').classList.toggle('-rotate-90', expanded);
-        });
-      });
-
-      // Only show matched files toggle
-      const onlyMatched = document.getElementById('chk-only-matched');
-      if (onlyMatched) {
-        onlyMatched.addEventListener('change', function () {
-          document.querySelectorAll('.preview-row[data-matched="false"]').forEach(function (row) {
-            row.hidden = onlyMatched.checked;
-          });
-        });
-      }
-
-      // Click unmatched row to toggle reason
-      document.querySelectorAll('.preview-row[data-matched="false"]').forEach(function (row) {
-        row.addEventListener('click', function () {
-          const reason = row.querySelector('.reason-text');
-          if (reason) reason.classList.toggle('hidden');
-        });
-      });
-
-      // Advanced settings toggle
-      const advBtn = document.getElementById('btn-toggle-advanced');
-      const advPanel = document.getElementById('advanced-panel');
-      const advChevron = document.getElementById('adv-chevron');
-      if (advBtn && advPanel) {
-        advBtn.addEventListener('click', function () {
-          const open = advBtn.getAttribute('aria-expanded') === 'true';
-          advBtn.setAttribute('aria-expanded', String(!open));
-          advPanel.hidden = open;
-          advChevron.classList.toggle('rotate-90', !open);
-        });
-      }
-
-      // Tag input remove & Enter to add
-      document.querySelectorAll('.tag-input-box').forEach(function (box) {
-        box.addEventListener('click', function (e) {
-          if (e.target.classList.contains('tag-remove')) {
-            e.target.closest('.tag-chip').remove();
-          }
-        });
-        const input = box.querySelector('.tag-text-input');
-        if (input) {
-          input.addEventListener('keydown', function (e) {
-            if (e.key === 'Enter' && input.value.trim()) {
-              e.preventDefault();
-              const val = input.value.trim();
-              const chip = document.createElement('span');
-              const isErr = box.dataset.field === 'exclude';
-              const isExt = box.dataset.field === 'ext';
-              chip.className = 'tag-chip inline-flex items-center gap-1 px-2 py-0.5 rounded-sm font-mono text-label-sm ' +
-                (isErr ? 'bg-light-error-container/60 text-light-on-error-container' : (isExt ? 'bg-light-primary/10 text-light-primary' : 'bg-light-surface-container text-light-on-surface'));
-              chip.innerHTML = '<span></span><button type="button" class="tag-remove hover:bg-light-surface-container-low/50 cursor-pointer" aria-label="移除">×</button>';
-              chip.querySelector('span').textContent = val;
-              box.insertBefore(chip, input);
-              input.value = '';
-            }
-          });
-        }
-      });
-    })();
-  </script>
 
 
 </body></html>

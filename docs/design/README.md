@@ -2,7 +2,7 @@
 
 **这里的 PNG 是桌面端视觉验收基准。** 按[设计基准](../../DESIGN.md)选择对应稿件，先看 PNG，再查同名 HTML。截图与 HTML 有出入时以 PNG 的可见结果为准。Windows 和 macOS 的标题栏分别看下方平台稿，导航顺序以[当前规范](../2026-12-13-ui-design.md)为准。顶部胶囊默认六项，「我的应用」在首位，「应用商城」在第二位，关闭软件推荐后隐藏商城。
 
-共 42 组桌面 Stitch 稿，含 25 组原稿、5 组[共用应用详情](#app-detail)、9 组[我的应用 / 自动下载](#auto-download)和 3 组[应用商城](#app-store)补充稿。每组 HTML 和 PNG 在同一目录下，只有扩展名不同。点击截图查看原图，点击 HTML 查看对应源码。表中「—」表示本次未提供该主题。GitHub 账号与收藏的 MyGo 离屏截图单独列出，不计入配对数。
+共 44 组桌面 Stitch 稿，含 25 组原稿、5 组[应用详情](#app-detail)、3 组[更新日志](#release-notes)、4 组[发行附件](#release-assets)、4 组[自动下载](#auto-download)和 3 组[应用商城](#app-store)补充稿。每组 HTML 和 PNG 在同一目录下，只有扩展名不同。点击截图查看原图，点击 HTML 查看对应源码。表中「—」表示本次未提供该主题。GitHub 账号与收藏的 MyGo 离屏截图单独列出，不计入配对数。
 
 浏览器预览可能依赖 Tailwind CDN 与 Google Fonts。MyGo 不加载这些在线资源。原生适配按 [UI 设计规范](../2026-12-13-ui-design.md) 执行，[Stitch 设计说明](github_accelerator_glassmorphism_design_system.md)用于查阅视觉变量。功能范围和实际取数见[产品需求](../2026-12-11-product-requirements.md)和[数据盘点](../2026-12-12-ui-data-inventory.md)。
 
@@ -21,7 +21,7 @@
 
 ## 我的应用与应用商城共用详情
 
-2026-12-26 更新。两个入口共用以下 5 组设计稿。PNG 展示「我的应用」的完整页签。**应用商城只去掉「自动下载」**，保留「详情」「更新日志」「发行附件」，不为缺少的页签留空。软件介绍和版本下载区都在「详情」内。
+2026-12-26 更新。两个入口共用「详情」「更新日志」「发行附件」共 12 组设计稿。下表为「详情」页签的 5 组。PNG 展示「我的应用」的完整页签。**应用商城只去掉「自动下载」**，保留「详情」「更新日志」「发行附件」，不为缺少的页签留空。软件介绍和版本下载区都在「详情」内。
 
 | 窗口或状态 | 原图 | 设计要点 | 我的应用 | 应用商城 |
 | --- | --- | --- | --- | --- |
@@ -31,25 +31,45 @@
 | 中文译文，浅色 | [<img src="app-detail/readme-translated-light.png" alt="中文译文，浅色" width="220">](app-detail/readme-translated-light.png) | 切换原文与中文译文 | [HTML](app-detail/readme-translated-light.html) | [HTML](app-detail/readme-translated-light.html?app-store) |
 | 异常与重试，浅色 | [<img src="app-detail/readme-error-light.png" alt="异常与重试，浅色" width="220">](app-detail/readme-error-light.png) | 翻译失败时保留原文，图片可单独重试 | [HTML](app-detail/readme-error-light.html) | [HTML](app-detail/readme-error-light.html?app-store) |
 
-本地打开同一份 HTML 时，地址末尾加上 `?app-store` 即可预览商城。异常稿右上角的预览按钮可切换到 README 加载失败状态，仅用于演示。
+三个共用页签均可在 HTML 地址末尾加上 `?app-store` 预览商城。异常稿右上角的预览按钮可切换到 README 加载失败状态，仅用于演示。
+
+<a id="release-notes"></a>
+
+## 更新日志
+
+「我的应用」和「应用商城」共用。浅色原文的 HTML 可预览原文、翻译中、翻译失败、暂无更新日志、加载中和加载失败。状态选择器仅用于设计预览。
+
+| 状态 | 原图 | 设计要点 | 我的应用 | 应用商城 |
+| --- | --- | --- | --- | --- |
+| 原文，浅色 | [<img src="app-detail/release-notes/light.png" alt="更新日志，原文，浅色" width="220">](app-detail/release-notes/light.png) | 正文、引用、表格和代码块，可切换加载与翻译状态 | [HTML](app-detail/release-notes/light.html) | [HTML](app-detail/release-notes/light.html?app-store) |
+| 原文，深色 | [<img src="app-detail/release-notes/dark.png" alt="更新日志，原文，深色" width="220">](app-detail/release-notes/dark.png) | 深色正文、缓存时间和原始发行日志链接 | [HTML](app-detail/release-notes/dark.html) | [HTML](app-detail/release-notes/dark.html?app-store) |
+| 译文，浅色 | [<img src="app-detail/release-notes/translated-light.png" alt="更新日志，译文，浅色" width="220">](app-detail/release-notes/translated-light.png) | 翻译完成后切换原文与中文译文 | [HTML](app-detail/release-notes/translated-light.html) | [HTML](app-detail/release-notes/translated-light.html?app-store) |
+
+<a id="release-assets"></a>
+
+## 发行附件
+
+「我的应用」和「应用商城」共用。常规视图按当前设备筛选，全部系统和多选模式分别见下表。
+
+| 状态 | 原图 | 设计要点 | 我的应用 | 应用商城 |
+| --- | --- | --- | --- | --- |
+| 当前设备，浅色 | [<img src="app-detail/release-assets/light.png" alt="发行附件，当前设备，浅色" width="220">](app-detail/release-assets/light.png) | 按系统与架构筛选，显示推荐下载、进度和任务状态 | [HTML](app-detail/release-assets/light.html) | [HTML](app-detail/release-assets/light.html?app-store) |
+| 当前设备，深色 | [<img src="app-detail/release-assets/dark.png" alt="发行附件，当前设备，深色" width="220">](app-detail/release-assets/dark.png) | 深色推荐区、其他发行包和折叠分组 | [HTML](app-detail/release-assets/dark.html) | [HTML](app-detail/release-assets/dark.html?app-store) |
+| 全部系统，浅色 | [<img src="app-detail/release-assets/all-platforms-light.png" alt="发行附件，全部系统，浅色" width="220">](app-detail/release-assets/all-platforms-light.png) | 显示所有系统与架构的文件，保留本机推荐 | [HTML](app-detail/release-assets/all-platforms-light.html) | [HTML](app-detail/release-assets/all-platforms-light.html?app-store) |
+| 多选，浅色 | [<img src="app-detail/release-assets/multi-select-light.png" alt="发行附件，多选，浅色" width="220">](app-detail/release-assets/multi-select-light.png) | 勾选附件，在底栏汇总已选数量、大小并批量下载 | [HTML](app-detail/release-assets/multi-select-light.html) | [HTML](app-detail/release-assets/multi-select-light.html?app-store) |
 
 <a id="auto-download"></a>
 
 ## 我的应用 / 自动下载
 
-2026-12-16 补充稿，仅用于「我的应用」中「自动下载」页签的内容和弹窗，外层标题与页签以[共用详情稿](#app-detail)为准。部分弹窗沿用了底层页面的 HTML 标题，按弹窗内容和选中状态区分。
+仅「我的应用」显示此页签。以下 4 组新稿覆盖已启用、停用草稿和高级设置。规则推导和历史批量下载弹窗未提供新稿，交互见[自动下载规范](../2026-12-13-ui-design.md#2026-12-15-发行版订阅与自动下载)。
 
-| 功能 | 浅色预览 | 界面状态 | 源码 |
+| 状态 | 原图 | 设计要点 | 源码 |
 | --- | --- | --- | --- |
-| 匹配规则 | [<img src="my-apps/auto-download/single-rule-light.png" alt="单条规则展开，浅色" width="220">](my-apps/auto-download/single-rule-light.png) | **单条规则展开**<br>已生效，匹配 2 个文件，共 46.8 MB | [HTML](my-apps/auto-download/single-rule-light.html) |
-| 匹配规则 | [<img src="my-apps/auto-download/multiple-rules-collapsed-light.png" alt="多条规则收起，浅色" width="220">](my-apps/auto-download/multiple-rules-collapsed-light.png) | **多条规则收起**<br>3 条规则中启用 2 条，匹配 3 个文件 | [HTML](my-apps/auto-download/multiple-rules-collapsed-light.html) |
-| 下载策略 | [<img src="my-apps/auto-download/advanced-expanded-light.png" alt="高级设置展开，浅色" width="220">](my-apps/auto-download/advanced-expanded-light.png) | **高级设置展开**<br>显示下载目录、目录组织方式和单版本限额 | [HTML](my-apps/auto-download/advanced-expanded-light.html) |
-| 匹配预览 | [<img src="my-apps/auto-download/no-match-light.png" alt="没有匹配文件，浅色" width="220">](my-apps/auto-download/no-match-light.png) | **没有匹配文件**<br>筛选 `ipa`，显示文件格式不符的原因 | [HTML](my-apps/auto-download/no-match-light.html) |
-| 生成规则 | [<img src="my-apps/auto-download/select-assets-light.png" alt="选择发行附件，浅色" width="220">](my-apps/auto-download/select-assets-light.png) | **选择发行附件**<br>从 6 个附件中勾选 2 个 ARM64 安装包 | [HTML](my-apps/auto-download/select-assets-light.html) |
-| 推导规则 | [<img src="my-apps/auto-download/rule-preview-a-light.png" alt="方案 A，精确架构匹配，浅色" width="220">](my-apps/auto-download/rule-preview-a-light.png) | **方案 A，精确架构匹配**<br>最近 4 个版本的匹配数量均符合预期 | [HTML](my-apps/auto-download/rule-preview-a-light.html) |
-| 推导规则 | [<img src="my-apps/auto-download/rule-preview-b-light.png" alt="方案 B，仅正式版过滤，浅色" width="220">](my-apps/auto-download/rule-preview-b-light.png) | **方案 B，仅正式版过滤**<br>额外匹配 2 个文件，历史验证已完成 3/4，详情展开 | [HTML](my-apps/auto-download/rule-preview-b-light.html) |
-| 推导规则 | [<img src="my-apps/auto-download/rule-preview-custom-light.png" alt="自定义规则，浅色" width="220">](my-apps/auto-download/rule-preview-custom-light.png) | **自定义规则**<br>新增 `meta` 关键词后遗漏 1 个文件，显示调整建议 | [HTML](my-apps/auto-download/rule-preview-custom-light.html) |
-| 历史批量下载 | [<img src="my-apps/auto-download/history-batch-light.png" alt="选择历史版本，浅色" width="220">](my-apps/auto-download/history-batch-light.png) | **选择历史版本**<br>已选 3 个版本，共 6 个附件，预计 139.3 MB | [HTML](my-apps/auto-download/history-batch-light.html) |
+| 已启用，浅色 | [<img src="my-apps/auto-download/light.png" alt="我的应用 / 自动下载，已启用，浅色" width="220">](my-apps/auto-download/light.png) | 两条规则、下载策略、实时匹配预览与已保存状态 | [HTML](my-apps/auto-download/light.html) |
+| 已启用，深色 | [<img src="my-apps/auto-download/dark.png" alt="我的应用 / 自动下载，已启用，深色" width="220">](my-apps/auto-download/dark.png) | 深色规则列表、下载策略和匹配预览 | [HTML](my-apps/auto-download/dark.html) |
+| 无规则草稿，浅色 | [<img src="my-apps/auto-download/empty-draft-light.png" alt="我的应用 / 自动下载，无规则草稿，浅色" width="220">](my-apps/auto-download/empty-draft-light.png) | 自动下载停用，展示创建规则入口和空预览 | [HTML](my-apps/auto-download/empty-draft-light.html) |
+| 高级设置展开，浅色 | [<img src="my-apps/auto-download/advanced-expanded-light.png" alt="我的应用 / 自动下载，高级设置展开，浅色" width="220">](my-apps/auto-download/advanced-expanded-light.png) | 下载目录、文件组织方式、单版本限额与未保存提示 | [HTML](my-apps/auto-download/advanced-expanded-light.html) |
 
 <a id="app-store"></a>
 
@@ -101,7 +121,7 @@
 <details>
 <summary>原始文件对照表</summary>
 
-共用详情稿的原始路径相对于 `stitch_gittrove/`，其余路径相对于 `docs/design/`。原始 HTML 均名为 `code.html`，截图按实际页面、主题、展开状态和窗口按钮归类。
+「详情」页签的 5 组原始路径相对于 `stitch_gittrove/`。更新日志、发行附件和自动下载来自 `stitch_gittrove (1)/`，表中保留这次导出的目录名。其余路径相对于 `docs/design/`。原始 HTML 均名为 `code.html`，截图按实际页面、主题、展开状态和窗口按钮归类。
 
 | 现文件名（不含扩展名） | 原 HTML 目录 | 原截图路径 |
 | --- | --- | --- |
@@ -120,6 +140,17 @@
 | `app-detail/narrow-light` | `gittrove_1` | `gittrove_1/screen.png` |
 | `app-detail/readme-translated-light` | `gittrove_readme` | `gittrove_readme/screen.png` |
 | `app-detail/readme-error-light` | `gittrove_3` | `gittrove_3/screen.png` |
+| `app-detail/release-notes/light` | `stitch_gittrove (1)/gittrove_1` | `stitch_gittrove (1)/gittrove_1/screen.png` |
+| `app-detail/release-notes/dark` | `stitch_gittrove (1)/gittrove_3` | `stitch_gittrove (1)/gittrove_3/screen.png` |
+| `app-detail/release-notes/translated-light` | `stitch_gittrove (1)/gittrove_5` | `stitch_gittrove (1)/gittrove_5/screen.png` |
+| `app-detail/release-assets/light` | `stitch_gittrove (1)/gittrove_2` | `stitch_gittrove (1)/gittrove_2/screen.png` |
+| `app-detail/release-assets/dark` | `stitch_gittrove (1)/gittrove_4` | `stitch_gittrove (1)/gittrove_4/screen.png` |
+| `app-detail/release-assets/all-platforms-light` | `stitch_gittrove (1)/gittrove_10` | `stitch_gittrove (1)/gittrove_10/screen.png` |
+| `app-detail/release-assets/multi-select-light` | `stitch_gittrove (1)/gittrove_6` | `stitch_gittrove (1)/gittrove_6/screen.png` |
+| `my-apps/auto-download/light` | `stitch_gittrove (1)/gittrove_7` | `stitch_gittrove (1)/gittrove_7/screen.png` |
+| `my-apps/auto-download/dark` | `stitch_gittrove (1)/gittrove_8` | `stitch_gittrove (1)/gittrove_8/screen.png` |
+| `my-apps/auto-download/empty-draft-light` | `stitch_gittrove (1)/gittrove_9` | `stitch_gittrove (1)/gittrove_9/screen.png` |
+| `my-apps/auto-download/advanced-expanded-light` | `stitch_gittrove (1)/gittrove_11` | `stitch_gittrove (1)/gittrove_11/screen.png` |
 | `diagnostics/collapsed-light` | `lagom_4` | `lagom_11/WinShun_20261212_104328.png` |
 | `diagnostics/collapsed-dark` | `lagom_9` | `lagom_12/WinShun_20261212_104336.png` |
 | `diagnostics/expanded-light` | `lagom_10` | `lagom_12/WinShun_20261212_104358.png` |
@@ -135,14 +166,5 @@
 | `settings/downloads-light` | `settingsdownloadslagom.html` | `settingsiplibrarylagom.html/WinShun_20261212_104533.png` |
 | `settings/data-light` | `settingsdatalagom.html` | `settingsnetworklagom.html/WinShun_20261212_104547.png` |
 | `settings/about-light` | `settingsaboutlagom.html` | `settingsnetworklagom.html/WinShun_20261212_104556.png` |
-| `my-apps/auto-download/single-rule-light` | `_1` | `_1/WinShun_20261216_093325.png` |
-| `my-apps/auto-download/multiple-rules-collapsed-light` | `_2` | `_1/WinShun_20261216_093403.png` |
-| `my-apps/auto-download/advanced-expanded-light` | `_5` | `_1/WinShun_20261216_093410.png` |
-| `my-apps/auto-download/no-match-light` | `_7` | `_1/WinShun_20261216_093416.png` |
-| `my-apps/auto-download/select-assets-light` | `_3` | `_1/WinShun_20261216_093446.png` |
-| `my-apps/auto-download/rule-preview-a-light` | `_4` | `_1/WinShun_20261216_093440.png` |
-| `my-apps/auto-download/rule-preview-b-light` | `_6` | `_1/WinShun_20261216_093433.png` |
-| `my-apps/auto-download/rule-preview-custom-light` | `_8` | `_1/WinShun_20261216_093428.png` |
-| `my-apps/auto-download/history-batch-light` | `_9` | `_1/WinShun_20261216_093422.png` |
 
 </details>
