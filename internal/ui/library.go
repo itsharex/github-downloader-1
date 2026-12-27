@@ -1806,10 +1806,11 @@ func (v *desktopShell) appReleasePicker(repo string, repositoryID int64, current
 	}
 	failed := func(err error) {
 		// A missing alternative tag must not dismiss the release being read.
-		withdrawn := errors.Is(err, github.ErrReleaseWithdrawn) && request.Peek().tag == release().Tag
-		if repositoryID != unsetID && (withdrawn || errors.Is(err, github.ErrSubscriptionIdentity) || github.ReleaseAccessDenied(err)) {
-			// The persisted revocation cannot clear a selected tag held by this
-			// dialog. Drop it before the next library snapshot arrives.
+		tag := request.Peek().tag
+		withdrawn := tag != emptyString && tag == release().Tag && errors.Is(err, github.ErrReleaseWithdrawn)
+		if withdrawn || repositoryID != unsetID && (errors.Is(err, github.ErrSubscriptionIdentity) || github.ReleaseAccessDenied(err)) {
+			// The dialog can hold a selected tag even for legacy downloads
+			// without a repository ID.
 			v.inspecting.Set(appInspection{})
 			v.app.Library.Notify()
 		}

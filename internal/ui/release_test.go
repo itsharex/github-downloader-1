@@ -2,6 +2,7 @@ package ui
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -542,49 +543,62 @@ func TestAppReleasePickerRevokesOpenDetails(t *testing.T) {
 
 func TestAppReleasePickerWithdrawnTag(t *testing.T) {
 	for _, lang := range []string{languageChinese, languageEnglish} {
-		t.Run(lang, func(t *testing.T) {
-			tt, v := projectFixture(t, lang)
-			cards := sampleCards(cardCount1)
-			card := &cards[firstIndex]
-			card.Repo, card.RepositoryID = testOR, sampleID42
-			card.Latest = github.Release{Owner: testO, Repo: testR, ID: sampleID1, Tag: testV1, Body: sampleCurrentNotes}
-			v.artUsers[card.ID] = &artLease{users: singleItem, image: ui.NewSignal[*ui.Bitmap](nil)}
-			v.app.Introductions = nil
-			v.cards.Set(cards)
-			v.page.Set(pageLibrary)
-			tt.Frame()
-			var reported error
-			v.report = func(err error) { reported = err }
-			status := http.StatusOK
-			v.app.GitHub.HTTP = releaseHTTPFunc(func(req *http.Request) (*http.Response, error) {
-				switch req.URL.Path {
-				case pathReposOR:
-					return projectResponse(http.StatusOK, jsonSubscriptionSuggestionId42Full), nil
-				case testReposORReleases:
-					return projectResponse(http.StatusOK, fixtureReleasePickerFetchesOnlyOnDemand), nil
-				case pathReposORReleasesTagsOlder:
-					return projectResponse(status, jsonAppReleasePickerTagNameOlder), nil
+		for _, repoID := range []int64{sampleID42, unsetID} {
+			t.Run(lang+pathSlash+fmt.Sprint(repoID), func(t *testing.T) {
+				tt, v := projectFixture(t, lang)
+				cards := sampleCards(cardCount1)
+				card := &cards[firstIndex]
+				card.Repo, card.RepositoryID = testOR, repoID
+				card.Latest = github.Release{Owner: testO, Repo: testR, ID: sampleID1, Tag: testV1, Body: sampleCurrentNotes}
+				if repoID == unsetID {
+					card.Latest = github.Release{}
 				}
-				t.Error(req.URL.Path)
-				return nil, github.ErrSearchResponse
+				v.artUsers[card.ID] = &artLease{users: singleItem, image: ui.NewSignal[*ui.Bitmap](nil)}
+				v.app.Introductions = nil
+				v.cards.Set(cards)
+				v.page.Set(pageLibrary)
+				tt.Frame()
+				var reported error
+				v.report = func(err error) { reported = err }
+				status := http.StatusOK
+				fragmentRequested := false
+				v.app.GitHub.HTTP = releaseHTTPFunc(func(req *http.Request) (*http.Response, error) {
+					switch req.URL.Path {
+					case pathReposOR:
+						return projectResponse(http.StatusOK, jsonSubscriptionSuggestionId42Full), nil
+					case testReposORReleases:
+						return projectResponse(http.StatusOK, fixtureReleasePickerFetchesOnlyOnDemand), nil
+					case pathReposORReleasesTagsOlder:
+						return projectResponse(status, jsonAppReleasePickerTagNameOlder), nil
+					case olderReleasePage:
+						return projectResponse(http.StatusOK, olderReleaseHTML), nil
+					case olderReleaseAssets:
+						fragmentRequested = true
+						return projectResponse(http.StatusNotFound, emptyString), nil
+					}
+					t.Error(req.URL.Path)
+					return nil, github.ErrSearchResponse
+				})
+				click(t, tt, v.tr(keyAppDetails)())
+				click(t, tt, v.tr(keyReleaseVersions)())
+				click(t, tt, testOlderRelease)
+				if reported != nil || !tt.HasText(sampleFixedExport) {
+					t.Fatal(reported, tt.Texts())
+				}
+				// The unbound lookup falls back to a valid tag page whose
+				// attachment fragment alone is missing.
+				status = http.StatusServiceUnavailable
+				click(t, tt, v.tr(keyRefreshPage)())
+				if reported == nil || errors.Is(reported, github.ErrReleaseWithdrawn) || !tt.HasText(sampleFixedExport) || fragmentRequested != (repoID == unsetID) {
+					t.Fatal(reported, fragmentRequested, tt.Texts())
+				}
+				status = http.StatusNotFound
+				click(t, tt, v.tr(keyRefreshPage)())
+				if !errors.Is(reported, github.ErrReleaseWithdrawn) || tt.HasText(sampleFixedExport) || v.inspecting.Peek().id != unsetID {
+					t.Fatal(reported, tt.Texts())
+				}
 			})
-			click(t, tt, v.tr(keyAppDetails)())
-			click(t, tt, v.tr(keyReleaseVersions)())
-			click(t, tt, testOlderRelease)
-			if reported != nil || !tt.HasText(sampleFixedExport) {
-				t.Fatal(reported, tt.Texts())
-			}
-			status = http.StatusServiceUnavailable
-			click(t, tt, v.tr(keyRefreshPage)())
-			if reported == nil || !tt.HasText(sampleFixedExport) {
-				t.Fatal(reported, tt.Texts())
-			}
-			status = http.StatusNotFound
-			click(t, tt, v.tr(keyRefreshPage)())
-			if !errors.Is(reported, github.ErrReleaseWithdrawn) || tt.HasText(sampleFixedExport) || v.inspecting.Peek().id != unsetID {
-				t.Fatal(reported, tt.Texts())
-			}
-		})
+		}
 	}
 }
 
@@ -947,6 +961,9 @@ const (
 	pathReposOR                                       = "/repos/o/r"
 	pathReposORReleasesLatest                         = "/repos/o/r/releases/latest"
 	pathReposORReleasesTagsOlder                      = "/repos/o/r/releases/tags/older/release"
+	olderReleasePage                                  = "/o/r/releases/tag/" + testOlderRelease
+	olderReleaseAssets                                = "/o/r/releases/expanded_assets/" + testOlderRelease
+	olderReleaseHTML                                  = `<include-fragment src="` + olderReleaseAssets + `"></include-fragment>`
 	pathReposORReleasesTagsV2                         = "/repos/o/r/releases/tags/v2"
 	sampleAppChanges                                  = "app-changes-"
 	sampleAppVersions                                 = "app-versions-"
