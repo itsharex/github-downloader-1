@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 )
@@ -261,6 +262,39 @@ func TestMarketConcurrentPartRoutes(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+func TestMarketWebInterruptedBodyCooldown(t *testing.T) {
+	s := isolatedDNS(t)
+	req, err := http.NewRequestWithContext(MarketRequest(t.Context()), http.MethodGet, marketTestPage, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls int
+	s.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		res := budgetResponse(r, http.StatusOK)
+		res.Body = io.NopCloser(io.MultiReader(strings.NewReader(marketTestData), iotest.ErrReader(io.ErrUnexpectedEOF)))
+		return res, nil
+	})
+	for range marketWebFailureLimit {
+		res, err := s.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(res.Body)
+		res.Body.Close()
+		if !errors.Is(err, io.ErrUnexpectedEOF) || string(data) != marketTestData {
+			t.Fatal(err, string(data))
+		}
+	}
+	res, err := s.Do(req)
+	if res != nil {
+		res.Body.Close()
+	}
+	if !errors.Is(err, errMarketWebCooling) || calls != marketWebFailureLimit {
+		t.Fatal(err, calls)
+	}
 }
 
 func TestMarketWebDeadlineAndRecovery(t *testing.T) {

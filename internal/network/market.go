@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -43,6 +44,26 @@ func MarketRequest(ctx context.Context) context.Context {
 	return context.WithValue(ctx, marketConnectKey{}, true)
 }
 
+type marketWebBody struct {
+	io.ReadCloser
+	once   sync.Once
+	finish func(error)
+}
+
+func (b *marketWebBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		b.once.Do(func() { b.finish(err) })
+	}
+	return n, err
+}
+
+func (b *marketWebBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.once.Do(func() { b.finish(err) })
+	return err
+}
+
 // A page lookup shares one deadline across candidate IPs, DNS and retries.
 // The caller owns identity validation and fallback to the official API.
 func (s *Service) doMarketWeb(req *http.Request) (*http.Response, error) {
@@ -58,7 +79,7 @@ func (s *Service) doMarketWeb(req *http.Request) (*http.Response, error) {
 	}
 	ctx, cancel := context.WithTimeout(parent, marketWebTimeout)
 	res, err := s.do(req.WithContext(ctx), nil)
-	finish := func() {
+	finish := func(bodyErr error) {
 		defer cancel()
 		if parent.Err() != nil {
 			return
@@ -68,6 +89,9 @@ func (s *Service) doMarketWeb(req *http.Request) (*http.Response, error) {
 			failure = CheckStatus(res)
 			if failure == nil {
 				failure = ctx.Err()
+			}
+			if failure == nil {
+				failure = bodyErr
 			}
 		}
 		l.mu.Lock()
@@ -87,9 +111,9 @@ func (s *Service) doMarketWeb(req *http.Request) (*http.Response, error) {
 		}
 	}
 	if err != nil {
-		finish()
+		finish(nil)
 	} else {
-		res.Body = &cancelBody{ReadCloser: res.Body, cancel: sync.OnceFunc(finish)}
+		res.Body = &marketWebBody{ReadCloser: res.Body, finish: finish}
 	}
 	return res, err
 }
