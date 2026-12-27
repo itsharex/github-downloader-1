@@ -48,15 +48,18 @@ def check(serial):
         (offset,) = wait(rf"job={job} task={task} state=Paused bytes=(\d+) ")
         if int(offset) <= int(initial):
             raise RuntimeError(f"No progress on Wi-Fi at offset {offset}")
-        (size, digest) = wait(
+        # The new path and the final checkpoint can arrive in either order.
+        # Require both before the same job resumes on the cellular epoch.
+        epoch, cell = wait(
+            rf"path job={job} epoch=(\d+) [^\n]*assigned=Link\(network=(\d+),[^\n]*cellular=true")
+        size, digest = wait(
             rf"job={job} task={task} state=Paused bytes={offset} .*?"
-            rf"path job={job} [^\n]*assigned=Link\([^\n]*cellular=true.*?"
-            rf"authorized job={job} [^\n]*offset={offset}\b.*?"
+            rf"authorized job={job} [^\n]*epoch={epoch} offset={offset}\b.*?"
             rf"route task={task} host=release-assets\.githubusercontent\.com status=206 .*?"
             rf"job={job} task={task} state=Completed bytes=(\d+) sha256=([a-f0-9]{{64}})", 180)
         if int(size) <= int(offset):
             raise RuntimeError("No progress on cellular")
-        print(f"job={job} task={task} offsets={initial}->{offset}->{size} sha256={digest}")
+        print(f"job={job} cellular={cell} task={task} offsets={initial}->{offset}->{size} sha256={digest}")
     finally:
         adb("shell", "svc", "wifi", "enable")
 

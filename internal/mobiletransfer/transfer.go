@@ -47,6 +47,7 @@ type Ticket struct {
 	Automatic bool
 	ID        string
 	Job       int
+	Execution string `json:",omitempty"` // Per dispatch, never restored from the ledger.
 	// Generation is immutable in Android's job extras and notification intents.
 	// FileGeneration records a later checkpoint owned by this same job.
 	Generation     int
@@ -149,6 +150,7 @@ func Open(ctx context.Context, db *store.Store, engine *downloader.Engine, dir s
 		t.advance(task)
 		if pending[t.Job] && retain(t, task, startup.StoppedAt) {
 			delete(pending, t.Job)
+			t.Execution = emptyID
 			t.WiFi = startup.WiFiOnly || t.Automatic
 			c.saved.Jobs[id] = t
 		} else {
@@ -312,8 +314,10 @@ func (c *Controller) start(ctx context.Context, selection downloader.Selection, 
 	if _, ok := c.saved.Jobs[id]; ok || terminal(task) || c.workers[id] != nil {
 		return nil
 	}
-	// A verified private file needs only local publication, never another UIDT.
-	if task.State == downloader.StateFinalizing {
+	// The process can die after the last sync but before verification.
+	// Run checks the private prefix and digest again before publication.
+	if task.State == downloader.StateFinalizing || (task.State == downloader.StatePaused &&
+		task.Committed > unset && task.Committed == task.Resource.Size) {
 		if task.Media.Review || task.Media.Intent {
 			return c.Check(ctx, task, false)
 		}
@@ -380,8 +384,12 @@ func (c *Controller) Handle(e Event) error {
 	}
 	switch e.Action {
 	case Pause, Stopped:
-		if e.Action == Pause && c.task(e.ID).Media.Intent {
-			return nil
+		if e.Action == Pause {
+			// Only a waiting job can be paused before a lease exists.
+			_, dispatched := c.granted[e.ID]
+			if e.Execution != t.Execution || (dispatched && e.Execution == emptyID) || c.task(e.ID).Media.Intent {
+				return nil
+			}
 		}
 		return c.end(t, e.Action)
 	case Grant:
@@ -389,6 +397,8 @@ func (c *Controller) Handle(e Event) error {
 		if e.Epoch <= old.Epoch {
 			return nil
 		}
+		t.Execution = e.Execution
+		c.saved.Jobs[t.ID] = t
 		e.Ticket = t
 		c.granted[t.ID] = e
 		if w := c.workers[t.ID]; w != nil {
@@ -474,9 +484,9 @@ func (c *Controller) complete(w *worker, runErr error) error {
 		c.update(task, Ticket{}, Finish)
 		return nil
 	}
-	rebind := w.revoked && (task.State == downloader.StatePaused && errors.Is(runErr, context.Canceled) ||
-		task.State == downloader.StateFailed && (task.Error == downloader.ReasonNetwork || task.Error == downloader.ReasonDNS))
 	wait := errors.Is(runErr, network.ErrBinding)
+	rebind := w.revoked && (task.State == downloader.StatePaused && (errors.Is(runErr, context.Canceled) || wait) ||
+		task.State == downloader.StateFailed && (task.Error == downloader.ReasonNetwork || task.Error == downloader.ReasonDNS))
 	// Only the retiring writer can advance the checkpoint for a live grant.
 	if (rebind || wait) && ticket.advance(task) {
 		c.saved.Jobs[id] = ticket
@@ -551,10 +561,11 @@ func (c *Controller) Forget(ctx context.Context, shown downloader.Task) error {
 	return c.engine.ForgetUnknown(ctx, shown)
 }
 
-func (c *Controller) Cancel(ctx context.Context, shown downloader.Task, job int) error {
+func (c *Controller) Cancel(ctx context.Context, shown downloader.Task, shownTicket Ticket) error {
 	t := c.task(shown.ID)
 	ticket := c.saved.Jobs[t.ID]
-	if t.State != shown.State || t.Generation != shown.Generation || ticket.Job != job || t.Media.Intent || t.Media.Review || terminal(t) {
+	if t.State != shown.State || t.Generation != shown.Generation || ticket.Job != shownTicket.Job || ticket.Execution != shownTicket.Execution ||
+		t.Media.Intent || t.Media.Review || terminal(t) {
 		return nil
 	}
 	// Commit cancellation before retiring the system grant. Stop waits for

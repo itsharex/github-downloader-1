@@ -11,11 +11,13 @@ import android.os.*
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
 
 private const val TAG = "GitTrove"
 private const val TICKET = "ticket"
 private const val CHANNEL = "transfers"
 private const val PAUSE = "dev.mygo.PAUSE"
+private const val EXECUTION = "Execution"
 
 private fun networkRequest() = NetworkRequest.Builder()
     .removeCapability(NET_CAPABILITY_NOT_VPN)
@@ -25,18 +27,30 @@ private class Lease(val ticket: JSONObject, val service: Service, val params: Jo
     val id = ticket.getInt("Job")
     var assigned = params?.network
     var route: Path? = null
-    val pause = PendingIntent.getBroadcast(service, id,
-        Intent(service, TransferPause::class.java).setAction(PAUSE)
-            .setData(Uri.Builder().scheme("transfer").authority(ticket.getString("ID"))
-                .appendPath(ticket.getInt("Generation").toString()).appendPath(id.toString()).build()),
+    // Process death can leave a PendingIntent alive while JobScheduler
+    // reuses the same job. Bind every action to one dispatch.
+    private val execution = UUID.randomUUID().toString()
+    private val base = Uri.Builder().scheme("transfer").authority(ticket.getString("ID"))
+        .appendPath(ticket.getInt("Generation").toString()).appendPath(id.toString()).appendPath(execution).build()
+
+    fun uri(action: String): Uri = Uri.withAppendedPath(base, action)
+
+    private val pause = PendingIntent.getBroadcast(service, id,
+        Intent(service, TransferPause::class.java).setAction(PAUSE).setData(uri(PAUSE)),
         PendingIntent.FLAG_IMMUTABLE)
 
     private fun open(action: String) = PendingIntent.getActivity(service, id,
         Intent(service, MyGoActivity::class.java).setAction("dev.mygo.TASK")
-            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            .setData(Uri.Builder().scheme("transfer").authority(ticket.getString("ID"))
-                .appendPath(ticket.getInt("Generation").toString()).appendPath(id.toString())
-                .appendPath(action).build()), PendingIntent.FLAG_IMMUTABLE)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP).setData(uri(action)), PendingIntent.FLAG_IMMUTABLE)
+
+    private val show = open("open")
+    private val confirm = open("confirm")
+
+    fun retire() {
+        pause.cancel()
+        show.cancel()
+        confirm.cancel()
+    }
 
     var locked = false
     fun notification(text: String = ticket.getString("Preparing")): Notification {
@@ -47,11 +61,11 @@ private class Lease(val ticket: JSONObject, val service: Service, val params: Jo
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle(ticket.getString("Name")).setContentText(text)
             .setOnlyAlertOnce(true).setOngoing(true)
-            .setContentIntent(open("open"))
+            .setContentIntent(show)
             .apply {
                 if (!locked) {
                     addAction(Notification.Action.Builder(null, ticket.getString("PauseLabel"), pause).build())
-                    addAction(Notification.Action.Builder(null, ticket.optString("CancelLabel", service.getString(android.R.string.cancel)), open("confirm")).build())
+                    addAction(Notification.Action.Builder(null, ticket.optString("CancelLabel", service.getString(android.R.string.cancel)), confirm).build())
                 }
             }
             .build()
@@ -59,7 +73,7 @@ private class Lease(val ticket: JSONObject, val service: Service, val params: Jo
 
     fun emit(action: String, path: Path? = null, epoch: Long = 0) {
         PluginHost.emit("gittrove", "transfer", JSONObject(ticket.toString())
-            .put("Action", action).put("Epoch", epoch)
+            .put(EXECUTION, execution).put("Action", action).put("Epoch", epoch)
             .put("Default", path?.default?.json()).put("Assigned", path?.assigned?.json()))
     }
 }
@@ -77,17 +91,15 @@ internal object Transfers {
     private val starting = mutableSetOf<Int>()
     private val stoppedBeforeReady = mutableListOf<JSONObject>()
     private var ready = false
-    private var pendingOpen: JSONObject? = null
+    private var pendingOpen: Intent? = null
 
-    // A notification can only navigate. Confirmation rechecks the live job in Go.
+    // Validate the URI against the current lease before navigating.
     fun open(intent: Intent) {
         val uri = intent.data ?: return
-        val parts = uri.pathSegments
-        if (uri.scheme != "transfer" || parts.size != 3 || parts[2] !in listOf("open", "confirm")) return
-        val event = JSONObject().put("ID", uri.authority)
-            .put("Generation", parts[0].toIntOrNull() ?: return)
-            .put("Job", parts[1].toIntOrNull() ?: return).put("Action", parts[2])
-        if (ready) PluginHost.emit("gittrove", "transfer", event) else pendingOpen = event
+        val action = uri.lastPathSegment ?: return
+        if (action != "open" && action != "confirm") return
+        val lease = leases.values.firstOrNull { it.uri(action) == uri } ?: return
+        if (ready) lease.emit(action) else pendingOpen = Intent(intent)
     }
 
     private fun requestNotifications() {
@@ -195,7 +207,7 @@ internal object Transfers {
     fun stop(id: Int, system: Boolean, reschedule: Boolean = false): Boolean {
         val lease = leases.remove(id) ?: return false
         Log.i(TAG, "end job=$id system=$system reschedule=$reschedule")
-        lease.pause.cancel()
+        lease.retire()
         if (leases.isEmpty()) {
             cm.unregisterNetworkCallback(defaults)
             cm.unregisterNetworkCallback(networks)
@@ -236,9 +248,8 @@ internal object Transfers {
     fun pause(intent: Intent) {
         if (intent.action != PAUSE) return
         val data = intent.data ?: return
-        val lease = leases[data.lastPathSegment?.toIntOrNull()] ?: return
-        if (data.authority != lease.ticket.getString("ID") ||
-            data.pathSegments.first() != lease.ticket.getInt("Generation").toString()) return
+        val lease = leases.values.firstOrNull { it.uri(PAUSE) == data } ?: return
+        if (lease.locked) return
         if (ready) lease.emit("pause") else {
             rejected(lease.ticket)
             stop(lease.id, false)
@@ -309,12 +320,12 @@ internal object Transfers {
             }
             "ready" -> {
                 ready = true
-                pendingOpen?.let { PluginHost.emit("gittrove", "transfer", it) }
-                pendingOpen = null
                 Log.i(TAG, "ready activity=${PluginHost.activity!=null}")
                 stoppedBeforeReady.forEach { rejected(it) }
                 stoppedBeforeReady.clear()
                 refresh()
+                pendingOpen?.let(::open)
+                pendingOpen = null
             }
             "schedule" -> {
                 if (!schedule(args)) return reply.failure(PluginFailure("not_eligible"))

@@ -6,8 +6,13 @@ import (
 	"crypto/sha256"
 	"errors"
 	"io"
+	"net"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/lifei6671/github-downloader/internal/network"
 )
 
 type cancelOnRead struct {
@@ -30,6 +35,59 @@ func TestHashPrefixStopsBetweenBlocks(t *testing.T) {
 	}
 	if err := hashPrefix(t.Context(), sha256.New(), bytes.NewReader(nil), unitStep); !errors.Is(err, io.EOF) {
 		t.Fatal(err)
+	}
+}
+
+func TestBindingLossPersistsResumableCheckpoint(t *testing.T) {
+	ctx := t.Context()
+	e, server, path := fixture(t, nil)
+	e.http = &retryClient{err: &net.OpError{Err: network.ErrBinding}}
+	task, err := e.Enqueue(ctx, Resource{URL: server.URL, Size: sampleSize4096}, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = e.prepareRun(ctx, task.ID, nil, false, false, nil, singleIncrement)(); !errors.Is(err, network.ErrBinding) {
+		t.Fatal(err)
+	}
+	reopened, err := New(ctx, e.db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Shutdown()
+	got := reopened.Tasks()[firstIndex]
+	if got.State != StatePaused || got.GrantJob != singleIncrement || got.Generation != task.Generation || got.Error != emptyString {
+		t.Fatal(got)
+	}
+}
+
+// A socket can fail before ConnectivityManager delivers the new network.
+// The old writer must relinquish the checkpoint without committing a failure.
+func TestGrantLostAfterSocketFailure(t *testing.T) {
+	const callbackDelay = 100 * time.Millisecond
+	for _, revoked := range []bool{false, true} {
+		e, server, path := fixture(t, nil)
+		synctest.Test(t, func(t *testing.T) {
+			failure := &net.OpError{Err: net.ErrClosed}
+			e.http = &retryClient{err: failure}
+			ctx, cancel := context.WithCancel(t.Context())
+			task, err := e.Enqueue(ctx, Resource{URL: server.URL, Size: sampleSize4096}, path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if revoked {
+				time.AfterFunc(callbackDelay, cancel)
+			}
+			err = e.prepareRun(ctx, task.ID, nil, false, false, nil, singleIncrement)()
+			cancel()
+			got := e.Tasks()[firstIndex]
+			if revoked {
+				if !errors.Is(err, context.Canceled) || got.State != StatePaused || got.Error != emptyString {
+					t.Fatal(err, got)
+				}
+			} else if !errors.Is(err, failure) || got.State != StateFailed || got.Error != ReasonNetwork {
+				t.Fatal(err, got)
+			}
+		})
 	}
 }
 

@@ -102,7 +102,27 @@
              }
 --- a/internal/mobile/android/mygo/src/main/java/dev/mygo/SurfaceWindow.kt
 +++ b/internal/mobile/android/mygo/src/main/java/dev/mygo/SurfaceWindow.kt
-@@ -96,4 +96,20 @@
+@@ -62,4 +62,5 @@
+             super.onAttachedToWindow()
+             // Before the surface's own, which places it.
+-            if (android.os.Build.VERSION.SDK_INT < 31) viewTreeObserver.addOnPreDrawListener(away)
++            // Hidden tab surfaces also reappear over the selected tab on Android 13.
++            viewTreeObserver.addOnPreDrawListener(away)
+         }
+@@ -83,4 +84,10 @@
+     private val away: android.view.ViewTreeObserver.OnPreDrawListener = android.view.ViewTreeObserver.OnPreDrawListener {
+-        val x = if (box.isShown) 0f else 100_000f
+-        if (surface.translationX != x) surface.translationX = x
++        if (android.os.Build.VERSION.SDK_INT < 31) {
++            val x = if (box.isShown) 0f else 100_000f
++            if (surface.translationX != x) surface.translationX = x
++        } else {
++            // A hidden ancestor alone does not prevent surface recreation on resume.
++            val visible = if (box.isShown) View.VISIBLE else View.INVISIBLE
++            if (surface.visibility != visible) surface.visibility = visible
++        }
+         true
+@@ -96,4 +103,20 @@
      /** Whether Go presented a frame on the surface since it was made or resized (FirstFrame). */
      private var drawnOnSurface = false
 +

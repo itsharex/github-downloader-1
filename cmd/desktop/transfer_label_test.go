@@ -9,6 +9,7 @@ import (
 )
 
 const (
+	taskNewExecution       = "new-execution"
 	taskSampleCommitted    = 12
 	taskSampleTransferred  = 40
 	taskSamplePercent      = "40%"
@@ -121,6 +122,11 @@ func TestTransferControlsShareAssetAndExpireConfirmation(t *testing.T) {
 		t.Fatal(current)
 	}
 	current.ticket.Job++
+	if current.matchesConfirmation(shown) {
+		t.Fatal(current)
+	}
+	current = shown
+	current.ticket.Execution = taskNewExecution
 	if current.matchesConfirmation(shown) {
 		t.Fatal(current)
 	}

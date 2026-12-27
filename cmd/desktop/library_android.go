@@ -99,6 +99,23 @@ func (p *phone) interruptCheck() {
 		p.libraryRefreshing.Set(false)
 	}
 }
+
+// The job service can start Go before any Activity exists. Either startup
+// or the first activation can arrive last. Start the catalog only once.
+func (p *phone) foregroundMaintenance() {
+	if !p.foreground || !p.ready.Get() {
+		return
+	}
+	if !p.marketStarted {
+		p.marketStarted = true
+		if p.market.Get() {
+			p.loadMarket(app.MarketStart)
+			return
+		}
+	}
+	p.maintain()
+}
+
 func (p *phone) maintain() {
 	if p.maintenance != nil {
 		p.maintenance.Stop()

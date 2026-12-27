@@ -573,6 +573,19 @@ func (e *Engine) run(ctx context.Context, t Task, worker *running, progress func
 		ctx = network.WithRouteLog(ctx, t.ID, e.RouteLog)
 		ctx = network.WithRouteStage(ctx, network.DownloadRequest)
 		err = e.transfer(ctx, &t, progress, noRestarts, policy, transport)
+		// Android may report loss of the assigned network just after the
+		// socket fails. Let revocation cancel this writer before saving a
+		// terminal failure. Never retry on the old path or delay local errors.
+		if t.GrantJob != noGrant && err != nil && !errors.Is(err, network.ErrBinding) {
+			switch taskReason(err) {
+			case ReasonNetwork, ReasonDNS:
+				select {
+				case <-ctx.Done():
+					err = ctx.Err()
+				case <-time.After(networkChangeGrace):
+				}
+			}
+		}
 		network.RouteResult(ctx, network.DownloadDone, err)
 	}
 	if err != nil {
@@ -597,7 +610,8 @@ func (e *Engine) run(ctx context.Context, t Task, worker *running, progress func
 					t.Error = ReasonFile
 				}
 			}
-		} else if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+		} else if (t.GrantJob != noGrant && errors.Is(err, network.ErrBinding)) || (ctx.Err() != nil && errors.Is(err, ctx.Err())) {
+			// Losing a bound socket suspends this grant until Android supplies a new path.
 			t.State = StatePaused
 			t.Error = emptyString
 		} else {
@@ -740,6 +754,11 @@ func (e *Engine) transfer(ctx context.Context, t *Task, progress func(Task), res
 	}
 	if t.Resource.Size >= emptyBytes && t.Committed == t.Resource.Size {
 		return finish()
+	}
+	// Local publication may have reset a corrupt checkpoint. Only a fresh
+	// Android grant can download the replacement, never the default client.
+	if e.Media != nil && t.GrantJob == noGrant {
+		return ErrPrivateCopy
 	}
 	policy.OfficialOnly = t.OfficialOnly || !t.Resource.officialDigest()
 	policy.OnSwitch = func() { notify(SwitchingRoute) }
@@ -1326,6 +1345,7 @@ func cleanupCanceledTemp(t Task) error {
 }
 
 const (
+	networkChangeGrace    = 500 * time.Millisecond
 	checkpointSeconds     = 2
 	contentRangeFields    = 3
 	errMsgCanceledCleanup = "canceled task cleanup failed"

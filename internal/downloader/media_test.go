@@ -397,3 +397,20 @@ func TestSavedMediaAfterClearRechecksContentBeforeShare(t *testing.T) {
 		t.Fatal(shares)
 	}
 }
+
+func TestCorruptCompleteCheckpointCannotUseDefaultNetwork(t *testing.T) {
+	e, task, f := privateAsset(t)
+	client := &retryClient{err: context.Canceled}
+	e.http = client
+	task.State = StatePaused
+	task.PrefixSHA256, task.FinalSHA256 = task.FinalSHA256, emptyString
+	requireMedia(t, e.save(t.Context(), task))
+	requireMedia(t, os.Truncate(task.TempPath, emptyBytes))
+	if err := e.Run(t.Context(), task.ID, nil); !errors.Is(err, ErrPrivateCopy) {
+		t.Fatal(err)
+	}
+	got := e.Tasks()[firstIndex]
+	if client.calls != emptyCount || f.inserts != emptyCount || got.Committed != emptyBytes || got.Generation <= task.Generation || got.State != StateFailed {
+		t.Fatal(f.inserts, got)
+	}
+}

@@ -57,7 +57,7 @@ func (r transferRow) done() bool { return r.task.State == downloader.StateComple
 
 func (r transferRow) matchesConfirmation(shown transferRow) bool {
 	return r.task.ID == shown.task.ID && r.task.Generation == shown.task.Generation &&
-		r.ticket.Job == shown.ticket.Job && r.task.State == shown.task.State &&
+		r.ticket.Job == shown.ticket.Job && r.ticket.Execution == shown.ticket.Execution && r.task.State == shown.task.State &&
 		r.task.Error == shown.task.Error && r.task.Media.Token == shown.task.Media.Token &&
 		r.task.Media.Intent == shown.task.Media.Intent && r.task.Media.Review == shown.task.Media.Review && !r.saving()
 }

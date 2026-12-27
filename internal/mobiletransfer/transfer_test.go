@@ -22,6 +22,8 @@ const (
 	oneTicket     = 1
 	testSize      = 4096
 	testPrefix    = 1024
+	oldExecution  = "old-execution"
+	newExecution  = "new-execution"
 	queueBlocker  = "blocker-%d.zip"
 	oneGeneration = 1
 )
@@ -99,6 +101,7 @@ func TestRestartRebindsAfterNetworkLoss(t *testing.T) {
 		t.Fatal(err)
 	}
 	ticket := sent[unset].Ticket
+	ticket.Execution = newExecution
 	wifi := Link{Handle: firstNetwork, WiFi: true, Usable: true}
 	grant := Event{Ticket: ticket, Action: Grant, Epoch: firstEpoch, Default: wifi, Assigned: wifi}
 	handle := func(event Event) {
@@ -262,14 +265,26 @@ func TestSystemLeaseRecoveryAndStaleActions(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	handle(Event{Ticket: first, Action: Stopped})
+	// A new dispatch may have the same job and file generation. Neither
+	// the old pause intent nor an open confirmation can affect it.
+	old, current := first, first
+	old.Execution, current.Execution = oldExecution, newExecution
+	handle(Event{Ticket: old, Action: Grant, Epoch: firstEpoch})
+	c = open(s)
+	handle(Event{Ticket: current, Action: Grant, Epoch: firstEpoch})
+	handle(Event{Ticket: first, Action: Pause})
+	handle(Event{Ticket: old, Action: Pause})
+	if err := c.Cancel(ctx, c.task(first.ID), old); err != nil || c.saved.Jobs[first.ID] != current || len(events) != oneTicket {
+		t.Fatal(err, events, c.saved)
+	}
+	handle(Event{Ticket: current, Action: Stopped})
 	handle(Event{Ticket: first, Action: Grant, Epoch: firstEpoch})
 	if len(events) != oneTicket || len(c.workers) != unset || len(c.saved.Jobs) != unset {
 		t.Fatal(events)
 	}
 	second := start()
 	handle(Event{Ticket: first, Action: Pause})
-	if err := c.Cancel(ctx, c.task(first.ID), first.Job); err != nil {
+	if err := c.Cancel(ctx, c.task(first.ID), first); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.ApplyWiFi(false); err != nil || c.saved.Jobs[first.ID].WiFi {
@@ -408,7 +423,7 @@ func TestRejectedControlsPreserveGrantAndCheckpoint(t *testing.T) {
 	assertGrant(original)
 	stopped, cancel := context.WithCancel(ctx)
 	cancel()
-	if err = c.Cancel(stopped, shown, original.Job); !errors.Is(err, context.Canceled) {
+	if err = c.Cancel(stopped, shown, original); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 	assertGrant(original)
@@ -430,11 +445,11 @@ func TestRejectedControlsPreserveGrantAndCheckpoint(t *testing.T) {
 	if err = c.Resume(ctx, paused, false, false); err != nil || schedules != oneTicket+oneTicket || resumed.Job == original.Job {
 		t.Fatal(err, schedules, resumed)
 	}
-	if err = c.Cancel(ctx, paused, original.Job); err != nil {
+	if err = c.Cancel(ctx, paused, original); err != nil {
 		t.Fatal(err)
 	}
 	assertGrant(resumed)
-	if err = c.Cancel(ctx, shown, resumed.Job); err != nil || shown.State != downloader.StateCanceled {
+	if err = c.Cancel(ctx, shown, resumed); err != nil || shown.State != downloader.StateCanceled {
 		t.Fatal(err, shown)
 	}
 	assertGrant(Ticket{})

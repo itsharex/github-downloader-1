@@ -27,6 +27,15 @@ const (
 // Resume from a complete checkpoint. Drop the route during verification and
 // switch again before publication. Both phases must finish without a new grant.
 func TestNetworkChangeDuringLocalPublication(t *testing.T) {
+	checkCompleteCheckpoint(t, true)
+}
+
+func TestCompleteCheckpointOfflineAfterProcessDeath(t *testing.T) {
+	checkCompleteCheckpoint(t, false)
+}
+
+func checkCompleteCheckpoint(t *testing.T, pending bool) {
+	t.Helper()
 	ctx, dir := t.Context(), t.TempDir()
 	db, err := store.Open(filepath.Join(dir, testDB))
 	if err != nil {
@@ -48,7 +57,7 @@ func TestNetworkChangeDuringLocalPublication(t *testing.T) {
 	if err = os.WriteFile(task.TempPath, data, testFileMode); err != nil {
 		t.Fatal(err)
 	}
-	task.Committed, task.PrefixSHA256, task.State = testSize, digest, downloader.StatePaused
+	task.Committed, task.PrefixSHA256, task.State = testSize, digest, downloader.StateDownloading
 	if err = db.SaveTask(ctx, task.ID, task); err != nil {
 		t.Fatal(err)
 	}
@@ -79,12 +88,20 @@ func TestNetworkChangeDuringLocalPublication(t *testing.T) {
 	}
 	posted, ack := make(chan func()), make(chan struct{})
 	post := func(f func()) { posted <- f; <-ack }
+	var startup Startup
 	var ticket Ticket
+	if pending {
+		ticket = Ticket{ID: task.ID, Job: initialJob + oneTicket, Generation: task.Generation, Issued: firstEpoch}
+		startup.Pending = []int{ticket.Job}
+		if err := db.Put(ctx, stateKey, ledger{Last: ticket.Job, Jobs: map[string]Ticket{task.ID: ticket}}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var current downloader.Task
 	var stage Action
-	c, err := Open(ctx, db, engine, dir, Startup{}, media, func(e Event) error {
+	c, err := Open(ctx, db, engine, dir, startup, media, func(e Event) error {
 		if e.Action == Schedule {
-			ticket = e.Ticket
+			t.Fatal(e)
 		}
 		return nil
 	}, post, func(t downloader.Task, _ Ticket, a Action) { current, stage = t, a })
@@ -96,8 +113,10 @@ func TestNetworkChangeDuringLocalPublication(t *testing.T) {
 		binds++
 		return network.New(nil, true), nil
 	}, nil)
-	if err = c.Resume(ctx, task, true, false); err != nil {
-		t.Fatal(err)
+	if !pending {
+		if err = c.Resume(ctx, current, true, false); err != nil {
+			t.Fatal(err)
+		}
 	}
 	grant := Event{Action: Grant, Ticket: ticket}
 	change := func(link Link) {
@@ -108,7 +127,11 @@ func TestNetworkChangeDuringLocalPublication(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	change(Link{Handle: firstNetwork, WiFi: true, Usable: true})
+	wantBinds := unset
+	if pending {
+		wantBinds = oneTicket
+		change(Link{Handle: firstNetwork, WiFi: true, Usable: true})
+	}
 	var offline, switched bool
 	for c.workers[task.ID] != nil {
 		(<-posted)()
@@ -122,7 +145,7 @@ func TestNetworkChangeDuringLocalPublication(t *testing.T) {
 		}
 		ack <- struct{}{}
 	}
-	if !offline || !switched || binds != oneTicket || stage != Finish || current.State != downloader.StateCompleted || current.FinalSHA256 != digest || releases != oneTicket || row.Pending {
+	if !offline || !switched || binds != wantBinds || stage != Finish || current.State != downloader.StateCompleted || current.FinalSHA256 != digest || releases != oneTicket || row.Pending {
 		t.Fatal(offline, switched, binds, stage, current, releases, row)
 	}
 }

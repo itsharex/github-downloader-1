@@ -99,6 +99,7 @@ type phone struct {
 	maintenance                     *time.Timer
 	nextMaintenance                 time.Time
 	foreground                      bool
+	marketStarted                   bool
 
 	installation                      *ui.Signal[installResult]
 	app                               *app.App
@@ -134,7 +135,7 @@ func (p *phone) failure(err error) {
 
 func main() {
 	mygo.App.SetLanguages(languageEnglish, languageChinese)
-	p := &phone{policy: ui.NewSignal(store.MobilePolicy{}), shelf: ui.NewSignal(new(libraryList)), checking: ui.NewSignal(false), foreground: true,
+	p := &phone{policy: ui.NewSignal(store.MobilePolicy{}), shelf: ui.NewSignal(new(libraryList)), checking: ui.NewSignal(false),
 		libraryReady: ui.NewSignal(false), libraryRefreshing: ui.NewSignal(false), marketRefreshing: ui.NewSignal(false),
 		installation: ui.NewSignal(installResult{}),
 		history:      ui.NewSignalFunc(map[string][]downloader.Task{}, nil),
@@ -206,9 +207,7 @@ func main() {
 				}
 				p.pendingErrors = nil
 			}
-			if p.ready.Get() {
-				p.maintain()
-			}
+			p.foregroundMaintenance()
 		})
 		mygo.App.OnDidResignActive(func() {
 			p.foreground = false
@@ -549,11 +548,7 @@ func (p *phone) run(ctx context.Context) error {
 		p.applySettings(pref)
 		p.ready.Set(true)
 		p.reloadLibrary()
-		if pref.Recommendations {
-			p.loadMarket(app.MarketStart)
-		} else {
-			p.maintain()
-		}
+		p.foregroundMaintenance()
 		for _, text := range p.pending {
 			p.share(text)
 		}

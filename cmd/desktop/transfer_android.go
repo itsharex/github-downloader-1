@@ -145,7 +145,7 @@ func (p *phone) badge() {
 func (p *phone) notification(e mt.Event) {
 	for _, row := range p.tasks.Get() {
 		t := row.Get().ticket
-		if t.Job != first && t.Job == e.Job && t.ID == e.ID && t.Generation == e.Generation {
+		if t.Job != first && t.Job == e.Job && t.Execution == e.Execution && t.ID == e.ID && t.Generation == e.Generation {
 			p.taskPage(row, e.Action == confirmCancel)
 			return
 		}
@@ -312,7 +312,7 @@ func (p *phone) taskPage(row *ui.Signal[transferRow], cancel bool) {
 							p.checkTask(r, true)
 						case labelWarnCancel:
 							p.taskAction(r, nil, func(ctx context.Context) string {
-								if err := p.controller.Cancel(ctx, r.task, r.ticket.Job); err != nil {
+								if err := p.controller.Cancel(ctx, r.task, r.ticket); err != nil {
 									if errors.Is(err, downloader.ErrCancelCleanup) {
 										return labelCancelCleanup
 									}
