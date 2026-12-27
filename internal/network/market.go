@@ -8,29 +8,112 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 )
 
 const (
-	marketRawBase     = rawRepositoryBase + ProjectCatalog + slash
-	marketIndex       = "icons-index.json"
-	marketCatalog     = "catalog.json"
-	marketPartPrefix  = "icons-"
-	marketPartSuffix  = ".part"
-	marketAttempt     = 6 * time.Second
-	marketRelayBudget = 15 * time.Second
-	marketCooldown    = time.Minute
-	marketRawTimeout  = 8 * time.Second
-	marketInvalid     = "invalid marketplace file"
+	marketRawBase           = rawRepositoryBase + ProjectCatalog + slash
+	marketIndex             = "icons-index.json"
+	marketCatalog           = "catalog.json"
+	marketPartPrefix        = "icons-"
+	marketPartSuffix        = ".part"
+	marketAttempt           = 6 * time.Second
+	marketRelayBudget       = 15 * time.Second
+	marketRelayWait         = 2 * time.Second
+	marketCooldown          = time.Minute
+	marketRawTimeout        = 8 * time.Second
+	marketRawIdleTimeout    = 3 * time.Second
+	marketWebTimeout        = 3 * time.Second
+	marketWebFailureLimit   = 2
+	marketWebCooldown       = 5 * time.Minute
+	marketPreferredTimeout  = 2 * time.Second
+	marketPreferredCooldown = 5 * time.Minute
+	marketInvalid           = "invalid marketplace file"
 )
 
 var ErrMarketFile = errors.New(marketInvalid)
 var errMarketDigest = errors.New(routeDigest)
+var errMarketWebCooling = errors.New(routeWebCooling)
 
-// MarketRoutes is scoped to one sequential catalog or artwork read. Skip
+type marketConnectKey struct{}
+
+// MarketRequest scopes the shorter budgets to built-in marketplace traffic.
+func MarketRequest(ctx context.Context) context.Context {
+	return context.WithValue(ctx, marketConnectKey{}, true)
+}
+
+// A page lookup shares one deadline across candidate IPs, DNS and retries.
+// The caller owns identity validation and fallback to the official API.
+func (s *Service) doMarketWeb(req *http.Request) (*http.Response, error) {
+	parent := req.Context()
+	l := &s.local
+	l.mu.Lock()
+	cooling := time.Now().Before(l.webRetryAt)
+	since := l.since
+	l.mu.Unlock()
+	if cooling {
+		RouteDuration(parent, MarketWebSkipped, noLatency, errMarketWebCooling)
+		return nil, errMarketWebCooling
+	}
+	ctx, cancel := context.WithTimeout(parent, marketWebTimeout)
+	res, err := s.do(req.WithContext(ctx), nil)
+	finish := func() {
+		defer cancel()
+		if parent.Err() != nil {
+			return
+		}
+		failure := err
+		if res != nil {
+			failure = CheckStatus(res)
+			if failure == nil {
+				failure = ctx.Err()
+			}
+		}
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if l.since != since {
+			return
+		}
+		if !MarketFallback(failure) {
+			l.webFailures = emptyCount
+			l.webRetryAt = time.Time{}
+			return
+		}
+		l.webFailures++
+		if l.webFailures >= marketWebFailureLimit {
+			l.webRetryAt = time.Now().Add(marketWebCooldown)
+			l.webFailures = emptyCount
+		}
+	}
+	if err != nil {
+		finish()
+	} else {
+		res.Body = &cancelBody{ReadCloser: res.Body, cancel: sync.OnceFunc(finish)}
+	}
+	return res, err
+}
+
+func (s *Service) marketCooling(host, ip string) bool {
+	s.local.mu.Lock()
+	defer s.local.mu.Unlock()
+	return time.Now().Before(s.local.marketSlow[host+slash+ip])
+}
+
+func (s *Service) coolMarketIP(host, ip string) {
+	s.local.mu.Lock()
+	defer s.local.mu.Unlock()
+	if s.local.marketSlow == nil {
+		s.local.marketSlow = make(map[string]time.Time)
+	}
+	s.local.marketSlow[host+slash+ip] = time.Now().Add(marketPreferredCooldown)
+}
+
+// MarketRoutes is scoped to one catalog or artwork read. Skip
 // failed sites for later parts, without demoting them for Release downloads.
 type MarketRoutes struct {
 	service    *Service
+	mu         sync.Mutex
 	order      []string
 	relayFirst bool
 }
@@ -76,9 +159,12 @@ func (m *MarketRoutes) verified(ctx context.Context, commit, file string, limit 
 		return nil, ErrMarketFile
 	}
 	var officialErr error
-	if !m.relayFirst {
+	m.mu.Lock()
+	order, relayFirst := slices.Clone(m.order), m.relayFirst
+	m.mu.Unlock()
+	if !relayFirst {
 		data, err := m.read(ctx, commit, file, limit, digest, RelaySource{})
-		if len(m.order) == emptyCount || !MarketFallback(err) {
+		if len(order) == emptyCount || !MarketFallback(err) {
 			return data, err
 		}
 		officialErr = err
@@ -86,25 +172,59 @@ func (m *MarketRoutes) verified(ctx context.Context, commit, file string, limit 
 	}
 	relayCtx, cancel := context.WithTimeout(ctx, marketRelayBudget)
 	defer cancel()
-	sources := m.service.availableRelays(m.order, emptyString)
-	if m.relayFirst && len(sources) == emptyCount {
+	sources := m.service.availableRelays(order, emptyString)
+	if relayFirst && len(sources) == emptyCount {
 		RouteFallback(ctx, errNoAvailableRelay)
 	}
-	for _, source := range sources {
-		if relayCtx.Err() != nil {
+	// Only retry occupied slots. Snapshot the wake channel before trying
+	// them so a slot released during the scan cannot be missed.
+	remaining := marketRelayWait
+	for len(sources) > emptyCount && relayCtx.Err() == nil {
+		m.service.mu.Lock()
+		wake := m.service.relayWake
+		m.service.mu.Unlock()
+		pending := sources[:firstIndex]
+		for _, source := range sources {
+			if relayCtx.Err() != nil {
+				break
+			}
+			data, err := m.read(relayCtx, commit, file, limit, digest, source)
+			if err == nil {
+				// Keep subsequent parts on the working group after an official failure.
+				m.mu.Lock()
+				m.relayFirst = true
+				m.mu.Unlock()
+				return data, nil
+			}
+			if IsProxyFailure(err) {
+				return nil, err
+			}
+			RouteFallback(ctx, err)
+			if errors.Is(err, errRelayBusy) {
+				pending = append(pending, source)
+			} else if !errors.Is(err, context.Canceled) {
+				m.mu.Lock()
+				m.order = slices.DeleteFunc(m.order, func(id string) bool { return id == source.ID })
+				m.mu.Unlock()
+			}
+		}
+		if len(pending) == emptyCount || remaining <= noDelay || relayCtx.Err() != nil {
 			break
 		}
-		data, err := m.read(relayCtx, commit, file, limit, digest, source)
-		if err == nil {
-			// Keep subsequent parts on the working group after an official failure.
-			m.relayFirst = true
-			return data, nil
+		start := time.Now()
+		wait, stop := context.WithTimeout(relayCtx, remaining)
+		select {
+		case <-wake:
+		case <-wait.Done():
 		}
-		if IsProxyFailure(err) {
-			return nil, err
+		err := wait.Err()
+		stop()
+		remaining -= time.Since(start)
+		RouteStep(ctx, MarketRelayWait, start, err)
+		if err != nil {
+			break
 		}
-		RouteFallback(ctx, err)
-		m.order = slices.DeleteFunc(m.order, func(id string) bool { return id == source.ID })
+		sources = pending
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -122,7 +242,9 @@ func (m *MarketRoutes) read(ctx context.Context, commit, file string, limit int6
 	s := m.service
 	var res *http.Response
 	if source.ID == emptyString {
-		res, err = s.rawFile(ctx, ProjectCatalog, commit, file)
+		start := time.Now()
+		defer func() { RouteStep(ctx, MarketRawDone, start, err) }()
+		res, err = s.rawFile(MarketRequest(ctx), ProjectCatalog, commit, file)
 	} else {
 		ctx, cancel := context.WithTimeout(FirstHop(ctx), marketAttempt)
 		defer cancel()

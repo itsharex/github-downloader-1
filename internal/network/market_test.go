@@ -6,10 +6,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -19,6 +22,7 @@ const (
 	marketTestCommit = "0123456789abcdef0123456789abcdef01234567"
 	marketTestData   = "verified public marketplace bytes"
 	marketWrongData  = "<html>error</html>"
+	marketTestPage   = httpsPrefix + githubHost + slash + ProjectCatalog + "/tree/catalog"
 )
 
 func marketResponse(req *http.Request, data string) *http.Response {
@@ -194,5 +198,209 @@ func TestMarketOfficialOrderAndAccessPolicy(t *testing.T) {
 	cancel()
 	if _, err := m.Catalog(ctx, marketTestCommit, marketDigest()); !errors.Is(err, context.Canceled) || calls != singleItem {
 		t.Fatal(err, calls)
+	}
+}
+
+func TestMarketPreferredTLSBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := isolatedDNS(t)
+		s.SystemDNS = false
+		s.Hosts = &Hosts{snapshot: HostsSnapshot{ConfirmedAt: time.Now(), Entries: map[string][]string{githubHost: {test8888}}}}
+		s.lookup = func(context.Context, string, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr(test1111)}, nil
+		}
+		var mapped int
+		s.dialSocket = func(ctx context.Context, _, addr string) (net.Conn, error) {
+			if addr != net.JoinHostPort(test8888, httpsPort) {
+				return nil, errors.New(testOffline)
+			}
+			mapped++
+			client, server := net.Pipe()
+			t.Cleanup(func() { server.Close() })
+			return client, nil
+		}
+		ctx, events := captureRoutes(t, MarketWeb)
+		ctx = MarketRequest(ctx)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, assetTestURL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dial, hop := beginHop(ctx, req, nil, false)
+		start := time.Now()
+		_, err = s.dialTLS(dial, transportTCP, net.JoinHostPort(githubHost, httpsPort))
+		hop.finish(ctx, nil, err)
+		if err == nil || time.Since(start) != marketPreferredTimeout || !s.marketCooling(githubHost, test8888) ||
+			len(*events) < sampleCount2 || (*events)[firstIndex].TLSMS != milliseconds(marketPreferredTimeout) ||
+			(*events)[firstIndex].Failure != string(TLSTimeout) {
+			t.Fatal(err, time.Since(start), *events)
+		}
+		_, _ = s.dialTLS(ctx, transportTCP, net.JoinHostPort(githubHost, httpsPort))
+		if mapped != singleItem || !slices.Contains(s.candidates(githubHost), test8888) {
+			t.Fatal(mapped)
+		}
+		time.Sleep(marketPreferredCooldown)
+		if s.marketCooling(githubHost, test8888) {
+			t.Fatal(test8888)
+		}
+	})
+}
+
+func TestMarketConcurrentPartRoutes(t *testing.T) {
+	s := isolatedDNS(t)
+	s.SetFallbackEnabled(true)
+	s.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) { return marketResponse(r, marketTestData), nil })
+	s.relayClient.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) { return marketResponse(r, marketTestData), nil })
+	m := s.MarketRoutes()
+	var wg sync.WaitGroup
+	for n := range maxHostRequests {
+		wg.Go(func() {
+			b, err := m.IconPart(t.Context(), marketTestCommit, n, marketDigest())
+			if err != nil || string(b) != marketTestData {
+				t.Error(n, err)
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func TestMarketWebDeadlineAndRecovery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := isolatedDNS(t)
+		ctx, events := captureRoutes(t, MarketWeb)
+		req, err := http.NewRequestWithContext(MarketRequest(ctx), http.MethodGet, marketTestPage, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var calls int
+		s.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			calls++
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		})
+		for range marketWebFailureLimit {
+			start := time.Now()
+			if _, err = s.Do(req); !errors.Is(err, context.DeadlineExceeded) || !MarketFallback(err) || time.Since(start) != marketWebTimeout {
+				t.Fatal(err, time.Since(start))
+			}
+		}
+		if _, err = s.Do(req); !errors.Is(err, errMarketWebCooling) || !MarketFallback(err) || calls != marketWebFailureLimit {
+			t.Fatal(err, calls)
+		}
+		if last := (*events)[len(*events)-lastIndexOffset]; last.Stage != MarketWebSkipped || last.Failure != routeWebCooling {
+			t.Fatal(*events)
+		}
+		s.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return marketResponse(r, marketTestData), nil
+		})
+		// Ordinary GitHub pages must remain accessible during a marketplace cooldown.
+		check := func(r *http.Request) {
+			t.Helper()
+			res, err := s.Do(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = res.Body.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		check(req.WithContext(t.Context()))
+		time.Sleep(marketWebCooldown)
+		check(req)
+		if !s.local.webRetryAt.IsZero() || s.local.webFailures != emptyCount {
+			t.Fatal(s.local.webRetryAt, s.local.webFailures)
+		}
+	})
+}
+
+type stalledMarketBody struct{ contextBody }
+
+func (b *stalledMarketBody) Read([]byte) (int, error) {
+	<-b.ctx.Done()
+	return emptyCount, b.ctx.Err()
+}
+
+func TestMarketRawIdleDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := isolatedDNS(t)
+		ctx, events := captureRoutes(t, MarketIndex)
+		s.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		})
+		check := func() {
+			t.Helper()
+			start := time.Now()
+			_, err := s.MarketRoutes().Index(ctx, marketTestCommit)
+			last := (*events)[len(*events)-lastIndexOffset]
+			if !errors.Is(err, context.DeadlineExceeded) || !RawFallback(ctx, err) || time.Since(start) != marketRawIdleTimeout ||
+				last.Stage != MarketRawDone || last.Failure != string(registryTimeout) {
+				t.Fatal(err, time.Since(start), *events)
+			}
+		}
+		check()
+		if (*events)[firstIndex].Failure != string(registryTimeout) {
+			t.Fatal(*events)
+		}
+		s.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			res := budgetResponse(r, http.StatusOK)
+			res.Body = &stalledMarketBody{contextBody{r.Context()}}
+			return res, nil
+		})
+		check()
+		s.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return marketResponse(r, marketTestData), nil
+		})
+		res, err := s.RawCatalog(MarketRequest(ctx), ProjectCatalog, marketTestCommit, CatalogList)
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(marketRawIdleTimeout + time.Second)
+		if err = res.Request.Context().Err(); err != nil {
+			t.Fatal(err)
+		}
+		if err = res.Body.Close(); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestMarketWaitsOnlyForBusyRelays(t *testing.T) {
+	for _, free := range []bool{true, false} {
+		synctest.Test(t, func(t *testing.T) {
+			s := isolatedDNS(t)
+			s.SetRelayChoices(DefaultRelays()[:singleItem])
+			s.SetFallbackEnabled(true)
+			slot := s.relays[RelayID].slot
+			slot <- struct{}{}
+			if free {
+				go func() {
+					time.Sleep(time.Second)
+					<-slot
+					s.mu.Lock()
+					s.wakeRelaysLocked()
+					s.mu.Unlock()
+				}()
+			} else {
+				defer func() { <-slot }()
+			}
+			var hosts []string
+			transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				hosts = append(hosts, r.URL.Host)
+				return marketResponse(r, marketTestData), nil
+			})
+			s.client.Transport, s.relayClient.Transport = transport, transport
+			ctx, events := captureRoutes(t, MarketIcons)
+			start := time.Now()
+			_, err := s.MarketRoutes().IconPart(ctx, marketTestCommit, firstIndex, marketDigest())
+			want, delay, count := iconHost, marketRelayWait, sampleCount3
+			if free {
+				want, delay, count = RelayHost, time.Second, sampleCount2
+			}
+			if err != nil || !slices.Equal(hosts, []string{want}) || time.Since(start) != delay ||
+				len(*events) != count || (*events)[firstIndex].Stage != MarketRelayWait || (*events)[firstIndex].DurationMS != milliseconds(delay) ||
+				(*events)[secondIndex].Host != want || !free && (*events)[thirdIndex].Stage != MarketRawDone {
+				t.Fatal(err, hosts, time.Since(start), *events)
+			}
+		})
 	}
 }

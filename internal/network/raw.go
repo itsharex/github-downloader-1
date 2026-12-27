@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 )
 
 const rawRepositoryBase = httpsPrefix + iconHost + slash
@@ -22,12 +23,52 @@ func (s *Service) rawFile(ctx context.Context, repo, ref, file string) (*http.Re
 		cancel()
 		return nil, err
 	}
-	res, err := s.do(req, nil)
+	var res *http.Response
+	if ctx.Value(marketConnectKey{}) != nil && repo == ProjectCatalog && file != string(CatalogLegacyIcons) {
+		res, err = s.marketRaw(req)
+	} else {
+		res, err = s.do(req, nil)
+	}
 	if err != nil {
 		cancel()
 		return nil, err
 	}
 	res.Body = &cancelBody{ReadCloser: res.Body, cancel: cancel}
+	return res, nil
+}
+
+// Each blocking read gets an idle budget within the whole-file deadline.
+// A local timeout may fall back to the API. Caller cancellation must not.
+type marketRawBody struct {
+	io.ReadCloser
+	ctx   context.Context
+	timer *time.Timer
+}
+
+func (b *marketRawBody) finishWait(err error) error {
+	b.timer.Stop()
+	if errors.Is(err, context.Canceled) && context.Cause(b.ctx) == context.DeadlineExceeded {
+		return context.DeadlineExceeded
+	}
+	return err
+}
+
+func (b *marketRawBody) Read(p []byte) (int, error) {
+	b.timer.Reset(marketRawIdleTimeout)
+	n, err := b.ReadCloser.Read(p)
+	return n, b.finishWait(err)
+}
+
+func (s *Service) marketRaw(req *http.Request) (*http.Response, error) {
+	ctx, abort := context.WithCancelCause(req.Context())
+	body := &marketRawBody{ctx: ctx, timer: time.AfterFunc(marketRawIdleTimeout, func() { abort(context.DeadlineExceeded) })}
+	res, err := s.do(req.WithContext(ctx), nil)
+	if err = body.finishWait(err); err != nil {
+		abort(nil)
+		return nil, err
+	}
+	body.ReadCloser = res.Body
+	res.Body = body
 	return res, nil
 }
 

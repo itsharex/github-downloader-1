@@ -71,6 +71,9 @@ type localSelection struct {
 	choices       map[string]LocalChoice
 	alternates    map[string][]LocalChoice
 	failures      map[string]ipFailure
+	marketSlow    map[string]time.Time
+	webFailures   int
+	webRetryAt    time.Time
 	dirty         bool
 	refreshAt     time.Time
 	verifiedUntil time.Time
@@ -129,6 +132,9 @@ func (l *localSelection) reset() {
 	l.fingerprint = emptyString
 	l.alternates = nil
 	l.failures = nil
+	l.marketSlow = nil
+	l.webFailures = emptyCount
+	l.webRetryAt = time.Time{}
 	l.refreshAt = time.Time{}
 	l.dirty = true
 	l.verifiedUntil = time.Time{}

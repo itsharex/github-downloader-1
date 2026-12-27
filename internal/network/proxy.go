@@ -347,8 +347,9 @@ func (s *Service) dialProxy(ctx context.Context, network string, ep ProxyEndpoin
 		if ep.Host == proxyLocalhost {
 			ip = netip.MustParseAddr(proxyLoopback)
 		}
+		startDial := time.Now()
 		conn, err := s.dialSocket(ctx, network, net.JoinHostPort(ip.String(), ep.Port))
-		recordDial(ctx, ip.String(), OfficialProxy, false, err)
+		recordDial(ctx, ip.String(), OfficialProxy, false, err, time.Since(startDial), noDelay)
 		return conn, err
 	}
 	setup, _ := ctx.Value(setupKey{}).(*assetSetup)
@@ -365,8 +366,9 @@ func (s *Service) dialProxy(ctx context.Context, network string, ep ProxyEndpoin
 		}
 		more := setup != nil && slices.ContainsFunc(ips[i+indexStep:], publicIP)
 		attempt, finish := setup.dialContext(ctx, more)
+		startDial := time.Now()
 		conn, err := s.dialSocket(attempt, network, net.JoinHostPort(ip.String(), ep.Port))
-		recordDial(ctx, ip.String(), OfficialProxy, false, err)
+		recordDial(ctx, ip.String(), OfficialProxy, false, err, time.Since(startDial), noDelay)
 		finish()
 		if err == nil {
 			return conn, nil
