@@ -31,10 +31,19 @@ const (
 	English
 )
 
+type linkState uint8
+
+const (
+	uncheckedLink linkState = iota
+	confirmedLink
+	rememberedLink
+)
+
 type Option struct {
 	Path      string
 	Lang      Language
 	Directory bool
+	Link      linkState
 }
 type Link struct{ Href, Label string }
 type Inspect func(string) ([]Link, string)
@@ -196,7 +205,7 @@ func switcherLanguage(text string, alternatives []Option) Language {
 	return Default
 }
 
-func discover(b Book, inspect Inspect, known []Option) []Option {
+func discover(b Book, inspect Inspect) []Option {
 	lang := languageFile(b.Path)
 	links, text := inspect(b.Text)
 	extra := make([]Option, first, len(links))
@@ -227,17 +236,50 @@ func discover(b Book, inspect Inspect, known []Option) []Option {
 	}
 	list := []Option{{Path: b.Path, Lang: lang}}
 	list = append(list, extra...)
+	return ordered(list, b.Path)
+}
+
+// A missing link alone does not withdraw a previously verified Chinese file.
+// Keep it behind this round's explicit links until the file itself is missing.
+func (s *Service) mergeKnown(b Book, list, known []Option, previousDefault string) []Option {
+	current := make(map[string]int, len(list))
+	for i, o := range list {
+		current[o.Path] = i
+	}
 	for _, k := range known {
-		if k.Directory && k.Path != b.Path && safePath(k.Path) && languageFile(k.Path) != Default {
-			list = append(list, k)
+		if k.Path == previousDefault || !safePath(k.Path) {
+			continue
 		}
+		if i, ok := current[k.Path]; ok {
+			if k.Link != uncheckedLink {
+				list[i].Link = confirmedLink
+			}
+			continue
+		}
+		if k.Directory {
+			if languageFile(k.Path) == Default {
+				continue
+			}
+		} else {
+			if k.Lang >= Default || !Markdown(k.Path) {
+				continue
+			}
+			// Older indexes did not record successful link reads.
+			if k.Link == uncheckedLink {
+				if _, ok := s.cachedText(b, k.Path); !ok {
+					continue
+				}
+			}
+			k.Link = rememberedLink
+		}
+		list = append(list, k)
 	}
 	return ordered(list, b.Path)
 }
 
 func ordered(list []Option, base string) []Option {
 	rank := func(o Option) int {
-		if !o.Directory {
+		if !o.Directory && o.Link != rememberedLink {
 			return first
 		}
 		if path.Dir(o.Path) == path.Dir(base) {
@@ -273,6 +315,12 @@ type page struct {
 }
 
 func (p page) ok() bool { return safePath(p.Path) && len(p.Data) > first && hash(p.Data) == p.Digest }
+
+func (s *Service) cachedText(b Book, file string) (page, bool) {
+	var p page
+	ok := readCache(s.file(b.ID, pageKey, b.Repo, b.Ref, file), &p) && p.Path == file && p.ok() && utf8Text(p.Data)
+	return p, ok
+}
 
 type fileResponse struct {
 	Name, Path, Type, Encoding, Content, SHA string
@@ -377,8 +425,8 @@ func (r *round) fetch(ctx context.Context, src network.ReadmeSource, file string
 
 func (r *round) text(ctx context.Context, file string, primary, refresh bool) (page, error) {
 	b, s := r.b, r.s
-	var old page
-	if readCache(s.file(b.ID, pageKey, b.Repo, b.Ref, file), &old) && old.ok() && old.Path == file && utf8Text(old.Data) && !refresh && time.Since(old.Checked) < fresh {
+	old, cached := s.cachedText(b, file)
+	if cached && !refresh && time.Since(old.Checked) < fresh {
 		return old, nil
 	}
 	if !primary {
@@ -405,8 +453,8 @@ func (r *round) text(ctx context.Context, file string, primary, refresh bool) (p
 		err = ErrMissing
 	}
 	if err != nil {
-		if missing(err) && old.Path == file && old.ok() {
-			s.discardPage(ctx, b, old)
+		if missing(err) {
+			s.discardPage(ctx, b, pageKey, file)
 		}
 		return page{}, err
 	}
@@ -416,7 +464,11 @@ func (r *round) text(ctx context.Context, file string, primary, refresh bool) (p
 	if !utf8.Valid(p.Data) || bytes.IndexByte(p.Data, first) >= first {
 		return page{}, ErrInvalid
 	}
-	s.put(ctx, b.ID, b.stamp, s.file(b.ID, pageKey, b.Repo, b.Ref, p.Path), p)
+	target := s.file(b.ID, pageKey, b.Repo, b.Ref, p.Path)
+	s.put(ctx, b.ID, b.stamp, target, p)
+	if err := s.checkResult(ctx, b.ID, b.stamp, target); err != nil {
+		return page{}, err
+	}
 	return p, nil
 }
 
@@ -440,7 +492,7 @@ func (r *round) directories(ctx context.Context, list []Option) ([]Option, error
 				continue
 			}
 			if l := languageFile(e.Path); l != Default {
-				list = append(list, Option{e.Path, l, true})
+				list = append(list, Option{Path: e.Path, Lang: l, Directory: true})
 			}
 		}
 	}

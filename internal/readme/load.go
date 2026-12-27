@@ -92,16 +92,16 @@ func (s *Service) cached(ctx context.Context, req Request, t ticket, inspect Ins
 		if req.Path != empty && req.Path != o.Path {
 			continue
 		}
-		var p page
-		if !readCache(s.file(idx.ID, pageKey, idx.Repo, idx.Ref, o.Path), &p) || !p.ok() || p.Path != o.Path || !utf8Text(p.Data) {
+		b := Book{Target: req.Target, Ref: idx.Ref, Options: idx.Options, stamp: t, proof: new(atomic.Bool)}
+		p, ok := s.cachedText(b, o.Path)
+		if !ok {
 			continue
 		}
-		b := Book{Target: req.Target, Ref: idx.Ref, Options: idx.Options, stamp: t, proof: new(atomic.Bool)}
 		b.use(p)
 		// Older indexes omitted English links. Recover them from the already
 		// validated default file without expiring the user's cached text.
 		if inspect != nil && !idx.EnglishScanned && p.Path == idx.Default && !req.Refresh {
-			for _, option := range discover(b, inspect, nil) {
+			for _, option := range discover(b, inspect) {
 				if option.Path == b.Path && option.Lang != Default && idx.Options[i].Lang == Default {
 					idx.Options[i].Lang = option.Lang
 				}
@@ -133,6 +133,16 @@ func (s *Service) parent(ctx context.Context, t Target, stamp ticket) (github.Re
 		}
 		return p, err
 	})
+}
+
+func (idx *index) confirmLink(file string) bool {
+	for i, o := range idx.Options {
+		if o.Path == file && o.Lang < Default && !o.Directory && o.Link == uncheckedLink {
+			idx.Options[i].Link = confirmedLink
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) Load(ctx context.Context, req Request, inspect Inspect) (Book, error) {
@@ -179,12 +189,14 @@ func (s *Service) load(ctx context.Context, req Request, inspect Inspect, stamp 
 				for _, option := range idx.Options {
 					known[option.Path] = true
 				}
-				for _, option := range discover(b, inspect, nil) {
+				for _, option := range discover(b, inspect) {
 					if !known[option.Path] {
 						idx.Options = append(idx.Options, option)
 					}
 				}
 				idx.Options = ordered(idx.Options, idx.Default)
+			}
+			if idx.confirmLink(p.Path) || req.Refresh {
 				s.put(ctx, b.ID, stamp, s.file(b.ID, metaKey, b.Repo), idx)
 			}
 			b.Options = idx.Options
@@ -197,8 +209,7 @@ func (s *Service) load(ctx context.Context, req Request, inspect Inspect, stamp 
 		var options []Option
 		if e == nil {
 			b.use(p)
-			idx.Default = b.Path
-			options = discover(b, inspect, idx.Options)
+			options = discover(b, inspect)
 			idx.EnglishScanned = true
 		} else if !missing(e) {
 			return Book{}, e
@@ -208,6 +219,8 @@ func (s *Service) load(ctx context.Context, req Request, inspect Inspect, stamp 
 		} else {
 			b.Path = idx.Default
 		}
+		options = s.mergeKnown(b, options, idx.Options, idx.Default)
+		idx.Default = b.Path
 		r.b = b
 		if e != nil || req.Refresh && (len(options) == first || options[first].Lang != Simplified) {
 			found, de := r.directories(ctx, options)
@@ -239,8 +252,7 @@ func (s *Service) load(ctx context.Context, req Request, inspect Inspect, stamp 
 				if errors.Is(err, ErrInvalid) || errors.Is(err, ErrLarge) {
 					continue
 				}
-				var cached page
-				if readCache(s.file(b.ID, pageKey, b.Repo, b.Ref, o.Path), &cached) && cached.ok() && cached.Path == o.Path && utf8Text(cached.Data) {
+				if cached, ok := s.cachedText(b, o.Path); ok {
 					b.use(cached)
 				}
 				if b.Text == empty {
@@ -252,6 +264,7 @@ func (s *Service) load(ctx context.Context, req Request, inspect Inspect, stamp 
 			if p.Digest == q.Digest && p.Path != q.Path {
 				idx.Options = slices.DeleteFunc(slices.Clone(idx.Options), func(c Option) bool { return c.Path == p.Path })
 			}
+			idx.confirmLink(q.Path)
 			b.use(q)
 			break
 		}

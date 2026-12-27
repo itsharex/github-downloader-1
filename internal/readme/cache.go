@@ -108,6 +108,8 @@ type Service struct {
 	generation uint64
 	epochs     map[int64]uint64
 	pending    map[string]*flight
+	sequence   uint64
+	written    map[string]uint64
 	validators map[string]validator
 	gates      map[network.Translator]chan struct{}
 	cooldown   map[network.Translator]time.Time
@@ -171,6 +173,8 @@ func (s *Service) file(id int64, kind string, parts ...string) string {
 	return filepath.Join(s.root, number(id), group, key(append([]string{cacheVersion, kind}, parts...)...))
 }
 
+type flightOrder struct{}
+
 type flight struct {
 	done  chan struct{}
 	stop  context.CancelFunc
@@ -193,6 +197,8 @@ func share[T any](ctx context.Context, s *Service, t ticket, k string, fn func(c
 	f := s.pending[k]
 	if f == nil {
 		work, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		s.sequence++
+		work = context.WithValue(work, flightOrder{}, s.sequence)
 		f = &flight{done: make(chan struct{}), stop: cancel}
 		s.pending[k] = f
 		go func() {
@@ -201,6 +207,9 @@ func share[T any](ctx context.Context, s *Service, t ticket, k string, fn func(c
 			s.mu.Lock()
 			if s.pending[k] == f {
 				delete(s.pending, k)
+			}
+			if len(s.pending) == first {
+				clear(s.written)
 			}
 			close(f.done)
 			s.mu.Unlock()
@@ -249,6 +258,32 @@ func readCache(file string, out any) bool {
 	return true
 }
 
+// Explicit and automatic selections can fetch the same file in separate
+// flights. Check before committing to disk or returning content to the UI.
+func (s *Service) checkResult(ctx context.Context, id int64, t ticket, file string) error {
+	order, _ := ctx.Value(flightOrder{}).(uint64)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if t != s.ticket(id) {
+		return ErrRevoked
+	}
+	if order != first && order < s.written[file] {
+		return ErrStale
+	}
+	return ctx.Err()
+}
+
+func (s *Service) wrote(ctx context.Context, file string) {
+	if order, ok := ctx.Value(flightOrder{}).(uint64); ok {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.written == nil {
+			s.written = make(map[string]uint64)
+		}
+		s.written[file] = order
+	}
+}
+
 func (s *Service) put(ctx context.Context, id int64, t ticket, file string, data any) {
 	raw, err := json.Marshal(data)
 	if err != nil {
@@ -256,7 +291,7 @@ func (s *Service) put(ctx context.Context, id int64, t ticket, file string, data
 	}
 	s.disk.Lock()
 	defer s.disk.Unlock()
-	if ctx.Err() != nil || !s.valid(id, t) {
+	if s.checkResult(ctx, id, t, file) != nil {
 		return
 	}
 	dir := filepath.Dir(file)
@@ -272,24 +307,29 @@ func (s *Service) put(ctx context.Context, id int64, t ticket, file string, data
 	if f.Close() != nil || err != nil || ctx.Err() != nil || !s.valid(id, t) || os.Rename(f.Name(), file) != nil {
 		return
 	}
+	s.wrote(ctx, file)
 	s.sweep(filepath.Base(dir))
 }
 
-// The default README may still link to a deleted file. Removing just its
-// language option would let a later discovery reuse the old page for 24 hours.
-func (s *Service) discardPage(ctx context.Context, b Book, old page) {
+// Record a confirmed absence even on a cold cache. An older fetch may
+// still be downloading this page or a different size of the same image.
+func (s *Service) discardPage(ctx context.Context, b Book, kind, path string) {
 	s.disk.Lock()
 	defer s.disk.Unlock()
-	if ctx.Err() != nil || !s.Valid(b) {
+	file := s.file(b.ID, kind, b.Repo, b.Ref, path)
+	if s.checkResult(ctx, b.ID, b.stamp, file) != nil {
 		return
 	}
-	file := s.file(b.ID, pageKey, b.Repo, b.Ref, old.Path)
 	var current page
-	if !readCache(file, &current) || !current.Checked.Equal(old.Checked) || current.Digest != old.Digest {
+	hasText := kind == pageKey && readCache(file, &current) && current.Path == path && current.ok()
+	if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return
 	}
-	_ = os.Remove(file)
-	b.Path, b.Digest = old.Path, old.Digest
+	s.wrote(ctx, file)
+	if !hasText {
+		return
+	}
+	b.Path, b.Digest = path, current.Digest
 	for engine := range s.gates {
 		_ = os.Remove(s.translationFile(b, engine))
 	}

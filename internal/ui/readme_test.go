@@ -64,6 +64,24 @@ Open [the guide](file.md) and read the text.
 	introRawHost       = "raw.githubusercontent.com"
 )
 
+const (
+	introGuideLink   = "docs/guide.md"
+	introGuideAnchor = "#install"
+)
+
+func TestReadmeRelativeLinkFragment(t *testing.T) {
+	var opened string
+	p := &introPage{v: &desktopShell{openPolicy: func(url string) { opened = url }}}
+	b := readme.Book{Target: readme.Target{Repo: introSampleRepo}, Ref: introSampleRef, Path: introSampleName}
+	if p.open(b, introGuideAnchor) || opened != emptyString {
+		t.Fatal(opened)
+	}
+	want := githubBaseURL + b.Repo + introGitBlob + b.Ref + pathSlash + introGuideLink + introGuideAnchor
+	if !p.open(b, introGuideLink+introGuideAnchor) || opened != want {
+		t.Fatal(opened)
+	}
+}
+
 func TestReadmeStructure(t *testing.T) {
 	doc := parseIntro(readme.Book{Text: introSampleHTML, Path: introSampleName, Ref: introSampleRef})
 	if len(doc.links) != sampleCount3 || len(doc.pictures) != singleItem || doc.pictures[firstIndex].file != introSamplePath {

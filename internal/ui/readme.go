@@ -596,9 +596,10 @@ func (p *introPage) open(b readme.Book, href string) bool {
 		return true
 	}
 	if f := b.Resolve(href); f != emptyString {
-		u, _ = url.Parse(githubBaseURL + b.Repo)
-		u.Path += introGitBlob + b.Ref + pathSlash + f
-		p.v.openPolicy(u.String())
+		target, _ := url.Parse(githubBaseURL + b.Repo)
+		target.Path += introGitBlob + b.Ref + pathSlash + f
+		target.Fragment, target.RawFragment = u.Fragment, u.RawFragment
+		p.v.openPolicy(target.String())
 	}
 	return true
 }

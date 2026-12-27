@@ -101,7 +101,10 @@ func (s *Service) image(ctx context.Context, b Book, file string, large bool, li
 			if err == nil {
 				p = fresh
 				update = true
-			} else if !cached || missing(err) || !fallback(err) {
+			} else if missing(err) {
+				s.discardPage(ctx, b, imageKey, file)
+				return PictureData{}, err
+			} else if !cached || !fallback(err) {
 				return PictureData{}, err
 			}
 		}
@@ -112,8 +115,8 @@ func (s *Service) image(ctx context.Context, b Book, file string, large bool, li
 		if update {
 			s.put(ctx, b.ID, b.stamp, k, p)
 		}
-		if !s.Valid(b) {
-			return PictureData{}, ErrRevoked
+		if err := s.checkResult(ctx, b.ID, b.stamp, k); err != nil {
+			return PictureData{}, err
 		}
 		return PictureData{Image: img, Bytes: len(p.Data), Stale: time.Since(p.Checked) >= pictureTTL}, nil
 	})

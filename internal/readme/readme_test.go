@@ -1,12 +1,17 @@
 package readme
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"image"
+	"image/png"
 	"io"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -39,6 +44,9 @@ const (
 	waitTime           = "90"
 	fixtureSource      = "greeting"
 	fixtureBad         = "unexpected request"
+	fixtureImage       = "screenshot.png"
+	fixtureImageURL    = "/org/app/main/" + fixtureImage
+	fixtureEmptyList   = "[]"
 )
 
 type fakeHTTP func(*http.Request) (*http.Response, error)
@@ -190,6 +198,217 @@ func TestReadmeRememberLanguage(t *testing.T) {
 	_, err = svc.Load(ctx, req, inspect)
 	if !errors.Is(err, ErrRevoked) || svc.Valid(b) || svc.Usage() != first {
 		t.Fatal(err, svc.Usage())
+	}
+}
+
+func TestReadmeRechecksPreviouslyLinkedLanguage(t *testing.T) {
+	ctx, req := t.Context(), target()
+	body := fixtureTitle
+	var hits int
+	svc := New(t.TempDir(), &github.Client{HTTP: fakeHTTP(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case fixtureParentURL:
+			return result(http.StatusOK, fixtureParent), nil
+		case fixtureDefault:
+			return result(http.StatusOK, body), nil
+		case fixtureCN:
+			hits++
+			return result(http.StatusOK, fixtureTranslation), nil
+		}
+		t.Error(r.URL.Path)
+		return nil, errors.New(fixtureBad)
+	})}, nil)
+	scan := func(text string) ([]Link, string) {
+		if text == fixtureTitle {
+			return []Link{{Href: fixtureFile}}, text
+		}
+		return nil, text
+	}
+	b, err := svc.Load(ctx, req, scan)
+	if err != nil || b.Path != fixtureFile {
+		t.Fatal(b, err)
+	}
+	// The project removed the link, but the Chinese file still exists.
+	body = fixtureSource
+	file := svc.file(b.ID, pageKey, b.Repo, b.Ref, b.Path)
+	var p page
+	if !readCache(file, &p) {
+		t.Fatal(file)
+	}
+	p.Checked = time.Now().Add(-fresh)
+	svc.put(ctx, b.ID, b.stamp, file, p)
+	err = svc.Prepare(req, scan)(ctx, func(next Book, final bool) {
+		if final && next.Path != fixtureFile {
+			t.Error(next)
+		}
+	})
+	cached, cacheErr := svc.Cached(ctx, req)
+	if err != nil || cacheErr != nil || hits != pair || cached.Stale || cached.Path != fixtureFile {
+		t.Fatal(err, cacheErr, hits, cached)
+	}
+	// A newly confirmed link must survive eviction of the text file even
+	// when it is still explicit in the most recently saved index.
+	body = fixtureTitle
+	req.Refresh = true
+	if _, err = svc.Load(ctx, req, scan); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	body = fixtureSource
+	req.Refresh = false
+	before := hits
+	err = svc.Prepare(req, scan)(ctx, func(next Book, final bool) {
+		if final && next.Path != fixtureFile {
+			t.Error(next)
+		}
+	})
+	if err != nil || hits != before+one {
+		t.Fatal(err, hits)
+	}
+}
+
+func TestReadmeLateDefaultRefresh(t *testing.T) {
+	ctx, req := t.Context(), target()
+	scan := func(text string) ([]Link, string) {
+		if text == fixtureSource {
+			return []Link{{Href: fixtureFile}}, text
+		}
+		return nil, text
+	}
+	entered, resume := make(chan struct{}), make(chan struct{})
+	var hits atomic.Int32
+	svc := New(t.TempDir(), &github.Client{HTTP: fakeHTTP(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case fixtureParentURL:
+			return result(http.StatusOK, fixtureParent), nil
+		case fixtureDefault:
+			switch hits.Add(one) {
+			case one:
+				return result(http.StatusOK, fixtureTitle), nil
+			case pair:
+				close(entered)
+				select {
+				case <-resume:
+					return result(http.StatusOK, fixtureTitle), nil
+				case <-r.Context().Done():
+					return nil, r.Context().Err()
+				}
+			}
+			return result(http.StatusOK, fixtureSource), nil
+		case fixtureListURL:
+			return result(http.StatusOK, fixtureEmptyList), nil
+		case fixtureCN:
+			return result(http.StatusOK, fixtureTranslation), nil
+		}
+		return nil, errors.New(fixtureBad)
+	})}, nil)
+	if _, err := svc.Load(ctx, req, scan); err != nil {
+		t.Fatal(err)
+	}
+	// A detached detail can still be refreshing an explicitly selected
+	// default file while another detail refreshes its automatic selection.
+	req.Refresh = true
+	old := req
+	old.Path = rootFile
+	done := make(chan error, one)
+	go func() {
+		_, err := svc.Load(ctx, old, scan)
+		done <- err
+	}()
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatal(err)
+	}
+	newer, err := svc.Load(ctx, req, scan)
+	close(resume)
+	if oldErr := <-done; err != nil || newer.Path != fixtureFile || !errors.Is(oldErr, ErrStale) {
+		t.Fatal(newer, err, oldErr)
+	}
+	cached, err := svc.Cached(ctx, Request{Target: req.Target, Path: rootFile})
+	if err != nil || cached.Text != fixtureSource || !slices.Equal(cached.Options, newer.Options) {
+		t.Fatal(cached, err)
+	}
+}
+
+func fixturePNG(t *testing.T) []byte {
+	t.Helper()
+	var data bytes.Buffer
+	if err := png.Encode(&data, image.NewRGBA(image.Rect(first, first, one, one))); err != nil {
+		t.Fatal(err)
+	}
+	return data.Bytes()
+}
+
+func TestReadmeMissingImageBlocksLateThumbnail(t *testing.T) {
+	ctx := t.Context()
+	data := fixturePNG(t)
+	entered, resume := make(chan struct{}), make(chan struct{})
+	var hits atomic.Int32
+	svc := New(t.TempDir(), &github.Client{HTTP: fakeHTTP(func(r *http.Request) (*http.Response, error) {
+		if hits.Add(one) == one {
+			close(entered)
+			select {
+			case <-resume:
+				return result(http.StatusOK, string(data)), nil
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+		}
+		return result(http.StatusNotFound, empty), nil
+	})}, nil)
+	b := Book{Target: target().Target, Ref: fixtureRef, verified: true, stamp: svc.start(fixtureID)}
+	done := make(chan error, one)
+	var thumbnail PictureData
+	go func() {
+		var err error
+		thumbnail, err = svc.Image(ctx, b, fixtureImage, false, maxFile)
+		done <- err
+	}()
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatal(err)
+	}
+	_, err := svc.Image(ctx, b, fixtureImage, true, maxFile)
+	close(resume)
+	if oldErr := <-done; !missing(err) || !errors.Is(oldErr, ErrStale) || thumbnail.Image != nil {
+		t.Fatal(err, oldErr, thumbnail)
+	}
+	if _, err := svc.CachedThumbnail(ctx, b, fixtureImage, maxFile); !errors.Is(err, ErrMissing) {
+		t.Fatal(err)
+	}
+}
+
+func TestReadmeMissingImageEvictsCache(t *testing.T) {
+	ctx := t.Context()
+	status := http.StatusServiceUnavailable
+	svc := New(t.TempDir(), &github.Client{HTTP: fakeHTTP(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != fixtureImageURL {
+			t.Error(r.URL.Path)
+		}
+		return result(status, empty), nil
+	})}, nil)
+	b := Book{Target: target().Target, Ref: fixtureRef, verified: true, stamp: svc.start(fixtureID)}
+	data := fixturePNG(t)
+	p := page{Path: fixtureImage, Data: data, Digest: hash(data), Checked: time.Now().Add(-pictureTTL)}
+	svc.put(ctx, b.ID, b.stamp, svc.file(b.ID, imageKey, b.Repo, b.Ref, p.Path), p)
+	load := func() (PictureData, error) { return svc.Image(ctx, b, p.Path, false, maxFile) }
+	if pic, err := load(); err != nil || !pic.Stale {
+		t.Fatal(pic, err)
+	}
+	status = http.StatusNotFound
+	if _, err := load(); !missing(err) {
+		t.Fatal(err)
+	}
+	if _, err := svc.CachedThumbnail(ctx, b, p.Path, maxFile); !errors.Is(err, ErrMissing) {
+		t.Error(err)
+	}
+	status = http.StatusServiceUnavailable
+	if pic, err := load(); err == nil || pic.Image != nil {
+		t.Fatal(pic, err)
 	}
 }
 
