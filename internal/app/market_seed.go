@@ -42,7 +42,7 @@ func PrepareMarketSeed(ctx context.Context, reader github.CatalogReader) ([]byte
 	if !officialSeed(f.CatalogBinding) {
 		return nil, github.ErrCatalogIdentity
 	}
-	art, err := readMarketArtwork(ctx, reader, f.Commit, store.MarketCatalog, catalog.Digest(f.Data), nil)
+	art, err := readMarketArtwork(ctx, reader, f.Commit, store.MarketCatalog, catalog.Digest(f.Data), nil, f.IconIndex)
 	if err != nil {
 		return nil, err
 	}

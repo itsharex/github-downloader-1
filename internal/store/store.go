@@ -97,11 +97,10 @@ type PublishedTask struct {
 	CompletedAt                      time.Time
 }
 
-// ClearIndexedTasks removes only tasks with a matching published history.
-// A download completed between the caller's reconciliation and this request
-// must survive until the next reconciliation.
-func (s *Store) ClearIndexedTasks(ctx context.Context, tasks []PublishedTask) (resultIDs []string, returnErr error) {
-	if len(tasks) == emptyCount {
+// ClearTaskRecords requires matching history for published files. Only
+// canceled snapshots can be removed without a download history entry.
+func (s *Store) ClearTaskRecords(ctx context.Context, tasks []PublishedTask, canceled []string) (resultIDs []string, returnErr error) {
+	if len(tasks) == emptyCount && len(canceled) == emptyCount {
 		return nil, nil
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -109,6 +108,31 @@ func (s *Store) ClearIndexedTasks(ctx context.Context, tasks []PublishedTask) (r
 		return nil, err
 	}
 	defer rollback(tx, &returnErr)
+	var removed []string
+	if len(canceled) != emptyCount {
+		data, err := json.Marshal(canceled)
+		if err != nil {
+			return nil, err
+		}
+		rows, err := tx.QueryContext(ctx, sqlClearCanceledTasks, string(data), DispatchCanceled)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				return nil, err
+			}
+			removed = append(removed, id)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	if len(tasks) == emptyCount {
+		return removed, tx.Commit()
+	}
 	stmt, err := tx.PrepareContext(ctx, sqlClearIndexedTasksDeleteTasks)
 	if err != nil {
 		return nil, err
@@ -118,7 +142,6 @@ func (s *Store) ClearIndexedTasks(ctx context.Context, tasks []PublishedTask) (r
 			returnErr = errors.Join(returnErr, closeErr)
 		}
 	}()
-	var removed []string
 	for _, task := range tasks {
 		res, err := stmt.ExecContext(ctx, task.ID, task.Path, task.RepositoryID, task.ReleaseID,
 			task.AssetID, timestamp(task.CompletedAt), task.FinalSHA256)

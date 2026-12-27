@@ -154,6 +154,8 @@ Response 包含响应流、路由类型、逻辑主机、连接指标、来源�
 
 ### 账号请求与配额
 
+[README 软件介绍](2026-12-23-app-discovery-and-release-reminders.md#7-p0-5-readme-软件介绍)的正文和图片走独立的只读 Raw 用途。正文失败按需使用 GitHub REST，限制实际发送次数，关闭该用途的隐式 5xx 重试。翻译使用单独的 HTTPS 传输，固定主机和路径，遵守应用代理、并发预算和服务冷却，不使用 GitHub IP 映射、账号凭据或附件通道。
+
 [账号传输](../internal/network/account_transport.go)开启 IP 优选时，按域名依次尝试本机首选、本轮其他已验证地址、系统 DNS 和仍有效的 HelloGitHub 映射。只在发送请求前切换地址，同一 IP 不重复拨号。不采纳手动覆盖，关闭 IP 优选时只用系统 DNS。沿用公网地址、受限 TUN、Host、SNI 和证书校验规则。令牌 POST 只到固定端点，每次最多发送一次。Bearer 只用于 api.github.com 白名单 GET 和下述发行筛选的固定只读 POST。两类请求拒绝重定向，禁止使用第三方通道。网页、Raw、附件、CDN 和通用请求均不得携带凭据。公共用户名收藏走匿名 API。
 
 账号头像仅通过匿名 GET 访问 `https://avatars.githubusercontent.com/u/{id}?s=96&v=4`。仅接受正整数 ID，复用官方地址和 TLS 检查、后台并发与主机冷却，不扩大通用请求、下载或认证白名单。禁止重定向，限时 8 秒、响应体最多 512 KiB，仅解码尺寸受限的 PNG 或 JPEG。
@@ -172,7 +174,13 @@ core 主额度按匿名与账号数字 ID 独立保存，依据真实响应更�
 
 商城刷新和文件下载在本机 `logs/desktop.log` 写入 `network_route` 事件，沿用原有轮转上限。按 `route.id` 串联同次操作，下载另带 `task_id`。每跳记录阶段、主机、来源、通道、连接复用及 HTTP 状态。直连以实际取得的连接为准，失败拨号记录 `attempt_ip`，TUN 地址另有标记。代理仅记录首跳 `proxy_ip`，不推断目标地址。日志不含完整 URL、签名、请求头、响应内容或原始异常。
 
-`fallback` 指这一跳因前次失败被选用，`fallback_reason` 为触发原因，结束记录汇总是否发生过回退和首次原因。正常重定向、首选第三方和同通道 HTTP 重试不算回退，重试原因单列 `retry_reason`。列表版本未变时记录 `market_unchanged`，手动刷新复用图标时记录 `market_icons_cached`。
+桌面端开启 IP 优选后在后台按到期时间重新探测，通常每 30 分钟一次，整轮失败或无可用结果时通常在 5 分钟后重试。网络变化或候选过期可提前触发。商城使用当前候选，不等待新一轮探测。实际新连接仍须完成 TCP 建连和 TLS 验证。
+
+内置商城直连时，每个优选 IP 的 TCP 建连与 TLS 握手共用 2 秒预算。超时地址在本次网络环境下对商城冷却 5 分钟。商城分支页每次请求共用 3 秒总预算，包含优选 IP、系统 DNS 和重试。连续两次可回退的网页请求失败后，5 分钟内直接由官方 API 核验，记录 `market_web_skipped` 和 `market_web_cooldown`，到期后重新尝试网页。网络环境重置时清除冷却。发行附件和其他 GitHub 页面不受影响。
+
+`duration_ms` 表示当前步骤耗时，`elapsed_ms` 表示自操作开始到记录事件的累计时间。HTTP 跳记录到响应头，直连建立新连接时另记 `tcp_ms`、`tls_ms`。网页、索引和清单的完成事件包含响应体读取。`market_raw_done` 记录内置商城索引、清单和图标分片的单次官方 Raw 完整耗时，包含正文与适用的摘要校验。`market_list_ready` 记录列表数据就绪，`market_ui_applied` 记录列表状态提交给界面，均无需等待后台图标。`market_index_reused` 表示复用同一提交的索引，`market_part_done` 按 `part` 区分分片，`market_icons_done` 覆盖图标获取、校验与缓存写入。嵌套步骤及并发分片的耗时不能相加作为总耗时。
+
+`fallback` 指这一跳因前次失败被选用，`fallback_reason` 为触发原因，结束记录汇总是否发生过回退和首次原因。正常重定向、首选第三方和同通道 HTTP 重试不算回退，重试原因单列 `retry_reason`。列表版本未变时记录 `market_unchanged`，手动刷新复用图标时记录 `market_icons_cached`。`market_relay_wait` 记录商城文件等待繁忙通道的每段耗时，包含在对应文件的总耗时内。
 
 桌面端在本机 SQLite 中只保留最近一份完成的官方服务检测报告，包含检测时间、路径、地址、分段耗时、TLS、HTTP、Fake-IP 标记与系统 DNS 对照。传输错误只保存超时或连接失败分类。全部检测完成后原子覆盖，单项复测合并对应域名，中途退出保留上一份完整报告。清空结果、切换 IP 优选、清除映射或更改首选地址时同步清除报告。启动时仅恢复界面，不据此发起探测，不将旧结果写入选路、健康状态或配额缓存。
 

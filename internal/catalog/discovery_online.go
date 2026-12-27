@@ -1,9 +1,11 @@
 package catalog
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	neturl "net/url"
@@ -13,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/lifei6671/github-downloader/internal/github"
 	"github.com/lifei6671/github-downloader/internal/network"
@@ -168,12 +171,8 @@ func (c *DiscoveryClient) metadata(ctx context.Context, name string) (Repository
 		switch sample.License {
 		case discoveryNone, discoveryUnknown, mitncID, mitncVersion:
 			sample.License = discoveryNone
-			var file struct{ Encoding, Content string }
-			if c.get(ctx, network.DiscoveryLicense, []string{name}, &file) == nil && file.Encoding == licenseEncoding {
-				raw, err := base64.StdEncoding.Strict().DecodeString(file.Content)
-				if err == nil && licenseFingerprint(raw) == mitncFingerprint {
-					sample.License, sample.LicenseSHA = mitncID, Digest(raw)
-				}
+			if raw := c.material(ctx, name, network.DiscoveryLicense); licenseFingerprint(raw) == mitncFingerprint {
+				sample.License, sample.LicenseSHA = mitncID, Digest(raw)
 			}
 		}
 	}
@@ -309,20 +308,60 @@ var lowRE = regexp.MustCompile(lowPriority)
 func safeMedia(p string) bool {
 	return len(p) <= MaxRaw && p != empty && !strings.HasPrefix(p, slash) && !strings.ContainsAny(p, unsafeMediaChars) && path.Clean(p) == p && !strings.HasPrefix(p, parent+slash) && p != parent
 }
+
+// Called only after metadata verifies a public repository. Use the same pacing,
+// request budget and cooldown for Raw and the API fallback.
+func (c *DiscoveryClient) material(ctx context.Context, name string, kind network.DiscoveryResource) []byte {
+	keys := []string{name}
+	raw := network.DiscoveryRawReadme
+	if kind == network.DiscoveryLicense {
+		raw = network.DiscoveryRawLicense
+	}
+	res, err := c.request(ctx, http.MethodGet, func() (*http.Response, error) {
+		return c.Reader.Discover(ctx, raw, keys)
+	})
+	if err == nil {
+		var data []byte
+		data, err = network.ReadRawResponse(res, MaxBytes)
+		if err == nil {
+			if utf8.Valid(data) && len(bytes.TrimSpace(data)) > zero && bytes.IndexByte(data, zero) < zero {
+				return data
+			}
+			err = ErrInvalid
+		}
+	}
+	if errors.Is(err, ErrLimit) || !network.RawFallback(ctx, err) {
+		return nil
+	}
+	var file struct{ Encoding, Content string }
+	if c.get(ctx, kind, keys, &file) != nil {
+		return nil
+	}
+	encoding := base64.StdEncoding
+	if kind == network.DiscoveryLicense {
+		if file.Encoding != licenseEncoding {
+			return nil
+		}
+		encoding = encoding.Strict()
+	}
+	data, err := encoding.DecodeString(file.Content)
+	if err != nil {
+		return nil
+	}
+	return data
+}
+
 func (c *DiscoveryClient) materials(ctx context.Context, name string, d *DiscoveryRow) {
 	keys := []string{name}
-	var readme struct{ Content string }
-	if c.get(ctx, network.DiscoveryReadme, keys, &readme) == nil {
-		if data, e := base64.StdEncoding.DecodeString(readme.Content); e == nil {
-			body := string(data)
-			for _, m := range imageRE.FindAllStringSubmatch(body, maxMedia) {
-				if safeMedia(m[mediaPathIndex]) {
-					d.Media = append(d.Media, m[mediaPathIndex]+mediaLabel+m[one])
-				}
+	if data := c.material(ctx, name, network.DiscoveryReadme); data != nil {
+		body := string(data)
+		for _, m := range imageRE.FindAllStringSubmatch(body, maxMedia) {
+			if safeMedia(m[mediaPathIndex]) {
+				d.Media = append(d.Media, m[mediaPathIndex]+mediaLabel+m[one])
 			}
-			text := []rune(strings.Join(strings.Fields(body), spaceDiscovery))
-			d.Excerpt = string(text[:min(maxExcerpt, len(text))])
 		}
+		text := []rune(strings.Join(strings.Fields(body), spaceDiscovery))
+		d.Excerpt = string(text[:min(maxExcerpt, len(text))])
 	}
 	var tree struct{ Tree []struct{ Path, Type string } }
 	if c.get(ctx, network.DiscoveryTree, keys, &tree) == nil {

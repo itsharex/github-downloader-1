@@ -378,14 +378,14 @@ func (v *desktopShell) subscriptionForm(ctx context.Context, e *subEditor, sourc
 		}
 		return n
 	}
-	ui.Row().Style(rowStyle, s.Shrink(dip0), s.Padding(dip8, dip14), s.Radius(dip10), s.Background(insetColor)).Children(func() {
-		preferenceSwitch(e.enabled).Label(v.tr(keySubEnabled)).Disabled(e.busy.Get).OnChange(func() { e.message.Set(emptyString) })
+	ui.Row().Style(rowStyle, s.Shrink(dip0), detailSurface, s.Padding(dip12, dip20)).Children(func() {
+		pillSwitch(e.enabled, accentFill, detailEdge, white).Label(v.tr(keySubEnabled)).Disabled(e.busy.Get).OnChange(func() { e.message.Set(emptyString) })
 		ui.Text(func() string {
 			if e.enabled.Get() {
 				return v.tr(keySubOn)()
 			}
 			return v.tr(keySubDraftMode)()
-		}).Style(labelStyle)
+		}).Style(headingStyle)
 		status := ui.NewMemo(func() string {
 			e.saved.Get()
 			if !e.enabled.Get() {
@@ -414,26 +414,26 @@ func (v *desktopShell) subscriptionForm(ctx context.Context, e *subEditor, sourc
 			}
 			return keySubRunning
 		})
-		ui.Text(func() string { return v.tr(status.Get())() }).Style(s.Dynamic(func() s.Attr {
+		ui.Text(func() string { return v.tr(status.Get())() }).Hidden(func() bool { return status.Get() == keySubOff }).Style(s.Dynamic(func() s.Attr {
 			if status.Get() == keySubRunning {
 				return subSuccess
 			}
 			return badgeStyle(s.Palette.TextMuted, panelColor)
 		}))
 		ui.Text(func() string { return fmt.Sprintf(v.tr(keySubActiveCount)(), active(), len(e.fields.Get())) }).Style(flexible, captionStyle, s.SingleLine(true)).TooltipTruncated()
-		ui.Button(v.tr(keySubBatch)).Style(controlStyle).Disabled(e.busy.Get).OnClick(func() { e.message.Set(emptyString); e.showHistory.Set(true) })
+		v.ioAction(keyDownload, v.tr(keySubBatch), func() { e.message.Set(emptyString); e.showHistory.Set(true) }).Style(detailAction).Disabled(e.busy.Get)
 	})
-	ui.Row().Style(pageFill, s.Gap(dip0)).Children(func() {
-		scrollView().Style(flexible, s.Grow(dip7), s.Height(s.Fill), s.Padding(dip12, dip20, dip8, dip6)).Children(func() {
+	ui.Row().Style(pageFill, s.Gap(dip12)).Children(func() {
+		scrollView().Style(flexible, s.Grow(dip7), s.Height(s.Fill), s.Padding(dip0, dip6, dip0, dip0), insetScrollStyle).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(dip16)).Children(func() {
-				v.ruleList(ctx, e, source)
+				ui.Column().Style(subPanel).Children(func() { v.ruleList(ctx, e, source) })
 				v.subscriptionOptions(ctx, e, release, func() bool { return rematchID() != unsetID })
 				v.subscriptionReview(ctx, e)
 			})
 		})
-		ui.Column().Style(flexible, s.Grow(dip5), s.Height(s.Fill), s.Background(insetColor), s.Radius(dip12), s.Padding(dip15), s.Gap(dip9)).Children(func() { v.subPreview(e, release, preview.Get) })
+		ui.Column().Style(flexible, s.Grow(dip5), s.Height(s.Fill), detailPanel).Children(func() { v.subPreview(e, release, preview.Get) })
 	})
-	ui.Row().Style(rowStyle, s.Shrink(dip0), s.Padding(dip9, dip12), s.Background(insetColor), s.Radius(dip10)).Children(func() {
+	ui.Row().Style(rowStyle, s.Shrink(dip0), s.Padding(dip10, dip16), detailSurface).Children(func() {
 		ui.Text(func() string {
 			if k := e.message.Get(); k != emptyString && k != keySubSaved {
 				return v.tr(k)()
@@ -455,14 +455,14 @@ func (v *desktopShell) subscriptionForm(ctx context.Context, e *subEditor, sourc
 			}
 			return emptyString
 		}).Style(flexible, captionStyle, s.SingleLine(true)).TooltipTruncated()
-		ui.Button(v.tr(keyCancel)).Style(controlStyle).Disabled(func() bool { return e.busy.Get() || !dirty.Get() }).OnClick(reset)
+		ui.Button(v.tr(keyCancel)).Style(detailAction).Disabled(func() bool { return e.busy.Get() || !dirty.Get() }).OnClick(reset)
 		ui.Button(func() string {
 			e.saved.Get()
 			if e.enabled.Get() || !e.config.Activated.IsZero() {
 				return v.tr(keySubApply)()
 			}
 			return v.tr(keySubSave)()
-		}).Style(primaryStyle).Disabled(func() bool { return e.busy.Get() || !dirty.Get() }).OnClick(save)
+		}).Style(detailAction, primaryStyle, detailFlat, s.Height(dip32), s.Radius(dip6)).Disabled(func() bool { return e.busy.Get() || !dirty.Get() }).OnClick(save)
 	})
 	ui.Dialog(e.showHistory, func(panel ui.Element) {
 		panel.Style(v.readingDialog(detailMotion), s.Dynamic(func() s.Attr {

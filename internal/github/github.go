@@ -146,6 +146,8 @@ type Release struct {
 	confirmedAssetsAt time.Time
 	// RepositoryID is restored from a verified cache key, never from wire data.
 	RepositoryID int64 `json:"-"`
+	// MarketCommit binds a library preview to its catalog without changing Provider.
+	MarketCommit string `json:"-"`
 	searchTag    string
 }
 
@@ -161,6 +163,15 @@ type Client struct {
 	pending          map[string]*releaseCall
 	previews         map[string]*previewRepository
 	picker           pickerDetails
+}
+
+// Only a missing tag endpoint can withdraw a selection. A missing asset
+// fragment on an otherwise valid release page must leave the tag intact.
+func tagLookupError(q Query, err error) error {
+	if q.Tag != emptyString && releaseNotFound(err) {
+		return errors.Join(err, ErrReleaseWithdrawn)
+	}
+	return err
 }
 
 // Fetch tries official API, official HTML, then a source-labelled local cache.
@@ -351,7 +362,7 @@ func (c *Client) fetchFor(ctx context.Context, q Query, a auth.Snapshot) (result
 	}
 	var release Release
 	if err := decodeAPI(res, &release); err != nil {
-		return Release{}, err
+		return Release{}, tagLookupError(q, err)
 	}
 	if err := validateRelease(&release, q); err != nil {
 		return Release{}, err

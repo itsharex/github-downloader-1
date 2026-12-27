@@ -48,7 +48,7 @@ func artworkFixture(t testing.TB) (*App, CatalogView) {
 	if err = db.Put(t.Context(), marketIconCacheKey, marketIconCache{source.Commit, data}); err != nil {
 		t.Fatal(err)
 	}
-	a.marketArtwork(t.Context(), &view, MarketCached)
+	a.marketArtwork(t.Context(), &view, MarketCached, false)
 	if len(view.Icons) != artworkCount {
 		t.Fatal(len(view.Icons))
 	}
@@ -61,7 +61,7 @@ func TestMarketArtworkSnapshotReplacement(t *testing.T) {
 		t.Fatal(view.Binding.Commit)
 	}
 	clear(view.Icons)
-	a.marketArtwork(t.Context(), &view, MarketCached)
+	a.marketArtwork(t.Context(), &view, MarketCached, false)
 	if a.catalog.artwork != cached || len(view.Icons) != artworkCount {
 		t.Fatal(len(view.Icons))
 	}
@@ -71,7 +71,7 @@ func TestMarketArtworkSnapshotReplacement(t *testing.T) {
 	mustCatalog(t, err)
 	mustCatalog(t, a.Store.Put(t.Context(), marketIconCacheKey, marketIconCache{view.Binding.Commit, data}))
 	view.Icons = nil
-	a.marketArtwork(t.Context(), &view, MarketCached)
+	a.marketArtwork(t.Context(), &view, MarketCached, false)
 	if a.catalog.artwork == cached || len(view.Icons) != emptyCount {
 		t.Fatal(len(view.Icons))
 	}
@@ -82,7 +82,7 @@ func BenchmarkMarketArtworkCached(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		view.Icons = nil
-		a.marketArtwork(b.Context(), &view, MarketCached)
+		a.marketArtwork(b.Context(), &view, MarketCached, false)
 		if len(view.Icons) != artworkCount {
 			b.Fatal(len(view.Icons))
 		}

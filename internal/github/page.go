@@ -21,7 +21,7 @@ func (c *Client) fetchPage(ctx context.Context, q Query) (Release, error) {
 	}
 	doc, err := c.readHTML(ctx, endpoint)
 	if err != nil {
-		return Release{}, err
+		return Release{}, tagLookupError(q, err)
 	}
 	var fragment, title string
 	walk(doc, func(n *html.Node) {

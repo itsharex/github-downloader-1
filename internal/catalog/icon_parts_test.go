@@ -2,9 +2,13 @@ package catalog
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 func TestIconIndexBoundsAndDigests(t *testing.T) {
@@ -17,18 +21,18 @@ func TestIconIndexBoundsAndDigests(t *testing.T) {
 	last := []byte(tail)
 	all := append(bytes.Clone(head), last...)
 	index := iconIndex{Version: iconIndexVersion, ID: testID, Snapshot: Digest(nil), Size: len(all), SHA: Digest(all), Parts: []string{Digest(head), Digest(last)}}
-	requests := zero
+	var requests atomic.Int32
 	check := func(m iconIndex, expected error) {
 		t.Helper()
 		raw, err := json.Marshal(m)
 		if err != nil {
 			t.Fatal(err)
 		}
-		data, err := JoinIconParts(raw, testID, index.Snapshot, nil, func(n int, hash string) ([]byte, error) {
+		data, err := JoinIconParts(t.Context(), raw, testID, index.Snapshot, nil, func(_ context.Context, n int, hash string) ([]byte, error) {
 			if hash != m.Parts[n] {
-				t.Fatal(n, hash)
+				t.Error(n, hash)
 			}
-			requests++
+			requests.Add(one)
 			return [][]byte{head, last}[n], nil
 		})
 		if !errors.Is(err, expected) || (expected == nil && !bytes.Equal(data, all)) || (expected != nil && data != nil) {
@@ -48,8 +52,8 @@ func TestIconIndexBoundsAndDigests(t *testing.T) {
 		change(&bad)
 		check(bad, ErrInvalid)
 	}
-	if requests != zero {
-		t.Fatal(requests)
+	if requests.Load() != zero {
+		t.Fatal(requests.Load())
 	}
 	bad := index
 	bad.SHA = Digest(last)
@@ -58,4 +62,34 @@ func TestIconIndexBoundsAndDigests(t *testing.T) {
 	bad.Parts = []string{Digest(last), Digest(head)}
 	check(bad, ErrChanged)
 	check(index, nil)
+}
+
+func TestMarketShardConcurrency(t *testing.T) {
+	const (
+		batches = 2
+		parts   = iconWorkers * batches
+		delay   = time.Second
+	)
+	synctest.Test(t, func(t *testing.T) {
+		data := make([]byte, parts*IconPartBytes)
+		idx := iconIndex{Version: iconIndexVersion, Snapshot: Digest(nil), Size: len(data)}
+		for n := range parts {
+			block := data[n*IconPartBytes : (n+one)*IconPartBytes]
+			block[zero] = byte(n)
+			idx.Parts = append(idx.Parts, Digest(block))
+		}
+		idx.SHA = Digest(data)
+		index, err := json.Marshal(idx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		got, err := JoinIconParts(t.Context(), index, idx.ID, idx.Snapshot, nil, func(_ context.Context, n int, _ string) ([]byte, error) {
+			time.Sleep(delay)
+			return data[n*IconPartBytes : (n+one)*IconPartBytes], nil
+		})
+		if err != nil || !bytes.Equal(got, data) || time.Since(start) != batches*delay {
+			t.Fatal(err, time.Since(start))
+		}
+	})
 }

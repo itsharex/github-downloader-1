@@ -43,6 +43,8 @@ type Resource struct {
 	AssetID      int64
 	UpdatedAt    string
 	DigestSource string
+	// Used only before admission. Tasks keep their validated CatalogOrigin.
+	MarketCommit string `json:"-"`
 }
 
 // TransferStep is transient, never part of the persisted task lifecycle.
@@ -334,37 +336,73 @@ func (t Task) publishedFile() store.PublishedTask {
 
 // ClearCompleted forgets indexed task snapshots. It never deletes user files.
 func (e *Engine) ClearCompleted(ctx context.Context) error {
+	completed := slices.DeleteFunc(e.Tasks(), func(t Task) bool { return t.State != StateCompleted })
+	_, err := e.ClearRecords(ctx, completed)
+	return err
+}
+
+func (t Task) CanClearRecord() bool {
+	return t.State == StateCompleted || t.State == StateFailed || t.State == StateCanceled
+}
+
+// ClearRecords reserves idle snapshots before touching their temporary files.
+// A concurrent retry or a changed checkpoint invalidates the user's selection.
+func (e *Engine) ClearRecords(ctx context.Context, shown []Task) (int, error) {
 	e.mu.Lock()
-	var published []store.PublishedTask
-	var pending []Task
-	for id, task := range e.tasks {
-		if _, active := e.running[id]; !active && task.State == StateCompleted {
-			if task.Error == codeTemporaryCleanupFailed {
-				pending = append(pending, task)
-			} else {
-				published = append(published, task.publishedFile())
-			}
-		}
-	}
-	e.mu.Unlock()
-	var cleanupErr error
-	for _, task := range pending {
-		if err := cleanupPublishedTemp(ctx, task); err != nil {
-			cleanupErr = errors.Join(cleanupErr, err)
+	var selected []Task
+	for _, snapshot := range shown {
+		t, ok := e.tasks[snapshot.ID]
+		if !ok || !t.CanClearRecord() || e.running[t.ID] != nil || e.stopping[t.ID] ||
+			t.State != snapshot.State || t.Generation != snapshot.Generation ||
+			t.Committed != snapshot.Committed || t.PrefixSHA256 != snapshot.PrefixSHA256 {
 			continue
 		}
-		published = append(published, task.publishedFile())
+		e.stopping[t.ID] = true
+		selected = append(selected, t)
 	}
-	removed, err := e.db.ClearIndexedTasks(ctx, published)
-	if err != nil {
-		return errors.Join(cleanupErr, err)
+	e.mu.Unlock()
+
+	var published []store.PublishedTask
+	var canceled []string
+	var cleanupErr error
+	for _, task := range selected {
+		if ctx.Err() != nil {
+			break
+		}
+		var err error
+		switch task.State {
+		case StateCompleted:
+			if task.Error == codeTemporaryCleanupFailed {
+				err = cleanupPublishedTemp(ctx, task)
+			}
+		case StateFailed:
+			err = e.cancelIdle(ctx, task)
+		case StateCanceled:
+			if task.Error == codeTemporaryCleanupFailed {
+				err = cleanupCanceledTemp(task)
+			}
+		}
+		if err != nil {
+			cleanupErr = errors.Join(cleanupErr, err)
+		} else if task.State == StateCompleted {
+			published = append(published, task.publishedFile())
+		} else {
+			canceled = append(canceled, task.ID)
+		}
 	}
+	removed, err := e.db.ClearTaskRecords(ctx, published, canceled)
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	for _, task := range selected {
+		delete(e.stopping, task.ID)
+	}
+	if err != nil {
+		return emptyCount, errors.Join(cleanupErr, err)
+	}
 	for _, id := range removed {
 		delete(e.tasks, id)
 	}
-	return cleanupErr
+	return len(removed), errors.Join(cleanupErr, ctx.Err())
 }
 
 func (e *Engine) Run(ctx context.Context, id string, progress func(Task)) error {
@@ -1142,6 +1180,10 @@ func (e *Engine) cancelTask(ctx context.Context, id string, shown *Task) error {
 	if shown != nil && (t.Generation != shown.Generation || t.State == StateCanceled || (!shown.RequiresCancelConfirmation() && t.RequiresCancelConfirmation())) {
 		return nil
 	}
+	return e.cancelIdle(ctx, t)
+}
+
+func (e *Engine) cancelIdle(ctx context.Context, t Task) error {
 	t.ResumeOnStartup = false
 	t.State = StateCanceled
 	t.Error = emptyString

@@ -13,6 +13,7 @@ import (
 	"github.com/lifei6671/github-downloader/internal/catalog"
 	"github.com/lifei6671/github-downloader/internal/github"
 	"github.com/lifei6671/github-downloader/internal/library"
+	"github.com/lifei6671/github-downloader/internal/network"
 	"github.com/lifei6671/github-downloader/internal/store"
 	"github.com/lifei6671/github-downloader/internal/ui/icons"
 )
@@ -77,7 +78,7 @@ func (v *desktopShell) marketplace() {
 	})
 	ui.DialogFor(d.item, func(i *app.CatalogItem, panel ui.Element) {
 		v.appDialog(panel, func() ui.Element { return d.anchors[-i.Package.Repository.NumericID()] }, func() { d.item.Set(nil) })
-		panel.Style(v.wideInspector())
+		panel.Style(s.Background(detailBase))
 		d.marketDetail(i)
 	})
 	ui.DialogFor(d.quick, func(q *marketDownload, panel ui.Element) { q.dialog(panel) })
@@ -96,9 +97,13 @@ func (v *desktopShell) marketplace() {
 func (d *catalogUI) loadMarket(mode app.MarketLoad, done func(error)) {
 	a := d.v.app
 	previous := d.view.Peek()
+	start := time.Now()
 	d.run(func(ctx context.Context) (func(), error) {
 		revision := a.CatalogChanges()
-		view, err := a.MarketView(ctx, mode)
+		if mode != app.MarketCached {
+			ctx = a.MarketTrace(ctx)
+		}
+		view, err := a.MarketList(ctx, mode)
 		// An unchanged check only updates bookkeeping. Keep the mounted grid,
 		// current scroll position, artwork and prepared releases intact.
 		if view.Binding.ID != unsetID {
@@ -110,6 +115,12 @@ func (d *catalogUI) loadMarket(mode app.MarketLoad, done func(error)) {
 			snapshots = prepareMarketSnapshots(ctx, &view)
 		}
 		return func() {
+			if mode != app.MarketCached {
+				defer func() {
+					elapsed := time.Since(start)
+					d.v.background(func() { network.RouteDuration(ctx, network.MarketPresented, elapsed, err) })
+				}()
+			}
 			d.changes = revision
 			if err != nil {
 				key := catalogProblem(err)
@@ -154,7 +165,6 @@ func sameMarketView(old, next *app.CatalogView) bool {
 }
 
 const (
-	iconBookmark       = "bookmark"
 	marketSlate3Light  = "#F0F0F3"
 	marketSlate3Dark   = "#212225"
 	marketSlate11Light = "#60646C"
@@ -361,15 +371,15 @@ func (d *catalogUI) marketArt(i *app.CatalogItem, owned *library.Card, side floa
 	art := v.watchArt(c, func() bool {
 		return v.page.Get() == pageMarket && v.prefs.Get().Recommendations
 	})
-	marketIcon(i.Package.Name, side, art)
+	applicationIcon(i.Package.Name, side, art)
 }
 
-func marketIcon(name string, side float32, art func() *ui.Bitmap) {
+func applicationIcon(name string, side float32, art func() *ui.Bitmap) {
 	ui.Box().IgnoreInput(true).Style(s.Width(side), s.Height(side), s.Radius(side/dip4), s.Align(s.Center), s.Justify(s.Center), s.Shrink(dip0), s.Background(insetColor)).Children(func() {
 		ui.Show(func() bool { return art() != nil }, func() {
 			ui.Image(func() ui.ImageSource { return art() }).Style(s.Width(side-dip6), s.Height(side-dip6))
 		}, func() {
-			ui.Text(strings.ToUpper(string([]rune(name)[firstIndex]))).Style(s.FontSize(fontSize20), s.FontWeight(s.Semibold), s.TextColor(accentText))
+			ui.Text(strings.ToUpper(string([]rune(name + questionMark)[firstIndex]))).Style(s.FontSize(fontSize20), s.FontWeight(s.Semibold), s.TextColor(accentText))
 		})
 	})
 }
@@ -475,16 +485,16 @@ func (d *catalogUI) marketCard(i *app.CatalogItem, owned func() *library.Card, p
 		}
 		menuAction(m, v.tr(keyAppDetails)(), iconInformation).Disabled(d.busy).OnClick(open)
 		menuAction(m, v.tr(keyMarketDownload)(), keyDownload).Disabled(d.busy).OnClick(download)
-		menuAction(m, v.tr(keyMarketSave)(), iconBookmark).Disabled(pending).OnClick(func() { d.addMarket(i) })
+		menuAction(m, v.tr(keyMarketSave)(), iconAdd).Disabled(pending).OnClick(func() { d.addMarket(i) })
 	})
-	ui.Row().Style(rowStyle, s.Height(dip40), s.Align(s.Start), s.Shrink(dip0)).Children(func() {
+	ui.Row().Style(rowStyle, s.Height(dip40), s.Align(s.Center), s.Shrink(dip0)).Children(func() {
 		ui.Row().Style(flexible, s.Height(dip40), s.Align(s.Center), s.Gap(dip7)).Children(func() {
 			ui.Box().Style(s.Shrink(dip0)).Disabled(d.busy).OnClick(open).Children(func() {
 				ui.DynamicOn(entryID, func(_ int64) { d.marketArt(i, owned(), dip40) })
 			})
 			d.marketTitle(p.Name, marketRepo(p), open)
 		})
-		ui.DynamicOn(entryID, func(_ int64) { d.marketBookmark(i, owned(), s.Of()) })
+		ui.DynamicOn(entryID, func(_ int64) { d.marketLibraryButton(i, owned(), s.Of()) })
 	})
 	card := ui.NewMemoFunc(func() library.Card {
 		return d.marketCardData(i, owned())
@@ -492,8 +502,8 @@ func (d *catalogUI) marketCard(i *app.CatalogItem, owned func() *library.Card, p
 	ui.Text(func() string { return renderEmoji(card().Metadata.Description) }).Style(bodyStyle, s.TextColor(s.Palette.TextMuted), s.LineHeight(dip16/bodyFontSize), s.Height(dip48), s.MaxLines(dip3)).TooltipTruncated()
 	ui.Dynamic(func() {
 		version := card()
-		d.marketMetadata(i, version, false)
-		v.cardVersions(version, marketInset, func() string {
+		d.marketMetadata(i, version)
+		v.cardVersions(version, introMarket, func() string {
 			if p.Policy.Mode == catalog.Pinned {
 				return v.tr(keyMarketLocked)()
 			}
@@ -522,18 +532,22 @@ func (d *catalogUI) marketCard(i *app.CatalogItem, owned func() *library.Card, p
 	})
 }
 
-func (d *catalogUI) marketBookmark(i *app.CatalogItem, owned *library.Card, style s.Attr) {
+func (d *catalogUI) marketLibraryButton(i *app.CatalogItem, owned *library.Card, style s.Attr) {
 	v := d.v
 	if owned == nil {
-		iconButton(iconBookmark, v.tr(keyMarketSave), func() { d.addMarket(i) }).Style(style, s.TextColor(s.Palette.TextMuted)).Disabled(func() bool { return d.pending.Has(i.Package.Repository.NumericID()) })
+		iconButton(iconAdd, v.tr(keyMarketSave), func() { d.addMarket(i) }).Style(style, s.TextColor(s.Palette.TextMuted)).Disabled(func() bool { return d.pending.Has(i.Package.Repository.NumericID()) })
 		return
 	}
-	iconControl(v.tr(keyMarketUnsave), func() { v.removeApp(owned.ID) }).Style(style, hairline, s.Background(insetColor), s.TextColor(accentText)).Children(func() {
-		ui.Icon(icons.Filled(iconBookmark)).Style(s.Width(dip16), s.Height(dip16))
+	iconControl(v.tr(keyMarketUnsave), func() { v.removeApp(owned.ID) }).Style(
+		s.Radius(dip16), style, s.Padding(dip0), s.TextColor(pair(marketIndigo9, marketBlue11Dark)),
+		s.Hover(s.Background(marketActionFill), s.TextColor(marketActionInk)),
+		s.Pressed(s.Background(marketActionInk.Alpha(ratio0p18))),
+	).Children(func() {
+		ui.Icon(icons.Filled(iconCheckboxCircle)).Style(s.Width(dip24), s.Height(dip24))
 	})
 }
 
-func (d *catalogUI) marketMetadata(i *app.CatalogItem, c library.Card, detail bool) {
+func (d *catalogUI) marketMetadata(i *app.CatalogItem, c library.Card) {
 	ui.Row().Style(rowStyle, s.Margin(dip6, dip0, dip0, dip0)).Children(func() {
 		hasStars := c.Metadata.Stars != nil
 		hasLanguage := c.Metadata.Language != emptyString
@@ -550,9 +564,7 @@ func (d *catalogUI) marketMetadata(i *app.CatalogItem, c library.Card, detail bo
 			})
 		}
 		tag := s.TextColor(marketTagInk)
-		if detail {
-			tag = badgeStyle(accentText, insetColor)
-		}
+
 		ui.Row().Style(tag, s.Align(s.Center), s.Gap(dip4), s.Shrink(flexUnit), s.MinWidth(dip0), s.MaxWidth(dip172)).Children(func() {
 			ui.DynamicOn(d.view.Get, func(_ *app.CatalogView) {
 				mark := d.itemSymbol(i.Package.Category)

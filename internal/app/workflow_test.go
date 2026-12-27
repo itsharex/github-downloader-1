@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -17,6 +18,42 @@ import (
 )
 
 const legacyReleaseCacheKey = "release/https://api.github.com/repos/org/tool/releases/latest"
+
+func TestOpenDownload(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, testReleaseZip)
+	task := downloader.Task{State: downloader.StateCompleted, Path: path}
+	var opened, launched string
+	open := func(p string) error { opened = p; return os.ErrPermission }
+	launch := func(p string) error { launched = p; return nil }
+	if err := OpenDownload(task, launch, open); !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(testTest), privateFileMode); err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range []downloader.Task{
+		{Path: path, State: downloader.StateFailed},
+		{Path: dir, State: downloader.StateCompleted},
+		{Path: testReleaseZip, State: downloader.StateCompleted},
+	} {
+		if err := OpenDownload(invalid, launch, open); err == nil || opened != emptyString || launched != emptyString {
+			t.Fatal(invalid, err, opened, launched)
+		}
+	}
+	if err := OpenDownload(task, launch, open); err != os.ErrPermission || opened != path || launched != emptyString {
+		t.Fatal(err, opened, launched)
+	}
+	if runtime.GOOS != systemWindows {
+		if err := os.Chmod(path, directoryMode); err != nil {
+			t.Fatal(err)
+		}
+		opened = emptyString
+		if err := OpenDownload(task, launch, open); err != nil || launched != path || opened != emptyString {
+			t.Fatal(err, opened, launched)
+		}
+	}
+}
 
 func TestOpenSkipsMismatchedLegacyDownload(t *testing.T) {
 	ctx, dir := t.Context(), t.TempDir()

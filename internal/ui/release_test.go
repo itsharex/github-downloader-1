@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -16,6 +18,7 @@ import (
 	"github.com/lifei6671/github-downloader/internal/downloader"
 	"github.com/lifei6671/github-downloader/internal/github"
 	"github.com/lifei6671/github-downloader/internal/library"
+	"github.com/lifei6671/github-downloader/internal/readme"
 	"github.com/lifei6671/github-downloader/internal/store"
 )
 
@@ -394,6 +397,21 @@ func TestAddAppAndReadReleaseAfterRestart(t *testing.T) {
 	if r, ok := tt.Find(added[firstIndex].Repo); !ok || r.Y < testDIP0 || r.Y > testDIP840 {
 		t.Fatal(msgNewAppWasNotRevealed, r)
 	}
+	// Persist both the release and the README before testing offline reopen.
+	a.GitHub.HTTP = releaseHTTPFunc(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case pathReposOR:
+			return projectResponse(http.StatusOK, jsonAddAppAndReadReleaseAfterRestartId101Full), nil
+		case introRestartPath:
+			return projectResponse(http.StatusOK, introSampleEnglish), nil
+		}
+		t.Errorf(msgUnexpectedRequest, req.URL)
+		return projectResponse(http.StatusNotFound, emptyString), nil
+	})
+	entry := added[firstIndex]
+	if _, err := a.Introductions.Load(v.ctx, readme.Request{Target: readme.Target{ID: entry.RepositoryID, Repo: entry.Repo}}, inspectIntro); err != nil {
+		t.Fatal(err)
+	}
 	if err := a.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -402,8 +420,8 @@ func TestAddAppAndReadReleaseAfterRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.GitHub.HTTP = releaseHTTPFunc(func(req *http.Request) (*http.Response, error) {
-		t.Fatalf(msgReadingTheLibraryWentOnlineS, req.URL)
-		return nil, nil
+		t.Errorf(msgReadingTheLibraryWentOnlineS, req.URL)
+		return projectResponse(http.StatusNotFound, emptyString), nil
 	})
 	cards, err := a.Library.Cards(v.ctx, a.Preferences().Library)
 	if err != nil || len(cards) != singleItem || len(cards[firstIndex].History) != emptyCount || !cards[firstIndex].Latest.Cached {
@@ -412,11 +430,14 @@ func TestAddAppAndReadReleaseAfterRestart(t *testing.T) {
 	v.cards.Set(cards)
 	tt.Frame()
 	v.app = a
-	if !tt.HasText(v.tr(keyNotDownloaded)()) {
+	if cards[firstIndex].State != keyNotDownloaded || tt.HasExactText(v.tr(keyNotDownloaded)()) || !tt.HasExactText(emDash) {
 		t.Fatal(tt.Texts())
 	}
 	for _, entry := range []string{keySeeVersions, keyAppDetails} {
 		click(t, tt, v.tr(entry)())
+		if entry == keyAppDetails && !tt.HasExactText(introSampleEnglish) {
+			t.Fatal(tt.Texts())
+		}
 		if entry == keySeeVersions && !tt.HasText(testWinX64Zip) {
 			t.Fatal(tt.Texts())
 		}
@@ -517,6 +538,67 @@ func TestAppReleasePickerRevokesOpenDetails(t *testing.T) {
 				t.Fatal(reported, v.inspecting.Peek(), len(v.app.Library.Changed), tt.Texts())
 			}
 		})
+	}
+}
+
+func TestAppReleasePickerWithdrawnTag(t *testing.T) {
+	for _, lang := range []string{languageChinese, languageEnglish} {
+		for _, repoID := range []int64{sampleID42, unsetID} {
+			t.Run(lang+pathSlash+fmt.Sprint(repoID), func(t *testing.T) {
+				tt, v := projectFixture(t, lang)
+				cards := sampleCards(cardCount1)
+				card := &cards[firstIndex]
+				card.Repo, card.RepositoryID = testOR, repoID
+				card.Latest = github.Release{Owner: testO, Repo: testR, ID: sampleID1, Tag: testV1, Body: sampleCurrentNotes}
+				if repoID == unsetID {
+					card.Latest = github.Release{}
+				}
+				v.artUsers[card.ID] = &artLease{users: singleItem, image: ui.NewSignal[*ui.Bitmap](nil)}
+				v.app.Introductions = nil
+				v.cards.Set(cards)
+				v.page.Set(pageLibrary)
+				tt.Frame()
+				var reported error
+				v.report = func(err error) { reported = err }
+				status := http.StatusOK
+				fragmentRequested := false
+				v.app.GitHub.HTTP = releaseHTTPFunc(func(req *http.Request) (*http.Response, error) {
+					switch req.URL.Path {
+					case pathReposOR:
+						return projectResponse(http.StatusOK, jsonSubscriptionSuggestionId42Full), nil
+					case testReposORReleases:
+						return projectResponse(http.StatusOK, fixtureReleasePickerFetchesOnlyOnDemand), nil
+					case pathReposORReleasesTagsOlder:
+						return projectResponse(status, jsonAppReleasePickerTagNameOlder), nil
+					case olderReleasePage:
+						return projectResponse(http.StatusOK, olderReleaseHTML), nil
+					case olderReleaseAssets:
+						fragmentRequested = true
+						return projectResponse(http.StatusNotFound, emptyString), nil
+					}
+					t.Error(req.URL.Path)
+					return nil, github.ErrSearchResponse
+				})
+				click(t, tt, v.tr(keyAppDetails)())
+				click(t, tt, v.tr(keyReleaseVersions)())
+				click(t, tt, testOlderRelease)
+				if reported != nil || !tt.HasText(sampleFixedExport) {
+					t.Fatal(reported, tt.Texts())
+				}
+				// The unbound lookup falls back to a valid tag page whose
+				// attachment fragment alone is missing.
+				status = http.StatusServiceUnavailable
+				click(t, tt, v.tr(keyRefreshPage)())
+				if reported == nil || errors.Is(reported, github.ErrReleaseWithdrawn) || !tt.HasText(sampleFixedExport) || fragmentRequested != (repoID == unsetID) {
+					t.Fatal(reported, fragmentRequested, tt.Texts())
+				}
+				status = http.StatusNotFound
+				click(t, tt, v.tr(keyRefreshPage)())
+				if !errors.Is(reported, github.ErrReleaseWithdrawn) || tt.HasText(sampleFixedExport) || v.inspecting.Peek().id != unsetID {
+					t.Fatal(reported, tt.Texts())
+				}
+			})
+		}
 	}
 }
 
@@ -846,7 +928,8 @@ const (
 	fileAppSetup123Exe                                = "App-Setup-1.2.3.exe"
 	fileAppSetupExe                                   = "App-Setup.exe"
 	jsonAddAppAndReadReleaseAfterRestartId12Tag       = `{"id":12,"tag_name":"v2","body":"Cached changes","assets":[{"id":21,"name":"win-x64.zip","size":123,"browser_download_url":"https://github.com/o/r/releases/download/v2/win-x64.zip"}]}`
-	jsonAddAppAndReadReleaseAfterRestartId101Full     = `{"id":101,"full_name":"o/r"}`
+	introRestartPath                                  = "/o/r/main/README.md"
+	jsonAddAppAndReadReleaseAfterRestartId101Full     = `{"id":101,"full_name":"o/r","private":false,"default_branch":"main"}`
 	jsonAppReleasePickerTagNameOlder                  = `{"tag_name":"older/release","id":2,"prerelease":true,"published_at":"2024-12-01T12:00:00Z","body":"## Changes\n- Fixed export","assets":[{"id":7,"name":"win-x64.zip","size":123,"browser_download_url":"https://github.com/o/r/releases/download/older%2Frelease/win-x64.zip"}]}`
 	jsonAppReleasePickerTagNameV2                     = `{"tag_name":"v2","id":4}`
 	msgBackgroundRefreshReplacedTheChosenVersion      = "background refresh replaced the chosen version"
@@ -878,6 +961,9 @@ const (
 	pathReposOR                                       = "/repos/o/r"
 	pathReposORReleasesLatest                         = "/repos/o/r/releases/latest"
 	pathReposORReleasesTagsOlder                      = "/repos/o/r/releases/tags/older/release"
+	olderReleasePage                                  = "/o/r/releases/tag/" + testOlderRelease
+	olderReleaseAssets                                = "/o/r/releases/expanded_assets/" + testOlderRelease
+	olderReleaseHTML                                  = `<include-fragment src="` + olderReleaseAssets + `"></include-fragment>`
 	pathReposORReleasesTagsV2                         = "/repos/o/r/releases/tags/v2"
 	sampleAppChanges                                  = "app-changes-"
 	sampleAppVersions                                 = "app-versions-"

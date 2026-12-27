@@ -69,17 +69,19 @@ type CatalogPlan struct {
 	Files                      []CatalogFile
 	Result                     catalog.Result
 	// Display-only. Rechecking the same files does not change the plan seal.
-	CheckedAt time.Time `json:"-"`
-	Cached    bool      `json:"-"`
-	seal      string
-	market    bool
-	meta      github.Repository
-	observed  time.Time
+	CheckedAt    time.Time `json:"-"`
+	Cached       bool      `json:"-"`
+	seal         string
+	market       bool
+	meta         github.Repository
+	releaseNotes string
+	observed     time.Time
 }
 
 // Keep the classification from the same validated snapshot as the package.
 type selectedCatalog struct {
 	binding    store.CatalogSource
+	display    catalog.Display
 	categories []catalog.Category
 }
 
@@ -102,6 +104,12 @@ func (a *App) catalogTarget(ctx context.Context, c CatalogChoice) (selectedCatal
 		return selected, row, p, err
 	}
 	selected.categories = snapshot.Categories
+	for _, d := range snapshot.Display {
+		if d.ID == c.PackageID {
+			selected.display = d
+			break
+		}
+	}
 	row, err = a.Store.CatalogItem(ctx, c.SourceID, c.PackageID)
 	if err != nil {
 		return selected, row, p, err
@@ -114,16 +122,16 @@ func (a *App) catalogTarget(ctx context.Context, c CatalogChoice) (selectedCatal
 	}
 	return selected, row, p, nil
 }
-func (a *App) catalogUpstream(ctx context.Context, c CatalogChoice) (store.CatalogSource, catalog.Package, *github.SubscriptionSource, github.Repository, error) {
+func (a *App) catalogUpstream(ctx context.Context, c CatalogChoice) (selectedCatalog, catalog.Package, *github.SubscriptionSource, github.Repository, error) {
 	selected, row, p, err := a.catalogTarget(ctx, c)
 	s := selected.binding
 	if err != nil {
-		return s, p, nil, github.Repository{}, err
+		return selected, p, nil, github.Repository{}, err
 	}
 	repo := p.Repository
 	id, err := strconv.ParseInt(repo.ID, catalogBase, catalogBits)
 	if err != nil {
-		return s, p, nil, github.Repository{}, err
+		return selected, p, nil, github.Repository{}, err
 	}
 	src, meta, err := a.GitHub.CatalogSource(ctx, repo.Owner, repo.Name, id)
 	if s.IsMarket() && (github.RepositoryUnavailable(err) || github.ReleaseAccessDenied(err)) {
@@ -142,24 +150,24 @@ func (a *App) catalogUpstream(ctx context.Context, c CatalogChoice) (store.Catal
 		defer a.catalog.mu.Unlock()
 		current, readErr := a.Store.CatalogItem(ctx, s.ID, row.ID)
 		if readErr != nil {
-			return s, p, nil, meta, errors.Join(err, readErr)
+			return selected, p, nil, meta, errors.Join(err, readErr)
 		}
 		if current.Hash != row.Hash {
-			return s, p, nil, meta, errors.Join(err, store.ErrCatalogStale)
+			return selected, p, nil, meta, errors.Join(err, store.ErrCatalogStale)
 		}
 		if current.VerifiedRepo != verified {
 			if update := a.Store.VerifyCatalogItem(ctx, s.ID, row, verified); update != nil {
-				return s, p, nil, meta, errors.Join(err, update)
+				return selected, p, nil, meta, errors.Join(err, update)
 			}
 			a.catalog.changes.Add(singleItem)
 		}
 		if err == nil && s.IsMarket() {
 			if update := a.Store.ResolveRemovedConflict(ctx, id, library.IdentityChanged); update != nil {
-				return s, p, nil, meta, update
+				return selected, p, nil, meta, update
 			}
 		}
 	}
-	return s, p, src, meta, err
+	return selected, p, src, meta, err
 }
 func (a *App) AddCatalogApp(ctx context.Context, c CatalogChoice, category int64) error {
 	_, _, src, meta, err := a.catalogUpstream(ctx, c)
@@ -209,12 +217,16 @@ func (a *App) CatalogHistory(ctx context.Context, c CatalogChoice, page int) ([]
 
 func (p CatalogPlan) Repository() github.Repository { return p.meta }
 
+// ReleaseNotes returns the available public changelog without fetching history.
+func (p CatalogPlan) ReleaseNotes() string { return p.releaseNotes }
+
 func (p CatalogPlan) fingerprint() string {
 	raw, _ := json.Marshal(p)
 	return catalog.Digest(raw)
 }
 func (a *App) PreviewCatalogDownload(ctx context.Context, c CatalogChoice) (CatalogPlan, error) {
-	s, p, src, meta, err := a.catalogUpstream(ctx, c)
+	selected, p, src, meta, err := a.catalogUpstream(ctx, c)
+	s := selected.binding
 	market := s.IsMarket() && s.Name == github.ProjectCatalog
 	var r github.Release
 	if err == nil {
@@ -258,7 +270,7 @@ func (a *App) PreviewCatalogDownload(ctx context.Context, c CatalogChoice) (Cata
 			a.Library.Notify()
 		}
 	}
-	plan, err := a.officialCatalogPlan(s, p, c, r)
+	plan, err := a.officialCatalogPlan(selected, p, c, r)
 	plan.meta = meta
 	return plan, err
 }
@@ -286,36 +298,47 @@ func (a *App) marketReleaseFailure(ctx context.Context, p catalog.Package, c Cat
 	return errors.Join(cause, err)
 }
 
-func (a *App) officialCatalogPlan(s store.CatalogSource, p catalog.Package, c CatalogChoice, r github.Release) (CatalogPlan, error) {
+func (a *App) officialCatalogPlan(selected selectedCatalog, p catalog.Package, c CatalogChoice, r github.Release) (CatalogPlan, error) {
 	r, err := p.Policy.Restrict(r)
 	if err != nil {
 		return CatalogPlan{}, err
 	}
 	a.catalog.mu.Lock()
-	info := a.marketRecord(s, p.ID).info
+	info := a.marketRecord(selected, p).info
 	a.catalog.mu.Unlock()
-	plan, err := catalogPlan(s, p, c, r, info)
+	plan, err := catalogPlan(selected.binding, p, c, r, info)
 	plan.CheckedAt, plan.Cached = r.FetchedAt, r.Cached
+	plan.releaseNotes = r.Body
 	return plan, err
 }
 func catalogPlan(s store.CatalogSource, p catalog.Package, c CatalogChoice, r github.Release, info catalog.MarketApp) (CatalogPlan, error) {
 	repoID := p.Repository.NumericID()
 	origin := CatalogOrigin{Local: s.Local, SourceID: s.ID, Source: s.Name, UUID: s.UUID, Commit: s.Commit, Snapshot: s.Hash, Revision: s.Revision, Schema: s.Schema, Match: s.Match, PackageID: p.ID, Hash: c.Hash}
 	plan := CatalogPlan{market: s.IsMarket() && s.Name == github.ProjectCatalog, Origin: origin, Choice: c, RepoID: repoID, ReleaseID: r.ID, Owner: r.Owner, Repo: r.Repo, Tag: r.Tag, Provider: r.Provider, Prerelease: r.Prerelease, PublishedAt: r.PublishedAt, observed: r.FetchedAt}
+	files, err := catalogFiles(p, r, info)
+	if err != nil {
+		return CatalogPlan{}, err
+	}
+	plan.Files = files
+	return plan.bindProfile(p, r, c.Profile)
+}
+
+func catalogFiles(p catalog.Package, r github.Release, info catalog.MarketApp) ([]CatalogFile, error) {
 	locks := map[string]string{}
 	for _, lock := range p.Policy.Locked {
 		locks[lock.ID] = lock.SHA
 	}
 	checksums := marketChecksums(info, p.Repository, r)
+	var files []CatalogFile
 	for _, file := range r.Assets {
 		id := strconv.FormatInt(file.ID, catalogBase)
 		expected, err := checksums.expected(id, file.Name, file.Size, file.SHA256(), locks[id])
 		if err != nil {
-			return CatalogPlan{}, err
+			return nil, err
 		}
-		plan.Files = append(plan.Files, CatalogFile{Asset: file, Expected: expected})
+		files = append(files, CatalogFile{Asset: file, Expected: expected})
 	}
-	return plan.bindProfile(p, r, c.Profile)
+	return files, nil
 }
 
 // WithMarketProfile binds the selected device rule to the same verified files.
@@ -476,7 +499,7 @@ func (a *App) validateCatalogSelection(ctx context.Context, p CatalogPlan, items
 		return err
 	}
 	// The optional file list may have arrived since the preview opened.
-	record := a.marketRecord(s, pkg.ID)
+	record := a.marketRecord(selected, pkg)
 	if p.MarketSnapshot() && record.assetConflict {
 		return catalog.ErrChanged
 	}

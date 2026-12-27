@@ -153,6 +153,93 @@ func TestClearCompletedPreservesConflictingHistory(t *testing.T) {
 	}
 }
 
+func TestClearRecordsProtectsRetriesAndRetainsUnselectedTasks(t *testing.T) {
+	e, server, path := fixture(t, http.NotFound)
+	ctx := t.Context()
+	makeTask := func(name, state string) Task {
+		t.Helper()
+		task, err := e.Enqueue(ctx, Resource{URL: server.URL, Size: sampleBytes4}, path+name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		task.State = state
+		if err = e.save(ctx, task); err != nil {
+			t.Fatal(err)
+		}
+		return task
+	}
+	failed := makeTask(testAbc, StateFailed)
+	canceled := makeTask(testGood, StateCanceled)
+	paused := makeTask(testData, StatePaused)
+	other := makeTask(testAnother, StateFailed)
+	if err := os.WriteFile(failed.TempPath, []byte(testData), privateFileMode); err != nil {
+		t.Fatal(err)
+	}
+	stale := failed
+	stale.Generation++
+	changed := failed
+	changed.Committed++
+	run := e.PrepareQueued(ctx, other.ID, nil)
+	if n, err := e.ClearRecords(ctx, []Task{stale, changed, paused, other}); err != nil || n != emptyCount {
+		t.Fatal(n, err)
+	}
+	if err := run(); err == nil {
+		t.Fatal(other)
+	}
+	if data, err := os.ReadFile(failed.TempPath); err != nil || string(data) != testData {
+		t.Fatal(data, err)
+	}
+	if n, err := e.ClearRecords(ctx, []Task{failed, canceled, paused}); err != nil || n != wantCount2 {
+		t.Fatal(n, err, e.Tasks())
+	}
+	if _, err := os.Stat(failed.TempPath); !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	restored, err := New(ctx, e.db, e.http)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Shutdown()
+	for _, tasks := range [][]Task{e.Tasks(), restored.Tasks()} {
+		if len(tasks) != wantCount2 {
+			t.Fatal(tasks)
+		}
+		for _, task := range tasks {
+			if task.ID != paused.ID && task.ID != other.ID {
+				t.Fatal(task)
+			}
+		}
+	}
+}
+
+func TestClearRecordsKeepsFailedCleanupRecoverable(t *testing.T) {
+	e, server, path := fixture(t, nil)
+	ctx := t.Context()
+	task, err := e.Enqueue(ctx, Resource{URL: server.URL}, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task.State = StateFailed
+	if err = e.save(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Mkdir(task.TempPath, directoryMode); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := e.ClearRecords(ctx, []Task{task}); n != emptyCount || !errors.Is(err, ErrCancelCleanup) {
+		t.Fatal(n, err)
+	}
+	if got := e.Tasks(); len(got) != singleItem || got[firstIndex].Error != codeTemporaryCleanupFailed {
+		t.Fatal(got)
+	}
+	if err = os.Remove(task.TempPath); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := e.ClearRecords(ctx, e.Tasks()); n != singleItem || err != nil {
+		t.Fatal(n, err)
+	}
+}
+
 func TestSubscriptionMatchesCompletedContent(t *testing.T) {
 	r := Resource{RepositoryID: sampleID9, ReleaseID: sampleID7, AssetID: sampleID1, Size: sampleBytes4, SHA256: digest(testGood)}
 	for _, final := range []string{emptyString, digest(testData), r.SHA256} {
