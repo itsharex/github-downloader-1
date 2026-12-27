@@ -356,7 +356,7 @@ func (d *catalogUI) marketRelease(ctx context.Context, i *app.CatalogItem, choic
 	if samples {
 		return r, nil
 	}
-	release := github.Release{ID: plan.ReleaseID, Tag: plan.Tag, Prerelease: plan.Prerelease, Owner: plan.Owner, Repo: plan.Repo,Body:plan.ReleaseNotes()}
+	release := github.Release{ID: plan.ReleaseID, Tag: plan.Tag, Prerelease: plan.Prerelease, Owner: plan.Owner, Repo: plan.Repo, Body: plan.ReleaseNotes()}
 	for _, file := range plan.Files {
 		release.Assets = append(release.Assets, file.Asset)
 	}
