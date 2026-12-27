@@ -46,14 +46,14 @@ func checkSignedUpdates(t *testing.T, target string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := config{Slug: sampleApp, Version: sample123, Identifier: sampleTestApp}
+	c := config{Slug: sampleApp, Version: sample123, Identifier: sampleTestApp, summary: sampleReleaseNotes}
 	c.Updates.PublicKey = base64.StdEncoding.EncodeToString(pub)
 	c.Updates.GitHub = sampleOwnerRepo
 	c.Updates.Deltas = sampleCount3
 	archive := sampleApp123 + target + archiveSuffix
 	delta := sampleApp122To12 + target + deltaSuffix
 	manifest := updatePrefix + target + jsonSuffix
-	for _, mode := range []string{sampleFirst, sampleIncremental, sampleChangedFile, sampleWrongPlatform, sampleWrongKind, sampleWrongRepo, sampleMissingDelta} {
+	for _, mode := range []string{sampleFirst, sampleIncremental, sampleChangedFile, sampleWrongPlatform, sampleWrongKind, sampleWrongRepo, sampleMissingDelta, sampleWrongNotes} {
 		t.Run(mode, func(t *testing.T) {
 			dir, dest := t.TempDir(), t.TempDir()
 			write := func(name string, b []byte) {
@@ -95,11 +95,15 @@ func checkSignedUpdates(t *testing.T, target string) {
 			if mode != sampleFirst {
 				patches = append(patches, patch)
 			}
+			notes := c.summary
+			if mode == sampleWrongNotes {
+				notes = sampleFullNotes
+			}
 			b, err := json.Marshal(struct {
 				updateFile
 				Version, Notes string
 				Deltas         []updateFile
-			}{full, c.Version, sampleReleaseNotes, patches})
+			}{full, c.Version, notes, patches})
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -31,9 +31,10 @@ const (
 type config struct {
 	Name, Slug, Identifier, Version string
 	Updates                         struct {
-		GitHub, PublicKey string
-		Deltas            int
+		GitHub, PublicKey, Changelog string
+		Deltas                       int
 	}
+	summary, fullNotes string
 }
 
 var stable = regexp.MustCompile(stableVersionPattern)
@@ -44,6 +45,7 @@ func main() {
 	tag := flag.String(tagFlag, emptyString, tagHelp)
 	prepare := flag.String(prepareMarketFlag, emptyString, prepareMarketHelp)
 	market := flag.String(marketFlag, emptyString, marketHelp)
+	notes := flag.Bool(notesFlag, false, notesHelp)
 	flag.Parse()
 	if *prepare != emptyString {
 		if err := prepareMarket(*prepare); err != nil {
@@ -51,23 +53,43 @@ func main() {
 		}
 		return
 	}
-	if err := build(*out, *signed || *tag != emptyString, *tag, *market); err != nil {
+	c, err := releaseConfig(emptyString, *tag)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if *notes {
+		fmt.Println(c.fullNotes)
+		return
+	}
+	if err := c.build(*out, *signed || *tag != emptyString, *tag, *market); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func build(out string, signed bool, tag, market string) error {
+func releaseConfig(root, tag string) (config, error) {
 	var c config
-	data, err := os.ReadFile(configFile)
+	data, err := os.ReadFile(filepath.Join(root, configFile))
 	if err != nil {
-		return err
+		return c, err
 	}
 	if err := json.Unmarshal(data, &c); err != nil {
-		return err
+		return c, err
 	}
 	if !stable.MatchString(c.Version) || tag != emptyString && tag != versionPrefix+c.Version {
-		return fmt.Errorf(errTagFormat, c.Version, tag)
+		return c, fmt.Errorf(errTagFormat, c.Version, tag)
 	}
+	if c.Updates.Changelog != summaryFile {
+		return c, fmt.Errorf(errSummaryPath, summaryFile)
+	}
+	c.summary, err = versionNotes(filepath.Join(root, c.Updates.Changelog), c.Version)
+	if err != nil {
+		return c, err
+	}
+	c.fullNotes, err = versionNotes(filepath.Join(root, changelogFile), c.Version)
+	return c, err
+}
+
+func (c config) build(out string, signed bool, tag, market string) error {
 	target := runtime.GOOS + hyphen + runtime.GOARCH
 	switch target {
 	case windowsTarget:
@@ -90,6 +112,7 @@ func build(out string, signed bool, tag, market string) error {
 		}
 	}
 	var flags string
+	var err error
 	if tag != emptyString {
 		flags, err = oauthFlags(id, oauthSecret)
 		if err != nil {

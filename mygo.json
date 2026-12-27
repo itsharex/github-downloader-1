@@ -5,6 +5,7 @@
   "version": "0.6.0",
   "updates": {
     "github": "lifei6671/github-downloader",
+    "changelog": "UPDATE_NOTES.md",
     "publicKey": "teLK+iFqUWU/0XoCN6mmsuFY7p9/zRreBdbIkknbALg=",
     "deltas": 3
   },
