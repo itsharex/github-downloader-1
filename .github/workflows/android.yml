@@ -31,14 +31,17 @@ jobs:
           go run ./scripts/release -prepare-market build/registry-snapshot.zip
           REGISTRY_SNAPSHOT_DIR="$PWD/build" go test -count=1 -v ./internal/app -run '^(TestReleaseMarketOffline|TestMobileMarketOfflineAdmission)$'
           go test ./internal/{app,github,assetmatch,library,network,downloader,mobiletransfer,store}
-          cp build/registry-snapshot.zip cmd/desktop/
-          sha256sum cmd/desktop/registry-snapshot.zip
+          sha256sum build/registry-snapshot.zip
           unzip -p build/registry-snapshot.zip source.json
       - name: Build and inspect APK
         run: |
           tools="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
           GOOS=android GOARCH=arm64 CGO_ENABLED=1 CC="$tools/aarch64-linux-android29-clang" go vet ./cmd/desktop ./internal/{network,downloader,mobiletransfer}
-          go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.16 build -platform android -o build/android-m2
+          if ! command -v strace >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y strace
+          fi
+          CHECK_ANDROID_SQLITE=1 REGISTRY_SNAPSHOT_DIR="$PWD/build" ./scripts/build-android.sh build/android-m2
           apk=$(echo build/android-m2/android/*.apk)
           apksigner verify --verbose "$apk"
           PATH="$tools:$PATH" python3 tests/android_page_size.py "$apk" build/registry-snapshot.zip

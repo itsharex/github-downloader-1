@@ -13,6 +13,17 @@ trap 'rm -rf "$stage"' EXIT
 jq -e '.name = .windows.displayName | select(.name != "" and .name == .macos.infoPlist.CFBundleDisplayName)' \
     mygo.json > "$stage/mygo.json"
 cp -R go.mod go.sum cmd internal locales assets resources "$stage/"
+# SQLite's generated linux/amd64 libc also runs on Android x86_64.
+# Use its *at wrappers there. Keep the module cache and desktop builds intact.
+libc_dir=$(go mod download -json modernc.org/libc | jq -er .Dir)
+cp -R "$libc_dir" "$stage/libc"
+chmod -R u+w "$stage/libc"
+patch -s -F 0 -d "$stage/libc" -p1 < scripts/libc-android-amd64.patch
+go mod edit -C "$stage" -replace=modernc.org/libc=./libc
+if [ "${CHECK_ANDROID_SQLITE:-}" = 1 ]; then
+    sh tests/android_sqlite.sh "$stage"
+fi
+
 # beta.16 hard-codes the floating Android refresh disc. Reuse its
 # spring in the isolated build only, leaving the shared module untouched.
 mygo_dir=$(go mod download -json github.com/egoist/mygo | jq -er .Dir)

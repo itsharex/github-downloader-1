@@ -12,7 +12,7 @@
   "icon": "resources/icon.png",
   "android": {
     "identifier": "com.lifei6671.githubdownloader.dev",
-    "versionCode": 558,
+    "versionCode": 559,
     "adaptiveIcon": {
       "foreground": "assets/brand/android-foreground.png",
       "background": "#3C82F3"

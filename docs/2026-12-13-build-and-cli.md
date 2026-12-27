@@ -67,6 +67,8 @@ registry add owner/repo --category development --tags editor,cli --yes
 
 MyGo beta.16 直接用顶层 `name` 生成 Android 应用名称。脚本只在临时副本中改用桌面显示名 GitTrove，保留桌面更新依赖的文件名。包名、版本和图标仍取自根目录的 `mygo.json`。需要内置商城时，按 [M1 构建步骤](2026-12-26-android-m1.md#构建与证据) 指定快照目录。
 
+Android x86_64 必须通过上述脚本打包。SQLite 依赖的 `modernc.org/libc` 在该架构上复用 Linux 实现，清理数据库日志时直接调用 `unlink` 会触发 Android 的 `SIGSYS`。脚本在临时副本中应用 [x86_64 文件操作补丁](../scripts/libc-android-amd64.patch)，使用 `*at` 接口。直接运行 `mygo build` 会跳过补丁。更新 SQLite 或 libc 后，在装有 `strace` 的 Linux amd64 环境执行 `CHECK_ANDROID_SQLITE=1 ./scripts/build-android.sh`，检查[数据库迁移、写入与重开](../tests/android_sqlite.sh)时的实际系统调用，再用 x86_64 Android 冷启动、保存设置并重启核对。
+
 MyGo beta.16 的 Android 下拉刷新默认使用悬浮圆盘。构建脚本在临时目录中复制锁定版本的 MyGo，应用[下拉刷新补丁](../scripts/mygo-android-refresh.patch)，并为 Android 注册[列表指示器](../cmd/desktop/refresh_android.go)。列表顶部随下拉距离展开，松手后回弹。桌面构建和全局模块缓存不受影响。直接运行 `mygo build` 会沿用框架默认的下拉样式。升级 MyGo 时需检查补丁和历史版本弹窗内的慢速下拉手势。
 
 Android 导航宿主的 Kotlin 源码内嵌在 MyGo 命令中。脚本在同一临时副本中应用[导航转场补丁](../scripts/mygo-android-navigation.patch)，重新编译构建命令，不替换全局安装。直接用原版 `mygo build` 会跳过此补丁。
