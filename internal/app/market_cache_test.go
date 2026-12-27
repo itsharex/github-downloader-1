@@ -17,6 +17,7 @@ import (
 	"github.com/lifei6671/github-downloader/internal/github"
 	"github.com/lifei6671/github-downloader/internal/library"
 	"github.com/lifei6671/github-downloader/internal/network"
+	"github.com/lifei6671/github-downloader/internal/store"
 )
 
 func TestLibraryLegacyReleaseRevocation(t *testing.T) {
@@ -247,6 +248,41 @@ func TestLibrarySnapshotBatchFailures(t *testing.T) {
 	result, err = a.EnqueueRelease(ctx, dir, picks, &view)
 	if !errors.Is(err, github.ErrReleaseWithdrawn) || len(result.Added) != emptyCount || result.Skipped != emptyCount || !slices.Equal(result.Failed, picks) {
 		t.Fatal(result, err)
+	}
+}
+
+func TestLibrarySnapshotRetryAfterMarketDisabled(t *testing.T) {
+	ctx := t.Context()
+	reader, _, sum := marketChecksumReader(t)
+	a, _, choice := openMarketCase(t, reader)
+	view, err := a.MarketView(ctx, MarketCached)
+	mustCatalog(t, err)
+	plan, err := a.PreviewMarketDownload(ctx, choice)
+	mustCatalog(t, err)
+	file := plan.Files[firstIndex].Asset
+	pick := downloader.Selection{Resource: ReleaseResource(plan.RepoID, plan.release(), file), Name: file.Name}
+	dir := t.TempDir()
+	// The existing task lacks the checksum required by the displayed release.
+	_, err = a.Downloads.EnqueueBatch(ctx, dir, []downloader.Selection{pick})
+	mustCatalog(t, err)
+	result, err := a.EnqueueRelease(ctx, dir, []downloader.Selection{pick}, &view)
+	if plan.Files[firstIndex].Expected != sum || !errors.Is(err, downloader.ErrAssetChanged) || len(result.Failed) != singleItem {
+		t.Fatal(result, err)
+	}
+	// A retry callback retains the old view even after returning from settings.
+	for _, enabled := range []bool{false, true} {
+		prefs := a.Preferences()
+		prefs.Recommendations = enabled
+		mustCatalog(t, a.Save(ctx, prefs))
+		retry, err := a.EnqueueRelease(ctx, dir, result.Failed, &view)
+		if !errors.Is(err, store.ErrCatalogStale) || len(retry.Added) != emptyCount || retry.Skipped != emptyCount {
+			t.Error(enabled, retry, err)
+		}
+	}
+	next, err := a.MarketView(ctx, MarketCached)
+	mustCatalog(t, err)
+	if _, err := a.EnqueueRelease(ctx, dir, result.Failed, &next); !errors.Is(err, downloader.ErrAssetChanged) {
+		t.Error(err)
 	}
 }
 
@@ -1086,6 +1122,81 @@ func TestMarketBookmarkShowsReleaseAcrossTrackingScopes(t *testing.T) {
 	mustCatalog(t, a.GitHub.WithdrawRelease(ctx, repo.Owner, repo.Name, repo.NumericID(), live.Tag))
 	if c := read(true); c.Snapshot != nil {
 		t.Fatal(c)
+	}
+}
+
+func TestMarketCrossScopeOfficialDownload(t *testing.T) {
+	ctx := t.Context()
+	reader, _, sum := marketChecksumReader(t)
+	a, p, choice := openMarketCase(t, reader)
+	mustCatalog(t, a.AddMarketApp(ctx, choice))
+	view, err := a.MarketView(ctx, MarketCached)
+	mustCatalog(t, err)
+	plan, err := a.PreviewMarketDownload(ctx, choice)
+	mustCatalog(t, err)
+	asset := plan.Files[firstIndex].Asset
+	asset.State = marketUploaded
+	refresh := func(digest string) error {
+		asset.Digest = digest
+		raw, err := json.Marshal([]github.Asset{asset})
+		mustCatalog(t, err)
+		a.GitHub.HTTP = &interactiveHTTP{catalogParent, catalogRelease, string(raw)}
+		_, err = a.PreviewCatalogDownload(ctx, choice)
+		return err
+	}
+	read := func() *github.Release {
+		t.Helper()
+		policy := a.Preferences().Library
+		policy.IncludePrereleases = true
+		cards, err := a.Library.Cards(ctx, policy)
+		mustCatalog(t, err)
+		mustCatalog(t, a.ShareMarketSnapshots(ctx, &view, cards, true))
+		return cards[firstIndex].Snapshot
+	}
+	// The official cache is populated even when the market rejects the digest.
+	if err := refresh(replacementDigest); !errors.Is(err, catalog.ErrChanged) {
+		t.Fatal(err)
+	}
+	if conflict := read(); conflict != nil {
+		t.Error(conflict)
+	}
+	mustCatalog(t, refresh(emptyString))
+	r := read()
+	if r == nil || r.Provider != sourceOfficialAPI || !r.Cached || len(r.Assets) != singleItem {
+		t.Fatal(r)
+	}
+	file := r.Assets[firstIndex]
+	if file.CatalogSHA256 != sum || file.SHA256() != emptyString {
+		t.Error(file)
+	}
+	id := p.Repository.NumericID()
+	pick := downloader.Selection{Resource: ReleaseResource(id, *r, file), Name: file.Name}
+	result, err := a.EnqueueRelease(ctx, t.TempDir(), []downloader.Selection{pick}, &view)
+	mustCatalog(t, err)
+	task := result.Added[firstIndex]
+	if task.ExpectedSHA256 != sum || task.CatalogOrigin == emptyString || task.Resource.SHA256 != emptyString {
+		t.Error(task)
+	}
+	// Reopening turns the queued task into a resumable, persisted download.
+	a.Downloads.Shutdown()
+	a.Downloads, err = downloader.New(ctx, a.Store, &marketTransport{})
+	mustCatalog(t, err)
+	if err := a.CheckSnapshotResume(ctx, &view, pick, task.ID); err != nil {
+		t.Error(err)
+	}
+	// A newer tag lookup removed the asset while the library dialog stayed open.
+	newer := *r
+	newer.FetchedAt, newer.Cached, newer.Assets = time.Now(), false, nil
+	mustCatalog(t, a.GitHub.SaveRepositoryRelease(ctx, id, newer, newer.Tag, false))
+	if next := read(); next != nil && len(next.Assets) != emptyCount {
+		t.Error(next)
+	}
+	if err := a.CheckSnapshotResume(ctx, &view, pick, task.ID); !errors.Is(err, catalog.ErrChanged) {
+		t.Error(err)
+	}
+	result, err = a.EnqueueRelease(ctx, t.TempDir(), []downloader.Selection{pick}, &view)
+	if !errors.Is(err, catalog.ErrChanged) || len(result.Added) != emptyCount {
+		t.Error(result, err)
 	}
 }
 

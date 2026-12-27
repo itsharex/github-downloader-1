@@ -103,8 +103,8 @@ func (a *App) marketArtwork(ctx context.Context, v *CatalogView, mode MarketLoad
 	previous := a.catalog.artwork
 	pending := a.catalog.artworkRun != nil && a.catalog.artworkRun.commit == s.Commit
 	a.catalog.mu.Unlock()
-	if previous != nil && previous.revision == revision && previous.commit == s.Commit && previous.hash == s.Hash && previous.uuid == s.UUID {
-		a.applyArtwork(v, previous)
+	if previous.matches(s, revision) {
+		applyArtwork(v, previous)
 		if mode == MarketRefresh {
 			network.RouteStep(ctx, network.MarketIconCache, start, nil)
 		}
@@ -126,7 +126,7 @@ func (a *App) marketArtwork(ctx context.Context, v *CatalogView, mode MarketLoad
 			return
 		}
 		if saved != nil {
-			a.applyArtwork(v, saved)
+			applyArtwork(v, saved)
 			a.catalog.mu.Lock()
 			if revision == a.Store.ArtworkRevision() {
 				a.catalog.artwork = saved
@@ -181,7 +181,7 @@ func (a *App) marketArtwork(ctx context.Context, v *CatalogView, mode MarketLoad
 	a.catalog.mu.Unlock()
 	saved := a.fetchArtwork(ctx, s, revision, cache.Data, index, false)
 	if saved != nil {
-		a.applyArtwork(v, saved)
+		applyArtwork(v, saved)
 	}
 }
 
@@ -260,24 +260,34 @@ func indexArtwork(s store.CatalogSource, pack catalog.IconPack, revision uint64)
 	return saved
 }
 
-// Recheck the package/display pairs and return independently mutable views.
-func (a *App) applyArtwork(v *CatalogView, saved *artworkSnapshot) {
-	apps := make(map[string]marketRecord, len(saved.apps))
+func (saved *artworkSnapshot) matches(s store.CatalogSource, revision uint64) bool {
+	return saved != nil && saved.revision == revision && saved.commit == s.Commit && saved.hash == s.Hash && saved.uuid == s.UUID
+}
+
+func (saved *artworkSnapshot) record(p catalog.Package, d catalog.Display) marketRecord {
+	info, ok := saved.apps[p.ID]
+	if !ok {
+		return marketRecord{}
+	}
+	if err := info.Validate(p, d); err != nil {
+		return marketRecord{assetConflict: err == catalog.ErrChanged}
+	}
+	return marketRecord{info: info}
+}
+
+// Return independently mutable views. Download validation reads the same
+// immutable artwork snapshot even while a dialog keeps its original view.
+func applyArtwork(v *CatalogView, saved *artworkSnapshot) {
 	v.Icons = make(map[int64]catalog.ProjectIcon, len(saved.icons))
 	for j := range v.Items {
 		item := &v.Items[j]
-		id := item.Package.ID
 		repo := item.Package.Repository
 		if icon, ok := saved.icons[repo]; ok {
 			v.Icons[repo.NumericID()] = icon
 		}
-		info, ok := saved.apps[id]
-		if !ok {
-			continue
-		}
-		switch info.Validate(item.Package, item.Display) {
-		case nil:
-			apps[id] = marketRecord{info: info}
+		record := saved.record(item.Package, item.Display)
+		item.assetConflict = record.assetConflict
+		if info := record.info; info.ID != emptyString {
 			item.Market = info
 			item.Market.Assets = slices.Clone(info.Assets)
 			if info.Release != nil {
@@ -288,14 +298,6 @@ func (a *App) applyArtwork(v *CatalogView, saved *artworkSnapshot) {
 				stars := *info.Stars
 				item.Market.Stars = &stars
 			}
-		case catalog.ErrChanged:
-			// Preserve the conflict without exposing the rejected list.
-			item.assetConflict = true
-			apps[id] = marketRecord{assetConflict: true}
 		}
 	}
-	a.catalog.mu.Lock()
-	a.catalog.marketCommit = v.Binding.Commit
-	a.catalog.market = apps
-	a.catalog.mu.Unlock()
 }

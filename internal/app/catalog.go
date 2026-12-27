@@ -72,6 +72,8 @@ type CatalogItem struct {
 	Verified         bool
 }
 type CatalogView struct {
+	// A failed library batch can retain this view across a market opt-out.
+	marketSession uint64
 	// Changes belongs to the same locked read as Binding and Items.
 	Changes      uint64
 	Listed       map[string]int32
@@ -83,24 +85,23 @@ type CatalogView struct {
 }
 
 type catalogSync struct {
-	marketRetry  time.Time
-	marketCommit string
-	indexCommit  string
-	iconIndex    []byte
-	artworkRun   *artworkLoad
-	artwork      *artworkSnapshot
-	market       map[string]marketRecord
-	export       sync.Mutex
-	maintenance  sync.Mutex
-	changes      atomic.Uint64
-	epoch        uint64
-	mu           sync.Mutex
-	runs         map[int64]*catalogRun
-	closed       bool
-	wg           sync.WaitGroup
-	now          func() time.Time
-	reader       github.HTTPDoer
-	seed         fs.FS
+	marketSession uint64
+	marketRetry   time.Time
+	indexCommit   string
+	iconIndex     []byte
+	artworkRun    *artworkLoad
+	artwork       *artworkSnapshot
+	export        sync.Mutex
+	maintenance   sync.Mutex
+	changes       atomic.Uint64
+	epoch         uint64
+	mu            sync.Mutex
+	runs          map[int64]*catalogRun
+	closed        bool
+	wg            sync.WaitGroup
+	now           func() time.Time
+	reader        github.HTTPDoer
+	seed          fs.FS
 }
 type catalogRun struct {
 	id, generation int64
@@ -442,7 +443,7 @@ func (a *App) CatalogView(ctx context.Context, ids ...int64) (CatalogView, error
 	if e != nil {
 		return CatalogView{}, e
 	}
-	view := CatalogView{Binding: s, Changes: a.CatalogChanges()}
+	view := CatalogView{Binding: s, Changes: a.CatalogChanges(), marketSession: a.catalog.marketSession}
 	if catalog.Digest(s.Snapshot) != s.Hash {
 		return CatalogView{}, ErrCatalogRevision
 	}

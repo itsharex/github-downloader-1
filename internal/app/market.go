@@ -56,6 +56,8 @@ func (a *App) stopMarketRefresh() {
 	a.catalog.mu.Lock()
 	defer a.catalog.mu.Unlock()
 	a.stopArtworkLocked()
+	// Retire pending retries before dropping their attachment constraints.
+	a.catalog.marketSession++
 	a.catalog.artwork = nil
 	a.stopSource(unsetID)
 	for _, r := range a.catalog.runs {

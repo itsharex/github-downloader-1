@@ -43,6 +43,8 @@ type Resource struct {
 	AssetID      int64
 	UpdatedAt    string
 	DigestSource string
+	// Used only before admission. Tasks keep their validated CatalogOrigin.
+	MarketCommit string `json:"-"`
 }
 
 // TransferStep is transient, never part of the persisted task lifecycle.

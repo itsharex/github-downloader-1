@@ -146,6 +146,8 @@ type Release struct {
 	confirmedAssetsAt time.Time
 	// RepositoryID is restored from a verified cache key, never from wire data.
 	RepositoryID int64 `json:"-"`
+	// MarketCommit binds a library preview to its catalog without changing Provider.
+	MarketCommit string `json:"-"`
 	searchTag    string
 }
 

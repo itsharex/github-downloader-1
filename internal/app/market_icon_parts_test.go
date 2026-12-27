@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"github.com/lifei6671/github-downloader/internal/network"
 	"io"
 	"net/http"
@@ -172,6 +173,56 @@ func (r *pausedArtwork) IconPart(ctx context.Context, _ string, n int, _ string)
 		return r.parts[n], nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
+	}
+}
+
+func TestMarketDownloadAfterBackgroundArtwork(t *testing.T) {
+	for _, conflict := range []bool{false, true} {
+		ctx := t.Context()
+		reader, _, sum := marketChecksumReader(t)
+		var pack catalog.IconPack
+		mustCatalog(t, json.Unmarshal(reader.icons, &pack))
+		if conflict {
+			pack.Apps[firstIndex].Assets[firstIndex].Size++
+		}
+		body, err := json.Marshal(pack)
+		mustCatalog(t, err)
+		padding := bytes.Repeat([]byte(samplePadding), catalog.IconPartBytes)
+		r := &pausedArtwork{catalogHTTP: reader, entered: make(chan int, samplePartCount), unblock: make(chan struct{}),
+			index: marketPartIndex(t, pack, padding, body), parts: [][]byte{padding, body}}
+		a, err := Open(ctx, t.TempDir(), true)
+		mustCatalog(t, err)
+		t.Cleanup(func() { mustCatalog(t, a.Close()) })
+		a.catalog.reader = r
+		a.GitHub.Account, a.GitHub.HTTP = nil, &marketTransport{}
+		view, err := a.MarketList(ctx, MarketRefresh)
+		mustCatalog(t, err)
+		p := view.Items[firstIndex].Package
+		choice := CatalogChoice{SourceID: view.Binding.ID, PackageID: p.ID, Hash: p.Hash(), Snapshot: view.Binding.Hash, Commit: view.Binding.Commit}
+		plan, err := a.PreviewMarketDownload(ctx, choice)
+		mustCatalog(t, err)
+		file := plan.Files[firstIndex]
+		if !plan.MarketSnapshot() || file.Expected != emptyString {
+			t.Fatal(plan)
+		}
+		// Keep the dialog open. No second MarketList call publishes the metadata.
+		close(r.unblock)
+		a.catalog.wg.Wait()
+		if a.CatalogChanges() == view.Changes || len(view.Items[firstIndex].Market.Assets) != emptyCount {
+			t.Fatal(view.Changes, a.CatalogChanges())
+		}
+		result, err := a.EnqueueMarket(ctx, plan, []int64{file.Asset.ID}, t.TempDir(), false)
+		if conflict {
+			if !errors.Is(err, catalog.ErrChanged) || len(result.Added) != emptyCount {
+				t.Error(result, err)
+			}
+			continue
+		}
+		mustCatalog(t, err)
+		task := result.Added[firstIndex]
+		if task.ExpectedSHA256 != sum || task.Resource.SHA256 != emptyString {
+			t.Error(task)
+		}
 	}
 }
 
