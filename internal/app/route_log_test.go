@@ -76,13 +76,16 @@ func TestRouteLogMarketAndDownload(t *testing.T) {
 	if cached := seen[network.MarketCache]; cached.ID == emptyString || cached.ID != seen[network.MarketIconCache].ID {
 		t.Fatal(seen)
 	}
-	for _, stage := range []network.RouteStage{network.MarketIdentity, network.DownloadRequest} {
+	if _, retried := seen[network.MarketIdentity]; retried {
+		t.Fatal(seen)
+	}
+	for _, stage := range []network.RouteStage{network.MarketWeb, network.DownloadRequest} {
 		e := seen[stage]
 		if e.Failure != proxyAuthCode || !e.Proxy || e.Channel != network.OfficialProxy || e.IP != emptyString || e.ProxyIP != ep.Host {
 			t.Fatal(seen)
 		}
 	}
-	if req := seen[network.DownloadRequest]; req.Task != task.ID || req.ID != seen[network.DownloadDone].ID || req.ID == seen[network.MarketIdentity].ID {
+	if req := seen[network.DownloadRequest]; req.Task != task.ID || req.ID != seen[network.DownloadDone].ID || req.ID == seen[network.MarketWeb].ID {
 		t.Fatal(seen)
 	}
 }

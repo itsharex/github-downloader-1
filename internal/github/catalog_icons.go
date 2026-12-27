@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -26,18 +27,29 @@ func (c iconContents) Do(req *http.Request) (*http.Response, error) {
 
 // MarketIcons reads the legacy single-file pack at the verified commit.
 func (c CatalogReader) MarketIcons(ctx context.Context, commit string) ([]byte, error) {
-	return c.optionalArtwork(network.WithRouteStage(ctx, network.MarketIcons), catalogIconsFile, commit)
+	ctx = network.WithRouteStage(ctx, network.MarketIcons)
+	if c.Raw != nil && ValidCommit(commit) {
+		data, err := c.rawJSON(ctx, ProjectCatalog, commit, network.CatalogLegacyIcons, catalogMetadataLimit)
+		if !marketFileCanRetry(ctx, err) {
+			return data, err
+		}
+		network.RouteFallback(ctx, err)
+	}
+	return c.optionalArtwork(ctx, catalogIconsFile, commit)
+}
+
+func marketFileCanRetry(ctx context.Context, err error) bool {
+	return network.RawFallback(ctx, err) && !errors.Is(err, ErrCatalogIdentity) && !errors.Is(err, ErrCatalog)
 }
 
 func (c CatalogReader) MarketIconIndex(ctx context.Context, commit string) ([]byte, error) {
 	ctx = network.WithRouteStage(ctx, network.MarketIndex)
 	if c.Market != nil && ValidCommit(commit) {
 		data, err := c.Market.Index(ctx, commit)
-		var status *network.StatusError
-		if errors.As(err, &status) && status.Status == http.StatusNotFound {
-			return nil, nil
+		if err == nil && !json.Valid(data) {
+			err = network.ErrMarketFile
 		}
-		if !marketCanRetry(ctx, err) {
+		if !marketFileCanRetry(ctx, err) {
 			return data, err
 		}
 		network.RouteFallback(ctx, err)
@@ -53,7 +65,7 @@ func (c CatalogReader) MarketIconPart(ctx context.Context, commit string, index 
 	ctx = network.WithRouteStage(ctx, network.MarketIcons)
 	if c.Market != nil {
 		data, err := c.Market.IconPart(ctx, commit, index, digest)
-		if !marketCanRetry(ctx, err) {
+		if !marketFileCanRetry(ctx, err) {
 			return data, err
 		}
 		network.RouteFallback(ctx, err)

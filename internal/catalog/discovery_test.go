@@ -3,6 +3,7 @@ package catalog
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"github.com/lifei6671/github-downloader/internal/github"
 	"github.com/lifei6671/github-downloader/internal/network"
 	"io"
@@ -230,5 +231,64 @@ func TestDiscoveryInputs(t *testing.T) {
 	report, _, e = tree.Discover(t.Context(), in, client)
 	if e != nil || report.Cooldown <= now.Unix() || report.Requests != one {
 		t.Fatal(e, report)
+	}
+}
+
+type materialReader struct {
+	discoveryHTTP
+	code  int
+	kinds []network.DiscoveryResource
+}
+
+const (
+	materialRaw  = "raw text"
+	materialAPI  = "API text"
+	materialJSON = `{"encoding":"base64","content":"`
+	materialEnd  = `"}`
+)
+
+func (r *materialReader) Discover(_ context.Context, kind network.DiscoveryResource, _ []string) (*http.Response, error) {
+	r.kinds = append(r.kinds, kind)
+	body, code := materialRaw, r.code
+	if kind == network.DiscoveryLicense || kind == network.DiscoveryReadme {
+		body = materialJSON + base64.StdEncoding.EncodeToString([]byte(materialAPI)) + materialEnd
+		code = http.StatusOK
+	}
+	res := &http.Response{StatusCode: code, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}
+	if code == http.StatusServiceUnavailable {
+		res.Header.Set(hdrRetry, retryNow)
+	}
+	return res, nil
+}
+
+func TestDiscoveryRawMaterials(t *testing.T) {
+	for _, k := range []struct{ raw, api network.DiscoveryResource }{
+		{network.DiscoveryRawLicense, network.DiscoveryLicense},
+		{network.DiscoveryRawReadme, network.DiscoveryReadme},
+	} {
+		for _, tc := range []struct {
+			status   int
+			want     string
+			fallback bool
+		}{
+			{http.StatusOK, materialRaw, false},
+			{http.StatusNotFound, materialAPI, true},
+			{http.StatusBadGateway, materialAPI, true},
+			{http.StatusServiceUnavailable, materialAPI, true},
+			{http.StatusForbidden, empty, false},
+			{http.StatusTooManyRequests, empty, false},
+		} {
+			r := &materialReader{code: tc.status}
+			now := time.Now()
+			c := DiscoveryClient{Reader: r, Now: func() time.Time { now = now.Add(time.Second); return now }, report: &DiscoveryReport{}}
+			data := c.material(t.Context(), discoveryPath, k.api)
+			expected := []network.DiscoveryResource{k.raw}
+			if tc.fallback {
+				expected = append(expected, k.api)
+			}
+			if !slices.Equal(r.kinds, expected) || string(data) != tc.want || c.report.Requests != len(expected) {
+				t.Fatal(tc, r.kinds, string(data), c.report.Requests)
+			}
+		}
 	}
 }

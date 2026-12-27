@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -31,12 +32,51 @@ func marketDigest() string {
 	return hex.EncodeToString(sum[:])
 }
 
+func TestMarketServiceUnavailableCooldown(t *testing.T) {
+	for _, delay := range []string{emptyString, zeroText, test120} {
+		err := &StatusError{Status: http.StatusServiceUnavailable, RetryAfter: delay}
+		if MarketFallback(err) != (delay != test120) {
+			t.Fatal(delay)
+		}
+	}
+}
+
+func TestMarketRawWithoutRelay(t *testing.T) {
+	s := isolatedDNS(t)
+	s.relayClient.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		t.Fatal(msgUnapprovedFallbackStarted)
+		return nil, ErrMarketFile
+	})
+	var paths []string
+	s.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Header.Get(headerAuthorization) != emptyString || r.Header.Get(headerCookie) != emptyString {
+			t.Fatal(r.Header)
+		}
+		paths = append(paths, r.URL.String())
+		return marketResponse(r, marketTestData), nil
+	})
+	m := s.MarketRoutes()
+	if m == nil {
+		t.Fatal(marketIndex)
+	}
+	if _, err := m.Index(t.Context(), marketTestCommit); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Catalog(t.Context(), marketTestCommit, marketDigest()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.IconPart(t.Context(), marketTestCommit, firstIndex, marketDigest()); err != nil {
+		t.Fatal(err)
+	}
+	base := marketRawBase + marketTestCommit + slash
+	if !slices.Equal(paths, []string{base + marketIndex, base + marketCatalog, base + marketPartPrefix + strconv.Itoa(firstIndex) + marketPartSuffix}) {
+		t.Fatal(paths)
+	}
+}
+
 func TestMarketFilesSwitchAndVerify(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := isolatedDNS(t)
-		if s.MarketRoutes() != nil {
-			t.Fatal(msgUnapprovedFallbackStarted)
-		}
 		s.SetFallbackEnabled(true)
 		sources := RelaySources()
 		var calls []string

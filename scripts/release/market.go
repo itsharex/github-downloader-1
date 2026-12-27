@@ -34,7 +34,7 @@ func marketSnapshot(path string) ([]byte, error) {
 	defer cancel()
 	svc := network.New(&network.Hosts{}, true)
 	defer svc.Close()
-	return app.PrepareMarketSeed(ctx, github.CatalogReader{HTTP: svc})
+	return app.PrepareMarketSeed(ctx, github.CatalogReader{HTTP: svc, Raw: svc.RawCatalog, Market: svc.MarketRoutes()})
 }
 
 // Never overwrite or reuse a snapshot left behind by another build.

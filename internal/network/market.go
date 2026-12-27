@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -13,7 +12,7 @@ import (
 )
 
 const (
-	marketRawBase     = httpsPrefix + iconHost + slash + ProjectCatalog + slash
+	marketRawBase     = rawRepositoryBase + ProjectCatalog + slash
 	marketIndex       = "icons-index.json"
 	marketCatalog     = "catalog.json"
 	marketPartPrefix  = "icons-"
@@ -38,7 +37,7 @@ type MarketRoutes struct {
 
 func (s *Service) MarketRoutes() *MarketRoutes {
 	if !s.hasEnabledRelay() {
-		return nil
+		return &MarketRoutes{service: s}
 	}
 	return &MarketRoutes{service: s, order: s.RelayOrder(), relayFirst: s.AssetOrder()[firstIndex] == ThirdParty}
 }
@@ -66,7 +65,8 @@ func MarketFallback(err error) bool {
 	}
 	var status *StatusError
 	if errors.As(err, &status) {
-		return status.Retryable() && status.RetryAfter == emptyString
+		// Raw can return 503 with Retry-After: 0. No cooldown applies.
+		return status.Retryable() && (status.RetryAfter == emptyString || status.RetryAfter == zeroText)
 	}
 	return true
 }
@@ -78,7 +78,7 @@ func (m *MarketRoutes) verified(ctx context.Context, commit, file string, limit 
 	var officialErr error
 	if !m.relayFirst {
 		data, err := m.read(ctx, commit, file, limit, digest, RelaySource{})
-		if !MarketFallback(err) {
+		if len(m.order) == emptyCount || !MarketFallback(err) {
 			return data, err
 		}
 		officialErr = err
@@ -119,21 +119,17 @@ func (m *MarketRoutes) read(ctx context.Context, commit, file string, limit int6
 	if !ValidCatalogCommit(commit) {
 		return nil, ErrMarketFile
 	}
-	timeout := marketRawTimeout
-	if source.ID != emptyString {
-		timeout = marketAttempt
-	}
-	ctx, cancel := context.WithTimeout(FirstHop(ctx), timeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, marketRawBase+commit+slash+file, nil)
-	if err != nil {
-		return nil, err
-	}
 	s := m.service
 	var res *http.Response
 	if source.ID == emptyString {
-		res, err = s.do(req, nil)
+		res, err = s.rawFile(ctx, ProjectCatalog, commit, file)
 	} else {
+		ctx, cancel := context.WithTimeout(FirstHop(ctx), marketAttempt)
+		defer cancel()
+		req, requestErr := http.NewRequestWithContext(ctx, http.MethodGet, marketRawBase+commit+slash+file, nil)
+		if requestErr != nil {
+			return nil, requestErr
+		}
 		s.mu.Lock()
 		state := s.relays[source.ID]
 		allowed := state != nil && state.status.RelaySource == source && !time.Now().Before(state.marketUntil) && s.relayAllowedLocked(state, false)
@@ -160,19 +156,9 @@ func (m *MarketRoutes) read(ctx context.Context, commit, file string, limit int6
 	if err != nil {
 		return nil, err
 	}
-	defer func() { err = errors.Join(err, res.Body.Close()) }()
-	if err = CheckStatus(res); err != nil {
-		return nil, err
-	}
-	if res.StatusCode != http.StatusOK || res.ContentLength > limit {
-		return nil, ErrMarketFile
-	}
-	data, err = io.ReadAll(io.LimitReader(res.Body, limit+singleItem))
+	data, err = ReadRawResponse(res, limit)
 	if err != nil {
 		return nil, err
-	}
-	if len(data) == emptyCount || int64(len(data)) > limit {
-		return nil, ErrMarketFile
 	}
 	if digest != emptyString {
 		sum := sha256.Sum256(data)

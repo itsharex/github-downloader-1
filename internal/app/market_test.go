@@ -488,6 +488,55 @@ func TestMarketStartupWithDailySchedule(t *testing.T) {
 	}
 }
 
+const marketIndexOnly = `{"version":1,"catalog_id":"` + store.MarketCatalog + `","snapshot_hash":"%s"}`
+
+type marketSnapshotReader struct {
+	github.HTTPDoer
+	indexCommit, hash string
+}
+
+func (r *marketSnapshotReader) Index(_ context.Context, commit string) ([]byte, error) {
+	r.indexCommit = commit
+	return []byte(fmt.Sprintf(marketIndexOnly, r.hash)), nil
+}
+
+func (*marketSnapshotReader) Catalog(context.Context, string, string) ([]byte, error) {
+	return nil, github.ErrCatalog
+}
+
+func (*marketSnapshotReader) IconPart(context.Context, string, int, string) ([]byte, error) {
+	return nil, github.ErrCatalog
+}
+
+func TestMarketArtworkOnlyCommitReusesList(t *testing.T) {
+	ctx := t.Context()
+	a, err := Open(ctx, t.TempDir(), true)
+	mustCatalog(t, err)
+	defer a.Close()
+	source := marketReader(t)
+	a.catalog.reader = source
+	old, err := a.MarketView(ctx, MarketStart)
+	mustCatalog(t, err)
+	source.sha = nextHashChar
+	r := &marketSnapshotReader{hash: old.Binding.Hash, HTTPDoer: fakeAPI(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host == githubHost {
+			return nil, network.TLSTimeout
+		}
+		if strings.HasSuffix(req.URL.Path, sampleFileTail) {
+			return nil, github.ErrCatalog
+		}
+		return source.Do(req)
+	})}
+	a.catalog.reader = r
+	mustCatalog(t, a.RefreshCatalog(ctx, true, old.Binding.ID))
+	view, err := a.CatalogView(ctx, old.Binding.ID)
+	mustCatalog(t, err)
+	if view.Binding.Commit != strings.Repeat(nextHashChar, shaLength) || r.indexCommit != view.Binding.Commit ||
+		view.Binding.Hash != old.Binding.Hash || len(view.Items) != len(old.Items) || view.Binding.Revision != old.Binding.Revision {
+		t.Fatal(view.Binding.Commit, r.indexCommit, view.Binding.Hash, len(view.Items))
+	}
+}
+
 func TestMarketTLSFailuresRetainSnapshot(t *testing.T) {
 	ctx := t.Context()
 	a, err := Open(ctx, t.TempDir(), true)
@@ -496,12 +545,11 @@ func TestMarketTLSFailuresRetainSnapshot(t *testing.T) {
 	a.catalog.reader = marketReader(t)
 	original, err := a.MarketView(ctx, MarketStart)
 	mustCatalog(t, err)
-	a.Network.SetFallbackEnabled(true)
 	calls := emptyCount
-	a.catalog.reader = fakeAPI(func(r *http.Request) (*http.Response, error) {
+	a.catalog.reader = &marketSnapshotReader{HTTPDoer: fakeAPI(func(r *http.Request) (*http.Response, error) {
 		calls++
 		return nil, errors.Join(network.ErrProxyTargetTLS, network.TLSAuthority)
-	})
+	})}
 	view, err := a.MarketView(ctx, MarketRefresh)
 	if network.TLSReason(err) != network.TLSAuthority || calls != marketIdentityAttempts ||
 		view.Binding.Reason != string(network.TLSAuthority) || !view.Binding.Enabled ||

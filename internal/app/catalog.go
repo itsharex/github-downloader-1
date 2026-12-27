@@ -118,12 +118,17 @@ func (a *App) catalogReader() github.CatalogReader {
 	if a.catalog.reader != nil {
 		return github.CatalogReader{HTTP: a.catalog.reader}
 	}
-	return github.CatalogReader{HTTP: a.Network}
+	return github.CatalogReader{HTTP: a.Network, Raw: a.Network.RawCatalog}
 }
 
 func (a *App) marketReader() github.CatalogReader {
 	reader := a.catalogReader()
-	reader.Market = a.Network.MarketRoutes()
+	if a.catalog.reader != nil {
+		// An injected reader owns both transports. Never escape to the live service.
+		reader.Market, _ = a.catalog.reader.(github.MarketFiles)
+	} else {
+		reader.Market = a.Network.MarketRoutes()
+	}
 	return reader
 }
 func readSnapshot(s store.CatalogSource) (catalog.Catalog, error) {
@@ -174,6 +179,8 @@ func (a *App) readSource(ctx context.Context, name string, s store.CatalogSource
 			prior.Commit = emptyString
 			prior.ETag = emptyString
 			prior.Modified = emptyString
+		} else if reader.Market != nil && github.ValidCommit(s.Commit) && s.IsMarket() {
+			prior.SnapshotHash = s.Hash
 		}
 	}
 	f, e := reader.Fetch(ctx, name, prior)
@@ -181,6 +188,7 @@ func (a *App) readSource(ctx context.Context, name string, s store.CatalogSource
 		return CatalogPreview{}, e
 	}
 	now := a.catalogNow()
+	previousCommit := s.Commit
 	s.RepoID, s.OwnerID, s.Name, s.Commit = f.RepoID, f.OwnerID, f.Name, f.Commit
 	s.ETag, s.Modified, s.Representation = f.ETag, f.Modified, f.Representation
 	s.Success = now
@@ -189,9 +197,12 @@ func (a *App) readSource(ctx context.Context, name string, s store.CatalogSource
 	p := CatalogPreview{binding: s, Source: old.Source, Revision: old.Revision}
 	if f.Data != nil {
 		p, e = catalogPreview(s, old, f.Data)
-		if e != nil {
-			return CatalogPreview{}, e
-		}
+	} else if f.Commit != previousCommit {
+		// Only artwork changed. Publish the new commit with the verified local list.
+		p, e = parsedCatalogPreview(s, old, s.Snapshot, old)
+	}
+	if e != nil {
+		return CatalogPreview{}, e
 	}
 	if p.binding.IsMarket() {
 		p.binding.Due = now.Add(marketPeriod)

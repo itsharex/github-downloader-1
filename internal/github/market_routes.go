@@ -28,6 +28,7 @@ const (
 	metaFullName       = "octolytics-dimension-repository_nwo"
 	metaPublic         = "octolytics-dimension-repository_public"
 	marketIndexVersion = 1
+	marketPageMissing  = "market branch information unavailable"
 )
 
 func marketIdentity(b CatalogBinding) bool {
@@ -38,8 +39,8 @@ func marketCanRetry(ctx context.Context, err error) bool {
 	return ctx.Err() == nil && network.MarketFallback(err) && !errors.Is(err, ErrCatalogIdentity) && !errors.Is(err, ErrCatalog)
 }
 
-// The branch page is an independent official first hop when the API is
-// unreachable. Neither the repository identity nor the ref comes from a relay.
+// Verify the public branch and both numeric identities before reading Raw.
+// Neither the repository identity nor the ref comes from a relay.
 func (c CatalogReader) webMarket(ctx context.Context) (CatalogBinding, error) {
 	ctx = network.WithRouteStage(ctx, network.MarketWeb)
 	ctx, cancel := context.WithTimeout(network.FirstHop(ctx), releaseTimeout)
@@ -49,6 +50,7 @@ func (c CatalogReader) webMarket(ctx context.Context) (CatalogBinding, error) {
 		return CatalogBinding{}, err
 	}
 	var commit string
+	var wrongRef bool
 	meta := make(map[string]string)
 	walk(doc, func(n *html.Node) {
 		if n.Type != html.ElementNode {
@@ -74,11 +76,16 @@ func (c CatalogReader) webMarket(ctx context.Context) (CatalogBinding, error) {
 			ref := data.Payload.CodeViewTreeRoute.RefInfo
 			if ref.Name == marketBranch && ref.RefType == marketBranchType {
 				commit = ref.CurrentOid
+			} else if ref.Name != emptyString || ref.RefType != emptyString {
+				wrongRef = true
 			}
 		}
 	})
-	if !ValidCommit(commit) || meta[metaRepoID] == emptyString || meta[metaOwnerID] == emptyString || meta[metaFullName] == emptyString || meta[metaPublic] == emptyString {
+	if wrongRef {
 		return CatalogBinding{}, ErrCatalog
+	}
+	if !ValidCommit(commit) || meta[metaRepoID] == emptyString || meta[metaOwnerID] == emptyString || meta[metaFullName] == emptyString || meta[metaPublic] == emptyString {
+		return CatalogBinding{}, errors.New(marketPageMissing)
 	}
 	if meta[metaRepoID] != strconv.Itoa(store.MarketRepository) || meta[metaOwnerID] != strconv.Itoa(store.MarketOwner) || meta[metaFullName] != ProjectCatalog || meta[metaPublic] != strconv.FormatBool(true) {
 		return CatalogBinding{}, ErrCatalogIdentity
@@ -86,12 +93,12 @@ func (c CatalogReader) webMarket(ctx context.Context) (CatalogBinding, error) {
 	return CatalogBinding{RepoID: store.MarketRepository, OwnerID: store.MarketOwner, Name: ProjectCatalog, Commit: commit, Representation: CatalogMedia}, nil
 }
 
-func (c CatalogReader) catalogData(ctx context.Context, b CatalogBinding, web bool) ([]byte, error) {
+func (c CatalogReader) catalogData(ctx context.Context, b CatalogBinding, snapshot string) ([]byte, error) {
 	ctx = network.WithRouteStage(ctx, network.MarketList)
 	var expected string
 	if c.Market != nil {
 		raw, err := c.MarketIconIndex(ctx, b.Commit)
-		if err != nil && (web || !marketCanRetry(ctx, err)) {
+		if err != nil && !marketCanRetry(ctx, err) {
 			return nil, err
 		}
 		network.RouteFallback(ctx, err)
@@ -105,12 +112,24 @@ func (c CatalogReader) catalogData(ctx context.Context, b CatalogBinding, web bo
 				return nil, ErrCatalog
 			}
 			expected = index.Snapshot
+			if expected == snapshot {
+				return nil, nil
+			}
 			data, err := c.Market.Catalog(ctx, b.Commit, expected)
-			if web || !marketCanRetry(ctx, err) {
+			if !marketFileCanRetry(ctx, err) {
 				return data, err
 			}
 			network.RouteFallback(ctx, err)
 		}
+	}
+	// No published index for ordinary subscriptions or legacy snapshots.
+	// Never retry an indexed Raw failure without its digest.
+	if expected == emptyString && c.Raw != nil {
+		data, err := c.rawJSON(ctx, b.Name, b.Commit, network.CatalogList, catalogLimit)
+		if !marketFileCanRetry(ctx, err) {
+			return data, err
+		}
+		network.RouteFallback(ctx, err)
 	}
 	data, _, err := c.read(ctx, b.Name, catalogFile+b.Commit, CatalogBinding{})
 	if err == nil && expected != emptyString {
@@ -118,6 +137,18 @@ func (c CatalogReader) catalogData(ctx context.Context, b CatalogBinding, web bo
 		if hex.EncodeToString(sum[:]) != expected {
 			return nil, network.ErrMarketFile
 		}
+	}
+	return data, err
+}
+
+func (c CatalogReader) rawJSON(ctx context.Context, repo, commit string, kind network.CatalogResource, limit int64) ([]byte, error) {
+	res, err := c.Raw(ctx, repo, commit, kind)
+	if err != nil {
+		return nil, err
+	}
+	data, err := network.ReadRawResponse(res, limit)
+	if err == nil && !json.Valid(data) {
+		return nil, network.ErrMarketFile
 	}
 	return data, err
 }

@@ -46,6 +46,18 @@ func (s *Service) NewRegistryReader(token string) *RegistryReader {
 // these URLs out of the desktop account and upstream subscription allowlists.
 type RegistryCatalogReader struct{ Reader *RegistryReader }
 
+// The registry poller counts attempts, so do not retry inside Service.do.
+func registryRawContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, registryValidators{}, http.Header{})
+}
+
+func (c RegistryCatalogReader) RawCatalog(ctx context.Context, repo, commit string, kind CatalogResource) (*http.Response, error) {
+	if repo != ProjectCatalog || kind != CatalogList {
+		return nil, ErrAccountEndpoint
+	}
+	return c.Reader.transport.service.RawCatalog(registryRawContext(ctx), repo, commit, kind)
+}
+
 func (c RegistryCatalogReader) Do(req *http.Request) (*http.Response, error) {
 	if req.Method != http.MethodGet || req.URL == nil {
 		return nil, ErrAccountEndpoint

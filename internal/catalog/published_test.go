@@ -1,14 +1,17 @@
 package catalog
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"strings"
 	"testing"
 
 	"github.com/lifei6671/github-downloader/internal/github"
+	"github.com/lifei6671/github-downloader/internal/network"
 )
 
 const (
@@ -102,6 +105,37 @@ func TestReleaseCatalogCompatibility(t *testing.T) {
 	for _, minimum := range []string{firstClientVersion, previousClientVersion, catalogDiscoveryVersion, catalogHealthVersion, catalogAuthVersion, catalogRetryVersion, catalogReportVersion, catalogDNSRetryVersion, catalogIconVersion, catalogBackoffVersion, catalogDoHVersion, catalogMarketVersion, ClientVersion} {
 		if !SupportsMinimum(minimum) {
 			t.Fatal(minimum)
+		}
+	}
+}
+
+type publishedRaw struct {
+	*fixtureAPI
+	code  int
+	calls int
+}
+
+func (r *publishedRaw) RawCatalog(_ context.Context, repo, commit string, kind network.CatalogResource) (*http.Response, error) {
+	if repo != github.ProjectCatalog || commit != commitSHA || kind != network.CatalogList {
+		return nil, ErrInvalid
+	}
+	r.calls++
+	return &http.Response{StatusCode: r.code, Body: io.NopCloser(strings.NewReader(publishedRef))}, nil
+}
+
+func TestPublishedRawBudget(t *testing.T) {
+	in := CheckInput{Source: sampleID, Owner: sampleID, Commit: commitSHA, Snapshot: Digest([]byte(publishedRef))}
+	for _, code := range []int{http.StatusOK, http.StatusBadGateway} {
+		queue := []string{publishedParent, publishedRef}
+		want := publishedReads
+		if code != http.StatusOK {
+			queue = append(queue, publishedRef)
+			want++
+		}
+		p, api := fakePoll(http.StatusOK, append(queue, publishedParent)...)
+		r := &publishedRaw{fixtureAPI: api, code: code}
+		if err := in.VerifyPublished(t.Context(), r, p); err != nil || p.Requests != want || r.calls != one {
+			t.Fatal(err, p.Requests, r.calls)
 		}
 	}
 }

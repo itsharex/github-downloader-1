@@ -156,7 +156,7 @@ GitHub 业务请求走共享 [network.Service](../internal/network/network.go)�
 
 ### 4.1 GitHub 官方元数据
 
-「我的应用」中的软件源通过匿名 REST 先查公开仓库身份，再查 `refs/heads/catalog`。提交变化时取该提交的 `catalog.json` 原始表示，入库前再查身份。无变化通常 2 次，变化通常 4 次，重试另算。搜索、分类、平台筛选与详情不发请求。
+普通订阅源通过匿名 REST 先查公开仓库身份，再查 `refs/heads/catalog`。提交变化时优先从官方 Raw 获取该提交的 `catalog.json`，必要时回退到 Contents API，入库前再查身份。无变化通常请求 API 2 次，变化时通常请求 API 3 次、Raw 1 次，重试和回退另算。内置商城遵循[商城文件读取规则](2026-12-11-source-manager.md#market-files)。搜索、分类、平台筛选与详情不发请求。
 
 下表 G1–G4 的基址为 `https://api.github.com/repos/{owner}/{repo}`，路径参数按原始身份编码。字段依据 [GitHub Releases](https://docs.github.com/en/rest/releases/releases)、[Release Assets](https://docs.github.com/en/rest/releases/assets) 和 [Repositories](https://docs.github.com/en/rest/repos/repos#get-a-repository) 核对。
 

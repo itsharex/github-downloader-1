@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -165,5 +166,55 @@ func TestRegistryReadBoundary(t *testing.T) {
 	}
 	if svc.NewAccountTransport().registryOnly {
 		t.Fatal(ErrAccountEndpoint)
+	}
+}
+
+func TestRawRepositoryFileBoundaries(t *testing.T) {
+	s := isolatedDNS(t)
+	r := s.NewRegistryReader(registrySecret)
+	var urls []string
+	s.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method != http.MethodGet || req.Header.Get(headerAuthorization) != emptyString ||
+			req.Header.Get(headerCookie) != emptyString || req.Header.Get(headerProxyAuthorization) != emptyString ||
+			principal(req.Context()) != anonymousPrincipal {
+			t.Fatal(req.URL)
+		}
+		urls = append(urls, req.URL.String())
+		return marketResponse(req, marketTestData), nil
+	})
+	read := func(res *http.Response, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if data, e := ReadRawResponse(res, CatalogLimit); e != nil || string(data) != marketTestData {
+			t.Fatal(e)
+		}
+	}
+	ctx := t.Context()
+	read(s.RawCatalog(ctx, discoveryGood, registryCommit, CatalogList))
+	read(s.RawCatalog(ctx, ProjectCatalog, registryCommit, CatalogLegacyIcons))
+	reader := RegistryCatalogReader{Reader: r}
+	read(reader.RawCatalog(ctx, ProjectCatalog, registryCommit, CatalogList))
+	read(r.Discover(ctx, DiscoveryRawReadme, []string{discoveryGood}))
+	read(r.Discover(ctx, DiscoveryRawLicense, []string{discoveryGood}))
+	for _, bad := range []string{discoveryBad, discoveryRaw, discoveryInjection, registryOwner + slash + discoveryParent} {
+		if _, err := r.Discover(ctx, DiscoveryRawLicense, []string{bad}); !errors.Is(err, ErrAccountEndpoint) {
+			t.Fatal(bad, err)
+		}
+	}
+	if _, err := reader.RawCatalog(ctx, discoveryGood, registryCommit, CatalogList); !errors.Is(err, ErrAccountEndpoint) {
+		t.Fatal(err)
+	}
+	if _, err := s.RawCatalog(ctx, discoveryGood, registryCommit, CatalogLegacyIcons); !errors.Is(err, ErrAccountEndpoint) {
+		t.Fatal(err)
+	}
+	if _, err := s.RawCatalog(ctx, discoveryGood, registryBranch, CatalogList); !errors.Is(err, ErrAccountEndpoint) {
+		t.Fatal(err)
+	}
+	base := rawRepositoryBase + discoveryGood + slash
+	want := []string{base + registryCommit + slash + marketCatalog, marketRawBase + registryCommit + slash + string(CatalogLegacyIcons), marketRawBase + registryCommit + slash + marketCatalog, base + discoveryHead + slash + readmeFilename, base + discoveryHead + slash + discoveryLicenseFile}
+	if !slices.Equal(urls, want) {
+		t.Fatal(urls)
 	}
 }

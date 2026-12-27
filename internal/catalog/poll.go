@@ -32,6 +32,7 @@ const (
 	hdrLimit         = "X-RateLimit-Limit"
 	hdrReset         = "X-RateLimit-Reset"
 	hdrRetry         = "Retry-After"
+	retryNow         = "0"
 	hdrPoll          = "X-Poll-Interval"
 	hdrETag          = "ETag"
 	hdrModified      = "Last-Modified"
@@ -114,9 +115,10 @@ func (p *Poller) observe(r *http.Response) {
 	if h.Get(hdrRemaining) != empty && integer(h.Get(hdrRemaining)) <= limit/reserveDivisor {
 		p.Cooldown = max(p.Cooldown, integer(h.Get(hdrReset)), now.Add(time.Minute).Unix())
 	}
-	if r.StatusCode == http.StatusTooManyRequests || r.StatusCode == http.StatusForbidden || h.Get(hdrRetry) != empty {
-		when, _ := http.ParseTime(h.Get(hdrRetry))
-		p.Cooldown = max(p.Cooldown, when.Unix(), now.Unix()+integer(h.Get(hdrRetry)), now.Add(time.Minute).Unix())
+	retry := h.Get(hdrRetry)
+	if r.StatusCode == http.StatusTooManyRequests || r.StatusCode == http.StatusForbidden || retry != empty && retry != retryNow {
+		when, _ := http.ParseTime(retry)
+		p.Cooldown = max(p.Cooldown, when.Unix(), now.Unix()+integer(retry), now.Add(time.Minute).Unix())
 	}
 	p.poll = max(p.poll, now.Unix()+integer(h.Get(hdrPoll)))
 }

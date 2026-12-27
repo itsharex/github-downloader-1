@@ -424,7 +424,19 @@ const (
 func (in CheckInput) VerifyPublished(ctx context.Context, reader github.HTTPDoer, poll *Poller) error {
 	binding := github.CatalogBinding{RepoID: number(in.Source), OwnerID: number(in.Owner)}
 	meter := &catalogMeter{poll: poll, source: reader}
-	src, err := (github.CatalogReader{HTTP: meter}).Fetch(ctx, github.ProjectCatalog, binding)
+	client := github.CatalogReader{HTTP: meter}
+	if raw, ok := reader.(interface {
+		RawCatalog(context.Context, string, string, network.CatalogResource) (*http.Response, error)
+	}); ok {
+		client.Raw = func(ctx context.Context, repo, commit string, kind network.CatalogResource) (*http.Response, error) {
+			return poll.request(ctx, http.MethodGet, func() (*http.Response, error) {
+				res, err := raw.RawCatalog(ctx, repo, commit, kind)
+				meter.last = res
+				return res, err
+			})
+		}
+	}
+	src, err := client.Fetch(ctx, github.ProjectCatalog, binding)
 	if err != nil {
 		detail := empty
 		if res := meter.last; res != nil && poll.Cooldown > zero {
