@@ -580,6 +580,7 @@ func TestMarketCards(t *testing.T) {
 		if d.item.Peek() != nil || !tt.HasExactText(v.tr(keyMarketDownload)()) || tt.HasExactText(v.tr(keySeeVersions)()) {
 			t.Fatal(tt.Texts())
 		}
+		addBounds, foundAdd := tt.Find(v.tr(keyMarketSave)())
 		cards := sampleCards(singleItem)
 		cards[firstIndex].RepositoryID = p.Repository.NumericID()
 		v.cards.Set(cards)
@@ -587,6 +588,10 @@ func TestMarketCards(t *testing.T) {
 		if !tt.HasExactText(v.tr(keyMarketUnsave)()) || tt.HasExactText(v.tr(keyMarketSave)()) {
 			t.Fatal(tt.Texts())
 		}
+		if savedBounds, ok := tt.Find(v.tr(keyMarketUnsave)()); !foundAdd || !ok || savedBounds != addBounds {
+			t.Fatal(addBounds, savedBounds)
+		}
+		menuPreview(t, tt, keyMarketSaved+hyphen+v.language.Peek())
 		title, ok := tt.Find(p.Name)
 		if !ok {
 			t.Fatal(p.Name)
@@ -1944,7 +1949,7 @@ func TestLibraryUsesMarketSnapshot(t *testing.T) {
 	tt.Frame()
 	menuPreview(t, tt, sharedCardPreview)
 	if !tt.HasExactText(p.Name) || !tt.HasExactText(p.Description) || !tt.HasExactText(v.market.marketCategory(p)) ||
-		!tt.HasExactText(v.tr(keyDownloadedLatest)()) || !tt.HasExactText(v.tr(keyLibrarySame)()) ||
+		!tt.HasExactText(v.tr(keyDownloadedLatest)()) || tt.HasExactText(v.tr(keyLibrarySame)()) ||
 		tt.HasExactText(v.tr(keyMarketPublishedTime)()) || tt.HasExactText(v.tr(keyMarketSnapshot)()) {
 		t.Fatal(tt.Texts())
 	}

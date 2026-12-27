@@ -28,7 +28,10 @@ import (
 	"github.com/mozillazg/go-pinyin"
 )
 
-const appCellPitch = appCellHeight + appCellGap
+const (
+	appCellPitch = appCellHeight + appCellGap
+	cardPinAngle = -45
+)
 
 func (v *desktopShell) observeLibrary() {
 	order, err := v.app.Library.AppOrder(v.ctx)
@@ -446,11 +449,13 @@ func (v *desktopShell) watchArt(c library.Card, visible func() bool) func() *ui.
 	}
 }
 
-func (v *desktopShell) art(c library.Card) {
-	cardArt(c, v.watchArt(c, func() bool { return v.page.Get() == pageLibrary }))
-}
-
-func cardArt(c library.Card, bitmap func() *ui.Bitmap) {
+func (v *desktopShell) cardArt(c library.Card, preview *movingCard) {
+	var bitmap func() *ui.Bitmap
+	if preview != nil {
+		bitmap = func() *ui.Bitmap { return preview.icon }
+	} else {
+		bitmap = v.watchArt(c, func() bool { return v.page.Get() == pageLibrary })
+	}
 	inspectorArt(c.Name(), bitmap)
 }
 
@@ -1203,21 +1208,60 @@ func (v *desktopShell) cardDescription(c library.Card) string {
 	return desc
 }
 
-func (v *desktopShell) cardVersions(c library.Card, fill s.Color, label func() string) {
+func (v *desktopShell) cardVersions(c library.Card, source introEntry, label func() string) {
 	r := c.DisplayRelease()
+	fill := insetColor
+	if source == introMarket {
+		fill = marketInset
+	}
+	hint := func(key string) func() string {
+		return func() string {
+			if cardStatusKey(c, v.progress.Get().Current == c.ID) != c.State {
+				return emptyString
+			}
+			return v.tr(key)()
+		}
+	}
 	ui.Row().Style(rowStyle, s.Radius(dip11), s.Height(dip56), s.Background(fill), s.Padding(dip0, dip10), s.Shrink(dip0)).Children(func() {
 		ui.Column().Style(flexible, s.Gap(dip3)).Children(func() {
 			ui.Text(v.tr(keyLibraryDownloaded)).Style(captionStyle, s.SingleLine(true)).TooltipTruncated()
-			ui.Text(orDash(c.Last().Tag)).Style(versionStyle).TooltipTruncated()
+			last := ui.Text(orDash(c.Last().Tag)).Style(versionStyle)
+			if source == introLibrary && c.State == keyNotDownloaded {
+				last.Tooltip(hint(keyNotDownloadedHint))
+			} else {
+				last.TooltipTruncated()
+			}
 		})
-		if c.State == keyDownloadedLatest && c.Last().Tag == r.Tag {
-			ui.Text(v.tr(keyLibrarySame)).Style(badgeStyle(s.Palette.TextMuted, separatorColor))
-		} else if len(c.History) != emptyCount && r.Tag != emptyString {
-			ui.Icon(icons.Must(iconArrowRightS)).Style(s.Width(dip18), s.Height(dip18), s.TextColor(accentText))
+		if source == introMarket {
+			if c.State == keyDownloadedLatest && c.Last().Tag == r.Tag {
+				ui.Text(v.tr(keyLibrarySame)).Style(badgeStyle(s.Palette.TextMuted, separatorColor))
+			} else if len(c.History) != emptyCount && r.Tag != emptyString {
+				ui.Icon(icons.Must(iconArrowRightS)).Style(s.Width(dip18), s.Height(dip18), s.TextColor(accentText))
+			}
 		}
 		ui.Column().Style(flexible, s.Gap(dip3), s.Align(s.End)).Children(func() {
 			ui.Text(label).Style(captionStyle, s.SingleLine(true)).TooltipTruncated()
-			ui.Text(orDash(r.Tag)).Style(versionStyle).TooltipTruncated()
+			if source == introMarket || r.Tag == emptyString || len(c.History) == emptyCount {
+				ui.Text(orDash(r.Tag)).Style(versionStyle).TooltipTruncated()
+				return
+			}
+			ui.Row().Style(rowStyle, s.Justify(s.End), s.Gap(dip4)).Children(func() {
+				tag := ui.Text(r.Tag).Style(versionStyle, s.MinWidth(dip0), s.Shrink(flexUnit)).TooltipTruncated()
+				switch c.State {
+				case keyDownloadedLatest:
+					tag.Style(s.TextColor(s.Palette.Success))
+					ui.Icon(icons.Must(iconCheck)).Style(s.Width(dip15), s.Height(dip15), s.Shrink(dip0), s.TextColor(s.Palette.Success)).Label(v.tr(keyDownloadedLatest)).Tooltip(hint(keyDownloadedLatestHint))
+				case keyUpdateAvailable, keyDifferentVersion:
+					if c.Last().Tag == emptyString || c.Last().Tag == r.Tag {
+						return
+					}
+					tag.Style(s.TextColor(accentText))
+					dot := ui.Box().Style(s.Width(dip6), s.Height(dip6), s.Radius(dip3), s.Shrink(dip0), s.Background(accentText)).Label(v.tr(c.State))
+					if c.State == keyUpdateAvailable {
+						dot.Tooltip(hint(keyUpdateAvailableHint))
+					}
+				}
+			})
 		})
 	})
 }
@@ -1233,32 +1277,28 @@ func (v *desktopShell) cardInfo(open func()) ui.Element {
 	})
 }
 
-func (v *desktopShell) cardStatus(c library.Card, checking func() bool) {
-	status := func() string {
-		switch {
-		case checking():
-			return keyLibraryChecking
-		case c.Problem == keyTrackingPaused || c.Problem == keyIdentityChanged:
-			return c.Problem
-		case c.Candidate != emptyString:
-			return keyLibraryPending
-		default:
-			return c.State
-		}
+func cardStatusKey(c library.Card, checking bool) string {
+	switch {
+	case checking:
+		return keyLibraryChecking
+	case c.Problem == keyTrackingPaused || c.Problem == keyIdentityChanged:
+		return c.Problem
+	case c.Candidate != emptyString:
+		return keyLibraryPending
+	default:
+		return c.State
 	}
-	ui.DynamicOn(status, func(key string) {
-		badge := ui.Text(v.tr(key)).Style(badgeStyle(s.Palette.TextMuted, insetColor), s.Padding(dip2, dip5), s.MaxWidth(dip118))
+}
+
+func (v *desktopShell) cardStatus(c library.Card, checking func() bool) {
+	ui.DynamicOn(func() string { return cardStatusKey(c, checking()) }, func(key string) {
 		switch key {
-		case keyLibraryPending:
-			badge.Style(s.TextColor(pair(hexA75A00, hexFFCA76)), s.Background(pair(hexFFF0CF, hex513918))).TooltipTruncated()
-		case keyNotDownloaded:
-			badge.Tooltip(v.tr(keyNotDownloadedHint))
-		case keyUpdateAvailable:
-			badge.Style(s.TextColor(accentText), s.Background(pair(hexE9EFFF, hex11264D))).Tooltip(v.tr(keyUpdateAvailableHint))
-		case keyDownloadedLatest:
-			badge.Style(s.TextColor(s.Palette.Success), s.Background(pair(hexD8F5E5, hex123C31))).Tooltip(v.tr(keyDownloadedLatestHint))
-		default:
-			badge.TooltipTruncated()
+		case keyNotDownloaded, keyDownloadedLatest, keyUpdateAvailable:
+			return
+		}
+		badge := ui.Text(v.tr(key)).Style(badgeStyle(s.Palette.TextMuted, insetColor), s.Padding(dip2, dip5), s.MaxWidth(dip118)).TooltipTruncated()
+		if key == keyLibraryPending {
+			badge.Style(s.TextColor(pair(hexA75A00, hexFFCA76)), s.Background(pair(hexFFF0CF, hex513918)))
 		}
 	})
 }
@@ -1283,19 +1323,10 @@ func (v *desktopShell) cardContent(c library.Card, showPins func() bool, shift s
 	panel.Children(func() {
 		ui.Row().Style(rowStyle, s.Gap(dip4), s.Height(dip40), s.Align(s.Start), s.Shrink(dip0)).Children(func() {
 			ui.Button(emptyString).Label(c.Repo).IgnoreInput(v.categories.organizing).Style(titleButtonStyle, s.Padding(dip0), flexible, s.Height(dip40), s.Gap(dip7), s.Align(s.Start)).OnClick(open).Children(func() {
-				if preview != nil {
-					cardArt(c, func() *ui.Bitmap { return preview.icon })
-				} else {
-					v.art(c)
-				}
+				v.cardArt(c, preview)
 				ui.Column().Style(flexible, s.Gap(dip1), s.Height(dip40), s.Justify(s.Center)).Children(func() {
 					ui.Row().Style(rowStyle, s.Gap(dip5)).Children(func() {
 						ui.Text(c.Name()).Style(headingStyle, s.MinWidth(dip0), s.Shrink(flexUnit)).TooltipTruncated()
-						if c.Pinned {
-							ui.Show(showPins, func() {
-								ui.Icon(icons.Filled(iconPushpin)).Style(s.Width(dip14), s.Height(dip14), s.TextColor(accentText), s.Shrink(dip0)).Label(v.tr(keyPinnedApp)).Tooltip(v.tr(keyAppPinned))
-							})
-						}
 						space()
 						v.cardStatus(c, checking)
 					})
@@ -1304,6 +1335,13 @@ func (v *desktopShell) cardContent(c library.Card, showPins func() bool, shift s
 			})
 			if c.Subscribed {
 				ui.Text(v.tr(keySubRecurring)).Style(captionStyle, s.TextColor(accentText), s.Shrink(dip0))
+			}
+			if c.Pinned {
+				ui.Show(showPins, func() {
+					ui.Box().Style(s.Width(dip24), s.Height(dip24), s.Shrink(dip0), s.Radius(dip6), s.Background(pair(hexE9EFFF, hex11264D)), s.Align(s.Center), s.Justify(s.Center)).Tooltip(v.tr(keyAppPinned)).Children(func() {
+						ui.Icon(icons.Must(iconPushpin)).Style(s.Width(dip16), s.Height(dip16), s.Rotate(cardPinAngle), s.TextColor(accentText)).Label(v.tr(keyPinnedApp))
+					})
+				})
 			}
 			ui.Show(func() bool { return !v.categories.organizing.Get() }, func() {
 				v.cardMore(c.Name(), func(m *ui.MenuParts) { v.categories.cardMenu(m, c) })
@@ -1357,7 +1395,7 @@ func (v *desktopShell) cardContent(c library.Card, showPins func() bool, shift s
 				return full()
 			}).Style(captionStyle, s.SingleLine(true), s.Shrink(dip0), s.MaxWidth(dip126), s.When(compact, s.MaxWidth(dip80)), s.When(checking, s.TextColor(accentText))).Tooltip(full)
 		})
-		v.cardVersions(c, insetColor, func() string { return v.versionLabel(c) })
+		v.cardVersions(c, introLibrary, func() string { return v.versionLabel(c) })
 		ui.Show(v.categories.organizing.Get, func() { v.categories.cardSelection(c, preview != nil) }, func() {
 			ui.Row().Style(rowStyle, s.Height(dip36), s.Shrink(dip0)).Children(func() {
 				action := s.Of(flexible, s.Height(dip36), s.Radius(dip10))

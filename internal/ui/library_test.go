@@ -208,7 +208,7 @@ func TestPinMarkerFollowsSortOrder(t *testing.T) {
 	check := func(want bool) {
 		t.Helper()
 		tt.Frame()
-		if !tt.HasExactText(testMotrix) || tt.HasExactText(v.tr(keyPinnedApp)()) != want {
+		if !tt.HasExactText(testMotrix) || tt.HasExactText(v.tr(keyPinnedApp)()) != want || tt.HasExactText(v.tr(keyAppPinned)()) {
 			t.Fatal(want, tt.Texts())
 		}
 	}
@@ -231,6 +231,35 @@ func TestPinMarkerFollowsSortOrder(t *testing.T) {
 	check(true)
 	v.cards.Set(sampleCards(cardCount1))
 	check(false)
+}
+
+func TestPinnedCardLongName(t *testing.T) {
+	tt, v, _, _ := categoryDBFixture(t)
+	tt.SetReduceMotion(true)
+	tt.Resize(testDIP1440, testDIP900)
+	cards := sampleCards(cardCount1)
+	c := &cards[firstIndex]
+	c.Repo = fmt.Sprintf(testOwner, firstIndex, testVeryLongApplicationNameForLayout)
+	c.Pinned = true
+	c.State = keyNotDownloaded
+	c.History = nil
+	v.cards.Set(cards)
+	tt.Frame()
+	for _, lang := range []string{languageChinese, languageEnglish} {
+		v.language.Set(lang)
+		if lang == languageEnglish {
+			v.artUsers[c.ID].image.Set(brandBitmap)
+			v.window.SetTheme(v.dark)
+		}
+		tt.Frame()
+		tt.Advance(time.Second)
+		marker, shown := tt.Find(v.tr(keyPinnedApp)())
+		more, found := tt.Find(fmt.Sprintf(v.tr(keyCategoryMore)(), c.Name()))
+		if !shown || !found || marker.W <= dip0 || marker.X+marker.W > more.X || more.X-marker.X > dip40 || marker.Center().Y < more.Y || marker.Center().Y > more.Y+more.H || tt.HasExactText(v.tr(keyAppPinned)()) || tt.HasExactText(v.tr(keyNotDownloaded)()) {
+			t.Fatal(lang, more, marker, tt.Texts())
+		}
+		menuPreview(t, tt, keyPinnedApp+hyphen+lang)
+	}
 }
 
 func TestLibraryDownloadStatusHints(t *testing.T) {
@@ -256,15 +285,37 @@ func TestLibraryDownloadStatusHints(t *testing.T) {
 			tt.Frame()
 			tt.Frame()
 			header, ok := tt.Find(testOwner0Motrix)
-			badge, found := tt.Find(v.tr(test.state)())
-			if !ok || !found {
-				t.Fatal(test.state, tt.Texts())
+			target := v.tr(test.state)()
+			if test.state == keyNotDownloaded {
+				if tt.HasExactText(target) {
+					t.Fatal(target, tt.Texts())
+				}
+				target = emDash
 			}
-			tt.MoveTo(ui.Point{X: header.X + header.W - testDIP20, Y: header.Y + testDIP10})
+			marker, found := tt.Find(target)
+			if test.state == keyUpdateAvailable {
+				// The smart view and the version dot have the same accessible name.
+				found = false
+				for _, node := range tt.AccessAll() {
+					if node.Name != target || node.Bounds.X < header.X {
+						continue
+					}
+					if header.Contains(node.Bounds.Center()) {
+						t.Fatal(test.state, header, node.Bounds)
+					}
+					if node.Bounds.W > dip0 && node.Bounds.W <= dip8 {
+						marker, found = node.Bounds, true
+					}
+				}
+			}
+			if !ok || !found || marker.Y < header.Y+header.H {
+				t.Fatal(test.state, header, marker)
+			}
+			tt.MoveTo(marker.Center())
 			tt.Advance(time.Second)
 			tt.Frame()
 			if !tt.HasExactText(v.tr(test.hint)()) {
-				t.Fatal(lang, test.hint, header, badge, tt.Texts())
+				t.Fatal(lang, test.hint, header, marker, tt.Texts())
 			}
 			menuPreview(t, tt, test.hint+hyphen+lang)
 			v.progress.Set(library.Progress{Current: cards[firstIndex].ID})
@@ -274,6 +325,46 @@ func TestLibraryDownloadStatusHints(t *testing.T) {
 				t.Fatal(lang, test.hint, tt.Texts())
 			}
 			v.progress.Set(library.Progress{})
+		}
+	}
+}
+
+func TestLibraryVersionMarkers(t *testing.T) {
+	tt, v := shellFixture(t)
+	tt.Resize(testDIP1440, testDIP900)
+	tt.SetReduceMotion(true)
+	v.page.Set(pageLibrary)
+	cards := sampleCards(cardCount3)
+	cards[firstIndex].Pinned = true
+	cards[secondIndex].Pinned = false
+	cards[thirdIndex].State = keyNotDownloaded
+	cards[thirdIndex].History = nil
+	for i := range cards {
+		cards[i].Checked = v.clock.Peek()
+	}
+	v.cards.Set(cards)
+	for _, dark := range []bool{false, true} {
+		mode := keyLibraryDownloaded
+		if dark {
+			v.window.SetTheme(v.dark)
+			mode = keyDownloadedLatest
+		}
+		tt.Frame()
+		tt.Advance(time.Second)
+		menuPreview(t, tt, mode)
+		mark, shown := tt.Find(v.tr(keyDownloadedLatest)())
+		latest, ok := tt.Find(testV200)
+		if !shown || !ok || mark.W <= dip0 || mark.W > dip18 || mark.Y < latest.Y-dip4 || mark.Y > latest.Y+latest.H || tt.HasExactText(v.tr(keyLibrarySame)()) {
+			t.Fatal(mark, latest)
+		}
+		dot := false
+		for _, node := range tt.AccessAll() {
+			if node.Name == v.tr(keyUpdateAvailable)() && node.Bounds.W <= dip8 && node.Bounds.W > dip0 && node.Bounds.X >= latest.X+latest.W && node.Bounds.Center().Y >= latest.Y && node.Bounds.Center().Y <= latest.Y+latest.H {
+				dot = true
+			}
+		}
+		if !dot {
+			t.Fatal(latest, tt.Texts())
 		}
 	}
 }
@@ -655,7 +746,7 @@ func TestAppDetailToggleFeedback(t *testing.T) {
 		refresh()
 		tt.Advance(testMilliseconds250 * time.Millisecond)
 		r, shown := tt.Find(result)
-		if reported != nil || !shown || r.X < before.X || r.X+r.W > before.X+before.W {
+		if reported != nil || !shown || !before.Contains(r.Center()) || r.X < before.X || r.X+r.W > before.X+before.W {
 			t.Fatal(reported, before, r, tt.Texts())
 		}
 		tt.Advance(resultDuration)

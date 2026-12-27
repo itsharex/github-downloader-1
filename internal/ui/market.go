@@ -476,7 +476,7 @@ func (d *catalogUI) marketCard(i *app.CatalogItem, owned func() *library.Card, p
 		menuAction(m, v.tr(keyMarketDownload)(), keyDownload).Disabled(d.busy).OnClick(download)
 		menuAction(m, v.tr(keyMarketSave)(), iconAdd).Disabled(pending).OnClick(func() { d.addMarket(i) })
 	})
-	ui.Row().Style(rowStyle, s.Height(dip40), s.Align(s.Start), s.Shrink(dip0)).Children(func() {
+	ui.Row().Style(rowStyle, s.Height(dip40), s.Align(s.Center), s.Shrink(dip0)).Children(func() {
 		ui.Row().Style(flexible, s.Height(dip40), s.Align(s.Center), s.Gap(dip7)).Children(func() {
 			ui.Box().Style(s.Shrink(dip0)).Disabled(d.busy).OnClick(open).Children(func() {
 				ui.DynamicOn(entryID, func(_ int64) { d.marketArt(i, owned(), dip40) })
@@ -492,7 +492,7 @@ func (d *catalogUI) marketCard(i *app.CatalogItem, owned func() *library.Card, p
 	ui.Dynamic(func() {
 		version := card()
 		d.marketMetadata(i, version)
-		v.cardVersions(version, marketInset, func() string {
+		v.cardVersions(version, introMarket, func() string {
 			if p.Policy.Mode == catalog.Pinned {
 				return v.tr(keyMarketLocked)()
 			}
@@ -527,7 +527,13 @@ func (d *catalogUI) marketLibraryButton(i *app.CatalogItem, owned *library.Card,
 		iconButton(iconAdd, v.tr(keyMarketSave), func() { d.addMarket(i) }).Style(style, s.TextColor(s.Palette.TextMuted)).Disabled(func() bool { return d.pending.Has(i.Package.Repository.NumericID()) })
 		return
 	}
-	iconButton(iconCheck, v.tr(keyMarketUnsave), func() { v.removeApp(owned.ID) }).Style(style, hairline, s.Background(insetColor), s.TextColor(accentText))
+	iconControl(v.tr(keyMarketUnsave), func() { v.removeApp(owned.ID) }).Style(
+		s.Radius(dip16), style, s.Padding(dip0), s.TextColor(pair(marketIndigo9, marketBlue11Dark)),
+		s.Hover(s.Background(marketActionFill), s.TextColor(marketActionInk)),
+		s.Pressed(s.Background(marketActionInk.Alpha(ratio0p18))),
+	).Children(func() {
+		ui.Icon(icons.Filled(iconCheckboxCircle)).Style(s.Width(dip24), s.Height(dip24))
+	})
 }
 
 func (d *catalogUI) marketMetadata(i *app.CatalogItem, c library.Card) {

@@ -302,6 +302,7 @@ const (
 	keyDownloadPrefsHint      = "download_prefs_hint"
 	keyDownloadSummary        = "download_summary"
 	keyDownloadUpdate         = "download_update"
+	keyDifferentVersion       = "different_version"
 	keyDownloadedLatest       = "downloaded_latest"
 	keyDownloadedLatestHint   = "downloaded_latest_hint"
 	keyUpdateAvailableHint    = "update_available_hint"

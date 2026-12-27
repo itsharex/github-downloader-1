@@ -428,7 +428,7 @@ func TestAddAppAndReadReleaseAfterRestart(t *testing.T) {
 	v.cards.Set(cards)
 	tt.Frame()
 	v.app = a
-	if !tt.HasText(v.tr(keyNotDownloaded)()) {
+	if cards[firstIndex].State != keyNotDownloaded || tt.HasExactText(v.tr(keyNotDownloaded)()) || !tt.HasExactText(emDash) {
 		t.Fatal(tt.Texts())
 	}
 	for _, entry := range []string{keySeeVersions, keyAppDetails} {
