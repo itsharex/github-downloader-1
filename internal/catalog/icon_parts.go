@@ -1,10 +1,15 @@
 package catalog
 
-import "encoding/hex"
+import (
+	"context"
+	"encoding/hex"
+	"sync"
+)
 
 const (
 	iconIndexVersion = 1
 	minIconParts     = 2
+	iconWorkers      = 3
 )
 
 type iconIndex struct {
@@ -18,7 +23,7 @@ type iconIndex struct {
 
 // JoinIconParts accepts only the canonical partition of one snapshot. Every
 // part except the last has a fixed length, including for multibyte JSON.
-func JoinIconParts(data []byte, id, snapshot string, cached []byte, read func(int, string) ([]byte, error)) ([]byte, error) {
+func JoinIconParts(ctx context.Context, data []byte, id, snapshot string, cached []byte, read func(context.Context, int, string) ([]byte, error)) ([]byte, error) {
 	var index iconIndex
 	if len(data) > IconPartBytes || decode(data, &index) != nil ||
 		index.Version != iconIndexVersion || index.ID != id || index.Snapshot != snapshot ||
@@ -34,22 +39,41 @@ func JoinIconParts(data []byte, id, snapshot string, cached []byte, read func(in
 			return nil, ErrInvalid
 		}
 	}
-	var result []byte
+	// Workers own disjoint ranges. A failed part cancels the remaining reads
+	// and no bytes are published until the complete digest matches.
+	result := make([]byte, index.Size)
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, iconWorkers)
 	for n, hash := range index.Parts {
-		start := len(result)
+		start := n * IconPartBytes
 		end := min(start+IconPartBytes, index.Size)
 		if end <= len(cached) && Digest(cached[start:end]) == hash {
-			result = append(result, cached[start:end]...)
+			copy(result[start:end], cached[start:end])
 			continue
 		}
-		part, err := read(n, hash)
-		if err != nil {
-			return nil, err
+		slots <- struct{}{}
+		if ctx.Err() != nil {
+			break
 		}
-		if len(part) != end-start || Digest(part) != hash {
-			return nil, ErrChanged
-		}
-		result = append(result, part...)
+		wg.Go(func() {
+			defer func() { <-slots }()
+			part, err := read(ctx, n, hash)
+			if err != nil {
+				cancel(err)
+				return
+			}
+			if len(part) != end-start || Digest(part) != hash {
+				cancel(ErrChanged)
+				return
+			}
+			copy(result[start:end], part)
+		})
+	}
+	wg.Wait()
+	if err := context.Cause(ctx); err != nil {
+		return nil, err
 	}
 	if Digest(result) != index.SHA {
 		return nil, ErrChanged

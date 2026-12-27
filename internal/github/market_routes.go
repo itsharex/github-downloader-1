@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"time"
 
 	"github.com/lifei6671/github-downloader/internal/network"
 	"github.com/lifei6671/github-downloader/internal/store"
@@ -41,7 +42,9 @@ func marketCanRetry(ctx context.Context, err error) bool {
 
 // Verify the public branch and both numeric identities before reading Raw.
 // Neither the repository identity nor the ref comes from a relay.
-func (c CatalogReader) webMarket(ctx context.Context) (CatalogBinding, error) {
+func (c CatalogReader) webMarket(ctx context.Context) (binding CatalogBinding, resultErr error) {
+	start := time.Now()
+	defer func() { network.RouteStep(ctx, network.MarketWebDone, start, resultErr) }()
 	ctx = network.WithRouteStage(ctx, network.MarketWeb)
 	ctx, cancel := context.WithTimeout(network.FirstHop(ctx), releaseTimeout)
 	defer cancel()
@@ -93,7 +96,9 @@ func (c CatalogReader) webMarket(ctx context.Context) (CatalogBinding, error) {
 	return CatalogBinding{RepoID: store.MarketRepository, OwnerID: store.MarketOwner, Name: ProjectCatalog, Commit: commit, Representation: CatalogMedia}, nil
 }
 
-func (c CatalogReader) catalogData(ctx context.Context, b CatalogBinding, snapshot string) ([]byte, error) {
+func (c CatalogReader) catalogData(ctx context.Context, b *CatalogFile, snapshot string) (result []byte, resultErr error) {
+	start := time.Now()
+	defer func() { network.RouteStep(ctx, network.MarketListDone, start, resultErr) }()
 	ctx = network.WithRouteStage(ctx, network.MarketList)
 	var expected string
 	if c.Market != nil {
@@ -111,6 +116,7 @@ func (c CatalogReader) catalogData(ctx context.Context, b CatalogBinding, snapsh
 			if json.Unmarshal(raw, &index) != nil || index.Version != marketIndexVersion || index.ID != store.MarketCatalog || index.Snapshot == emptyString {
 				return nil, ErrCatalog
 			}
+			b.IconIndex = raw
 			expected = index.Snapshot
 			if expected == snapshot {
 				return nil, nil

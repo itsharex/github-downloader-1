@@ -13,6 +13,7 @@ import (
 	"github.com/lifei6671/github-downloader/internal/catalog"
 	"github.com/lifei6671/github-downloader/internal/github"
 	"github.com/lifei6671/github-downloader/internal/library"
+	"github.com/lifei6671/github-downloader/internal/network"
 	"github.com/lifei6671/github-downloader/internal/store"
 	"github.com/lifei6671/github-downloader/internal/ui/icons"
 )
@@ -96,9 +97,13 @@ func (v *desktopShell) marketplace() {
 func (d *catalogUI) loadMarket(mode app.MarketLoad, done func(error)) {
 	a := d.v.app
 	previous := d.view.Peek()
+	start := time.Now()
 	d.run(func(ctx context.Context) (func(), error) {
 		revision := a.CatalogChanges()
-		view, err := a.MarketView(ctx, mode)
+		if mode != app.MarketCached {
+			ctx = a.MarketTrace(ctx)
+		}
+		view, err := a.MarketList(ctx, mode)
 		// An unchanged check only updates bookkeeping. Keep the mounted grid,
 		// current scroll position, artwork and prepared releases intact.
 		if view.Binding.ID != unsetID {
@@ -110,6 +115,12 @@ func (d *catalogUI) loadMarket(mode app.MarketLoad, done func(error)) {
 			snapshots = prepareMarketSnapshots(ctx, &view)
 		}
 		return func() {
+			if mode != app.MarketCached {
+				defer func() {
+					elapsed := time.Since(start)
+					d.v.background(func() { network.RouteDuration(ctx, network.MarketPresented, elapsed, err) })
+				}()
+			}
 			d.changes = revision
 			if err != nil {
 				key := catalogProblem(err)

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/lifei6671/github-downloader/internal/network"
 )
@@ -42,7 +43,9 @@ func marketFileCanRetry(ctx context.Context, err error) bool {
 	return network.RawFallback(ctx, err) && !errors.Is(err, ErrCatalogIdentity) && !errors.Is(err, ErrCatalog)
 }
 
-func (c CatalogReader) MarketIconIndex(ctx context.Context, commit string) ([]byte, error) {
+func (c CatalogReader) MarketIconIndex(ctx context.Context, commit string) (result []byte, resultErr error) {
+	start := time.Now()
+	defer func() { network.RouteStep(ctx, network.MarketIndexDone, start, resultErr) }()
 	ctx = network.WithRouteStage(ctx, network.MarketIndex)
 	if c.Market != nil && ValidCommit(commit) {
 		data, err := c.Market.Index(ctx, commit)

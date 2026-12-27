@@ -25,18 +25,26 @@ type marketIconCache struct {
 	Data   []byte
 }
 
-func readMarketArtwork(ctx context.Context, reader github.CatalogReader, commit, id, snapshot string, cached []byte) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, marketIconTimeout)
+func readMarketArtwork(ctx context.Context, reader github.CatalogReader, commit, id, snapshot string, cached, index []byte) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(network.MarketRequest(ctx), marketIconTimeout)
 	defer cancel()
-	index, err := reader.MarketIconIndex(ctx, commit)
-	if err != nil {
-		return nil, err
+	if index == nil {
+		var err error
+		index, err = reader.MarketIconIndex(ctx, commit)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		network.RouteStep(ctx, network.MarketIndexReuse, time.Now(), nil)
 	}
 	if index == nil {
 		return reader.MarketIcons(ctx, commit)
 	}
-	return catalog.JoinIconParts(index, id, snapshot, cached, func(n int, digest string) ([]byte, error) {
-		return reader.MarketIconPart(ctx, commit, n, digest)
+	return catalog.JoinIconParts(ctx, index, id, snapshot, cached, func(ctx context.Context, n int, digest string) ([]byte, error) {
+		part := network.WithRoutePart(ctx, n)
+		data, err := reader.MarketIconPart(part, commit, n, digest)
+		network.RouteResult(part, network.MarketPartDone, err)
+		return data, err
 	})
 }
 
@@ -53,22 +61,57 @@ type artworkSnapshot struct {
 	apps               map[string]catalog.MarketApp
 }
 
-// An absent file is also cached by immutable commit. Optional art is separate
-// from the attachment checks used by snapshot downloads.
-func (a *App) marketArtwork(ctx context.Context, v *CatalogView, mode MarketLoad) {
+type artworkLoad struct {
+	commit string
+	cancel context.CancelFunc
+}
+
+// Called with catalog.mu held after the matching list was committed.
+func (a *App) acceptMarketIndexLocked(p CatalogPreview) {
+	if run := a.catalog.artworkRun; run != nil && run.commit != p.binding.Commit {
+		a.stopArtworkLocked()
+	}
+	a.catalog.indexCommit, a.catalog.iconIndex = p.binding.Commit, p.iconIndex
+}
+
+func (a *App) stopArtworkLocked() {
+	if run := a.catalog.artworkRun; run != nil {
+		run.cancel()
+		a.catalog.artworkRun = nil
+	}
+}
+
+func decodeArtwork(s store.CatalogSource, data []byte, revision uint64) (*artworkSnapshot, error) {
+	if len(data) == emptyCount {
+		return nil, nil
+	}
+	pack, err := catalog.ReadIcons(bytes.NewReader(data))
+	if err != nil || pack.ID != s.UUID || pack.Snapshot != s.Hash {
+		return nil, errors.Join(ErrCatalogRevision, err)
+	}
+	return indexArtwork(s, pack, revision), nil
+}
+
+func (a *App) marketArtwork(ctx context.Context, v *CatalogView, mode MarketLoad, async bool) {
 	s := v.Binding
 	if ctx.Err() != nil || s.Name != github.ProjectCatalog || !github.ValidCommit(s.Commit) {
 		return
 	}
+	start := time.Now()
 	revision := a.Store.ArtworkRevision()
 	a.catalog.mu.Lock()
 	previous := a.catalog.artwork
+	pending := a.catalog.artworkRun != nil && a.catalog.artworkRun.commit == s.Commit
 	a.catalog.mu.Unlock()
 	if previous != nil && previous.revision == revision && previous.commit == s.Commit && previous.hash == s.Hash && previous.uuid == s.UUID {
-		if mode == MarketRefresh {
-			network.RouteResult(ctx, network.MarketIconCache, nil)
-		}
 		a.applyArtwork(v, previous)
+		if mode == MarketRefresh {
+			network.RouteStep(ctx, network.MarketIconCache, start, nil)
+		}
+		return
+	}
+	if async && pending {
+		applyCachedIcons(v, previous)
 		return
 	}
 	var cache marketIconCache
@@ -76,52 +119,133 @@ func (a *App) marketArtwork(ctx context.Context, v *CatalogView, mode MarketLoad
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		a.RecordEvent(marketIconEvent, err)
 	}
-	fresh := err != nil || cache.Commit != s.Commit
-	if fresh {
-		if !s.Enabled || s.Reason != emptyString || !a.Preferences().Recommendations {
-			return
-		}
-		if mode != MarketRefresh {
-			ctx = network.Background(ctx)
-		}
-		ctx = network.WithRouteLog(ctx, emptyString, a.recordRoute)
-		cache.Commit = s.Commit
-		cache.Data, err = readMarketArtwork(ctx, a.marketReader(), s.Commit, s.UUID, s.Hash, cache.Data)
-		network.RouteResult(ctx, network.MarketIconsDone, err)
+	if err == nil && cache.Commit == s.Commit {
+		saved, err := decodeArtwork(s, cache.Data, revision)
 		if err != nil {
-			if ctx.Err() == nil {
-				a.RecordEvent(marketIconEvent, err)
-			}
-			return
-		}
-	}
-	var saved *artworkSnapshot
-	if len(cache.Data) > emptyCount {
-		pack, err := catalog.ReadIcons(bytes.NewReader(cache.Data))
-		if err != nil || pack.ID != s.UUID || pack.Snapshot != s.Hash {
-			a.RecordEvent(marketIconEvent, errors.Join(ErrCatalogRevision, err))
-			return
-		}
-		saved = indexArtwork(s, pack, revision)
-		if fresh {
-			saved.revision += singleItem
-		}
-		a.applyArtwork(v, saved)
-	}
-	if !fresh && mode == MarketRefresh {
-		network.RouteResult(ctx, network.MarketIconCache, nil)
-	}
-	if fresh && ctx.Err() == nil {
-		if err = a.Store.Put(ctx, marketIconCacheKey, cache); err != nil {
 			a.RecordEvent(marketIconEvent, err)
 			return
 		}
+		if saved != nil {
+			a.applyArtwork(v, saved)
+			a.catalog.mu.Lock()
+			if revision == a.Store.ArtworkRevision() {
+				a.catalog.artwork = saved
+			}
+			a.catalog.mu.Unlock()
+		}
+		if mode == MarketRefresh {
+			network.RouteStep(ctx, network.MarketIconCache, start, nil)
+		}
+		return
 	}
-	if saved != nil && saved.revision == a.Store.ArtworkRevision() {
-		a.catalog.mu.Lock()
-		a.catalog.artwork = saved
+	if !s.Enabled || s.Reason != emptyString || !a.Preferences().Recommendations {
+		return
+	}
+	if mode != MarketRefresh {
+		ctx = network.Background(ctx)
+	}
+	ctx = network.WithRouteLog(ctx, emptyString, a.recordRoute)
+	a.catalog.mu.Lock()
+	if a.catalog.closed || ctx.Err() != nil || !a.Preferences().Recommendations || revision != a.Store.ArtworkRevision() {
 		a.catalog.mu.Unlock()
+		return
 	}
+	var index []byte
+	if a.catalog.indexCommit == s.Commit {
+		index = a.catalog.iconIndex
+	}
+	if async {
+		defer a.catalog.mu.Unlock()
+		applyCachedIcons(v, previous)
+		if a.catalog.artworkRun != nil || v.Changes != a.CatalogChanges() {
+			return
+		}
+		// The UI cancels its request as soon as the list is posted. The app
+		// owns this work until refresh supersedes it, opt-out or shutdown.
+		work, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		run := &artworkLoad{commit: s.Commit, cancel: cancel}
+		a.catalog.artworkRun = run
+		a.catalog.wg.Go(func() {
+			defer cancel()
+			defer func() {
+				a.catalog.mu.Lock()
+				if a.catalog.artworkRun == run {
+					a.catalog.artworkRun = nil
+				}
+				a.catalog.mu.Unlock()
+			}()
+			a.fetchArtwork(work, s, revision, cache.Data, index, true)
+		})
+		return
+	}
+	a.catalog.mu.Unlock()
+	saved := a.fetchArtwork(ctx, s, revision, cache.Data, index, false)
+	if saved != nil {
+		a.applyArtwork(v, saved)
+	}
+}
+
+// Only carry artwork across revisions. Attachment data stays bound to its list.
+func applyCachedIcons(v *CatalogView, previous *artworkSnapshot) {
+	if previous == nil {
+		return
+	}
+	v.Icons = make(map[int64]catalog.ProjectIcon)
+	for _, item := range v.Items {
+		repo := item.Package.Repository
+		if icon, ok := previous.icons[repo]; ok {
+			v.Icons[repo.NumericID()] = icon
+		}
+	}
+}
+
+func (a *App) fetchArtwork(ctx context.Context, s store.CatalogSource, revision uint64, cached, index []byte, async bool) *artworkSnapshot {
+	start := time.Now()
+	data, err := readMarketArtwork(ctx, a.marketReader(), s.Commit, s.UUID, s.Hash, cached, index)
+	network.RouteStep(ctx, network.MarketIconRead, start, err)
+	defer func() {
+		network.RouteResult(ctx, network.MarketIconsDone, err)
+		if err != nil && ctx.Err() == nil && !errors.Is(err, store.ErrCatalogStale) {
+			a.RecordEvent(marketIconEvent, err)
+		}
+	}()
+	if err != nil {
+		return nil
+	}
+	start = time.Now()
+	saved, err := decodeArtwork(s, data, revision+singleItem)
+	network.RouteStep(ctx, network.MarketIconVerify, start, err)
+	if err != nil {
+		return nil
+	}
+	start = time.Now()
+	a.catalog.mu.Lock()
+	defer a.catalog.mu.Unlock()
+	if err = ctx.Err(); err != nil {
+		return nil
+	}
+	if a.catalog.closed || !a.Preferences().Recommendations || revision != a.Store.ArtworkRevision() {
+		err = store.ErrCatalogStale
+		return nil
+	}
+	current, err := a.Store.CatalogSource(ctx, s.ID)
+	if err != nil {
+		return nil
+	}
+	if current.Commit != s.Commit || current.Hash != s.Hash || !current.Enabled || current.Reason != emptyString {
+		err = store.ErrCatalogStale
+		return nil
+	}
+	err = a.Store.Put(ctx, marketIconCacheKey, marketIconCache{Commit: s.Commit, Data: data})
+	network.RouteStep(ctx, network.MarketIconSave, start, err)
+	if err != nil {
+		return nil
+	}
+	a.catalog.artwork = saved
+	if async {
+		a.catalog.changes.Add(singleItem)
+	}
+	return saved
 }
 
 func indexArtwork(s store.CatalogSource, pack catalog.IconPack, revision uint64) *artworkSnapshot {

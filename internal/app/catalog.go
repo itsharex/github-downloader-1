@@ -53,6 +53,7 @@ type CatalogPreview struct {
 	binding     store.CatalogSource
 	items       []store.CatalogPackage
 	seedArtwork *bundledArtwork
+	iconIndex   []byte
 }
 
 const previewIdentity = "%s   r%d   v%d/%d   #%d / #%d"
@@ -84,6 +85,9 @@ type CatalogView struct {
 type catalogSync struct {
 	marketRetry  time.Time
 	marketCommit string
+	indexCommit  string
+	iconIndex    []byte
+	artworkRun   *artworkLoad
 	artwork      *artworkSnapshot
 	market       map[string]marketRecord
 	export       sync.Mutex
@@ -173,7 +177,9 @@ func (a *App) readSource(ctx context.Context, name string, s store.CatalogSource
 	var prior github.CatalogBinding
 	if s.ID != unsetID {
 		var e error
+		started := time.Now()
 		old, e = readSnapshot(s)
+		network.RouteStep(ctx, network.MarketLocal, started, e)
 		prior = github.CatalogBinding{RepoID: s.RepoID, OwnerID: s.OwnerID, Name: s.Name, Commit: s.Commit, ETag: s.ETag, Modified: s.Modified, Representation: s.Representation}
 		if e != nil {
 			prior.Commit = emptyString
@@ -183,7 +189,10 @@ func (a *App) readSource(ctx context.Context, name string, s store.CatalogSource
 			prior.SnapshotHash = s.Hash
 		}
 	}
+	step := time.Now()
 	f, e := reader.Fetch(ctx, name, prior)
+	network.RouteStep(ctx, network.MarketFetch, step, e)
+	step = time.Now()
 	if e != nil {
 		return CatalogPreview{}, e
 	}
@@ -201,10 +210,12 @@ func (a *App) readSource(ctx context.Context, name string, s store.CatalogSource
 		// Only artwork changed. Publish the new commit with the verified local list.
 		p, e = parsedCatalogPreview(s, old, s.Snapshot, old)
 	}
+	network.RouteStep(ctx, network.MarketValidate, step, e)
 	if e != nil {
 		return CatalogPreview{}, e
 	}
 	if p.binding.IsMarket() {
+		p.iconIndex = f.IconIndex
 		p.binding.Due = now.Add(marketPeriod)
 	} else {
 		p.binding.Due = now.Add(catalogPeriod + time.Duration(s.RepoID%catalogJitter)*time.Second)
@@ -523,6 +534,7 @@ func (a *App) ChangeCatalog(ctx context.Context, source store.CatalogSource, rem
 func (a *App) closeCatalog() {
 	a.catalog.mu.Lock()
 	a.catalog.closed = true
+	a.stopArtworkLocked()
 	for id := range a.catalog.runs {
 		a.stopSource(id)
 	}
@@ -673,7 +685,9 @@ func (a *App) syncCatalog(ctx context.Context, s store.CatalogSource, r *catalog
 	}
 	defer close(r.done)
 	if market {
+		start := time.Now()
 		defer func() {
+			network.RouteStep(ctx, network.MarketSave, start, r.err)
 			stage := network.MarketDone
 			if r.err == nil && p.items == nil {
 				stage = network.MarketCache
@@ -735,5 +749,8 @@ func (a *App) syncCatalog(ctx context.Context, s store.CatalogSource, r *catalog
 		return
 	}
 	r.err = a.Store.ReplaceCatalog(ctx, p.binding, p.items)
+	if market && r.err == nil {
+		a.acceptMarketIndexLocked(p)
+	}
 	a.catalog.changes.Add(singleItem)
 }

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/lifei6671/github-downloader/internal/network"
 )
@@ -45,7 +46,8 @@ type CatalogBinding struct {
 }
 type CatalogFile struct {
 	CatalogBinding
-	Data []byte
+	Data      []byte
+	IconIndex []byte
 }
 
 func CatalogName(input string) (string, error) {
@@ -136,7 +138,9 @@ func (c CatalogReader) read(ctx context.Context, repo, tail string, prior Catalo
 	return data, res.Header, nil
 }
 func (c CatalogReader) identity(ctx context.Context, name string, prior CatalogBinding) (CatalogBinding, error) {
+	start := time.Now()
 	b, _, e := c.read(network.WithRouteStage(ctx, network.MarketIdentity), name, emptyString, prior)
+	network.RouteStep(ctx, network.MarketIdentityDone, start, e)
 	if e != nil {
 		return CatalogBinding{}, e
 	}
@@ -170,6 +174,7 @@ func (c CatalogReader) Fetch(ctx context.Context, input string, prior CatalogBin
 	var binding CatalogBinding
 	web := c.Market != nil
 	if web {
+		ctx = network.MarketRequest(ctx)
 		binding, e = c.webMarket(ctx)
 		if marketCanRetry(ctx, e) {
 			network.RouteFallback(ctx, e)
@@ -185,7 +190,8 @@ func (c CatalogReader) Fetch(ctx context.Context, input string, prior CatalogBin
 	if binding.RepoID == prior.RepoID && binding.Name == prior.Name && prior.Representation == CatalogMedia && binding.Commit == prior.Commit {
 		return CatalogFile{CatalogBinding: binding}, nil
 	}
-	data, e := c.catalogData(ctx, binding, prior.SnapshotHash)
+	file := CatalogFile{CatalogBinding: binding}
+	file.Data, e = c.catalogData(ctx, &file, prior.SnapshotHash)
 	if e != nil {
 		return CatalogFile{}, e
 	}
@@ -206,7 +212,7 @@ func (c CatalogReader) Fetch(ctx context.Context, input string, prior CatalogBin
 	if after.RepoID != binding.RepoID || after.OwnerID != binding.OwnerID || after.Name != binding.Name {
 		return CatalogFile{}, ErrCatalogIdentity
 	}
-	return CatalogFile{binding, data}, nil
+	return file, nil
 }
 
 func (c CatalogReader) resolveCatalog(ctx context.Context, name string, prior CatalogBinding) (CatalogBinding, error) {
@@ -228,7 +234,9 @@ func (c CatalogReader) resolveCatalog(ctx context.Context, name string, prior Ca
 	if !reuse {
 		prior = CatalogBinding{}
 	}
+	start := time.Now()
 	raw, h, e := c.read(network.WithRouteStage(ctx, network.MarketRef), binding.Name, catalogRefPath, prior)
+	network.RouteStep(ctx, network.MarketRefDone, start, e)
 	if e != nil {
 		return CatalogBinding{}, e
 	}

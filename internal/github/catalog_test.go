@@ -151,7 +151,7 @@ func TestRawCatalogAndLegacyIcons(t *testing.T) {
 			if kind == network.CatalogLegacyIcons {
 				return reader.MarketIcons(t.Context(), catSHA)
 			}
-			return reader.catalogData(t.Context(), CatalogBinding{Name: repo, Commit: catSHA}, emptyString)
+			return reader.catalogData(t.Context(), &CatalogFile{CatalogBinding: CatalogBinding{Name: repo, Commit: catSHA}}, emptyString)
 		}
 		if data, err := load(); err != nil || string(data) != rawJSONFile || rawCalls != singleItem || apiCalls != emptyCount {
 			t.Fatal(err, rawCalls, apiCalls)
