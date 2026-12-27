@@ -192,16 +192,22 @@ internal object Transfers {
         refresh()
     }
 
-    fun stop(id: Int, system: Boolean) {
-        val lease = leases.remove(id) ?: return
-        Log.i(TAG, "end job=$id system=$system")
+    fun stop(id: Int, system: Boolean, reschedule: Boolean = false): Boolean {
+        val lease = leases.remove(id) ?: return false
+        Log.i(TAG, "end job=$id system=$system reschedule=$reschedule")
         lease.pause.cancel()
         if (leases.isEmpty()) {
             cm.unregisterNetworkCallback(defaults)
             cm.unregisterNetworkCallback(networks)
             blocked.clear()
         }
-        if (system) {
+        if (reschedule) {
+            // Revoke the old path now. Only a fresh onStartJob may supply a network.
+            if (ready) {
+                lease.emit("grant", epoch = ++epoch)
+                epoch++ // The initial path of a new lease uses the current epoch.
+            }
+        } else if (system) {
             rejected(lease.ticket)
         } else if (lease.params != null) {
             (lease.service as JobService).jobFinished(lease.params, false)
@@ -215,6 +221,7 @@ internal object Transfers {
             }
         }
         if (lease.params == null || Build.VERSION.SDK_INT < 34) lease.service.getSystemService(NotificationManager::class.java).cancel(id)
+        return reschedule
     }
 
     fun rejected(ticket: JSONObject) {
@@ -357,9 +364,10 @@ class TransferJob : JobService() {
     override fun onStopJob(params: JobParameters): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             Log.i(TAG, "stop job=${params.jobId} reason=${params.stopReason}")
+            return Transfers.stop(params.jobId, true,
+                params.stopReason == JobParameters.STOP_REASON_CONSTRAINT_CONNECTIVITY)
         }
-        Transfers.stop(params.jobId, true)
-        return false
+        return Transfers.stop(params.jobId, true)
     }
     override fun onDestroy() {
         Transfers.destroy(this)

@@ -84,6 +84,8 @@ type Task struct {
 	OfficialOnly bool `json:",omitempty"`
 	// A length learned from the response belongs to this generation only.
 	SizeInferred bool `json:",omitempty"`
+	// Saved with the checkpoint so Android can identify its writer after process death.
+	GrantJob int `json:",omitempty"`
 	// Live samples never change a durable checkpoint.
 	Transferred    int64        `json:"-"`
 	BytesPerSecond int64        `json:"-"`
@@ -423,7 +425,7 @@ func (e *Engine) Run(ctx context.Context, id string, progress func(Task)) error 
 			notify(t)
 		}
 	}
-	return e.prepareRun(ctx, id, progress, false, false, nil)()
+	return e.prepareRun(ctx, id, progress, false, false, nil, noGrant)()
 }
 
 // RunQueued waits for admission in FIFO order. A duplicate start is a no-op.
@@ -436,24 +438,26 @@ func (e *Engine) RunQueued(ctx context.Context, id string, progress func(Task)) 
 // background work. The caller must run the returned function exactly once,
 // even after cancellation, to release the reservation.
 func (e *Engine) PrepareQueued(ctx context.Context, id string, progress func(Task)) func() error {
-	return e.prepareQueued(ctx, id, progress, false, nil)
+	return e.prepareQueued(ctx, id, progress, false, nil, noGrant)
 }
 
 // PrepareRestartQueued discards a retained prefix only on explicit request.
 func (e *Engine) PrepareRestartQueued(ctx context.Context, id string, progress func(Task)) func() error {
-	return e.prepareQueued(ctx, id, progress, true, nil)
+	return e.prepareQueued(ctx, id, progress, true, nil, noGrant)
 }
+
+const noGrant = 0
 
 // PrepareAuthorized queues a system-authorized transfer on its assigned
 // network. The owner must call the returned function even after revocation.
-func (e *Engine) PrepareAuthorized(ctx context.Context, id string, bound *network.Service, restart bool, progress func(Task)) func() error {
-	if bound == nil {
+func (e *Engine) PrepareAuthorized(ctx context.Context, id string, bound *network.Service, job int, restart bool, progress func(Task)) func() error {
+	if bound == nil || job <= noGrant {
 		return func() error { return context.Canceled }
 	}
-	return e.prepareQueued(ctx, id, progress, restart, bound)
+	return e.prepareQueued(ctx, id, progress, restart, bound, job)
 }
 
-func (e *Engine) prepareQueued(ctx context.Context, id string, progress func(Task), restart bool, bound *network.Service) func() error {
+func (e *Engine) prepareQueued(ctx context.Context, id string, progress func(Task), restart bool, bound *network.Service, job int) func() error {
 	return e.prepareRun(ctx, id, func(snapshot Task) {
 		e.mu.Lock()
 		e.running[id].live = &snapshot
@@ -461,10 +465,10 @@ func (e *Engine) prepareQueued(ctx context.Context, id string, progress func(Tas
 		if progress != nil {
 			progress(snapshot)
 		}
-	}, true, restart, bound)
+	}, true, restart, bound, job)
 }
 
-func (e *Engine) prepareRun(ctx context.Context, id string, progress func(Task), queue, restart bool, bound *network.Service) func() error {
+func (e *Engine) prepareRun(ctx context.Context, id string, progress func(Task), queue, restart bool, bound *network.Service, job int) func() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	t, ok := e.tasks[id]
@@ -483,7 +487,11 @@ func (e *Engine) prepareRun(ctx context.Context, id string, progress func(Task),
 	if t.State == StateCompleted || t.State == StateCanceled || t.State == StateUnknown {
 		return func() error { return errors.New(errMsgTaskIsFinished) }
 	}
-	restart = restart && t.State == StateFailed && t.Error == network.ErrNoRange.Error()
+	// Queue admission clears the original failure. Only the same job can
+	// carry an unconsumed restart across a network interruption.
+	restart = restart && (t.State == StateFailed && t.Error == network.ErrNoRange.Error() ||
+		job != noGrant && job == t.GrantJob && t.State == StatePaused)
+	t.GrantJob = job
 	if !queue && e.maxActive != unlimitedDownloads && len(e.running) >= e.maxActive {
 		return func() error { return ErrCapacity }
 	}

@@ -52,6 +52,7 @@ type Ticket struct {
 	Generation     int
 	FileGeneration int `json:",omitempty"`
 	Issued         int64
+	Retry          bool `json:",omitempty"`
 	Restart        bool
 	WiFi           bool
 	Size           int64
@@ -144,6 +145,8 @@ func Open(ctx context.Context, db *store.Store, engine *downloader.Engine, dir s
 	}
 	for id, t := range c.saved.Jobs {
 		task := c.task(id)
+		// The checkpoint may have advanced before the worker could report back.
+		t.advance(task)
 		if pending[t.Job] && retain(t, task, startup.StoppedAt) {
 			delete(pending, t.Job)
 			t.WiFi = startup.WiFiOnly || t.Automatic
@@ -178,9 +181,23 @@ func (t Ticket) fileGeneration() int {
 	return t.Generation
 }
 
+func (t *Ticket) advance(task downloader.Task) bool {
+	if task.GrantJob != t.Job || task.Generation <= t.fileGeneration() {
+		return false
+	}
+	t.FileGeneration = task.Generation
+	t.Restart = false
+	return true
+}
+
 func retain(t Ticket, task downloader.Task, stoppedAt int64) bool {
+	// A newly scheduled retry still sees the previous failure until admission.
+	// A failure written by this job, however, is terminal for its grant.
+	if task.State == downloader.StateFailed && (!t.Retry || task.GrantJob == t.Job) {
+		return false
+	}
 	return t.Issued > stoppedAt && task.ID == t.ID && task.Generation == t.fileGeneration() &&
-		!terminal(task) && task.State != downloader.StateFailed && task.State != downloader.StateFinalizing
+		!terminal(task) && task.State != downloader.StateFinalizing
 }
 
 func terminal(t downloader.Task) bool {
@@ -219,8 +236,7 @@ func (c *Controller) ApplyWiFi(wifi bool) error {
 		c.granted[id] = e
 		if w := c.workers[id]; w != nil {
 			if !e.allowed() {
-				w.revoked = true
-				w.cancel()
+				c.revokeNetwork(id, w)
 			}
 		} else if err := c.admit(e); err != nil {
 			problem = errors.Join(problem, err)
@@ -326,7 +342,12 @@ func (c *Controller) start(ctx context.Context, selection downloader.Selection, 
 		return nil
 	}
 	c.saved.Last++
-	t := Ticket{Automatic: task.Media.Automatic, Restart: restart, ID: id, Job: c.saved.Last, Generation: task.Generation, Issued: time.Now().UnixMilli(), WiFi: wifi || task.Media.Automatic, Size: task.Resource.Size - task.Committed, Name: selection.Name}
+	retry := task.State == downloader.StateFailed
+	t := Ticket{
+		Automatic: task.Media.Automatic, Retry: retry, Restart: restart && retry && task.Error == network.ErrNoRange.Error(),
+		ID: id, Job: c.saved.Last, Generation: task.Generation, Issued: time.Now().UnixMilli(),
+		WiFi: wifi || task.Media.Automatic, Size: task.Resource.Size - task.Committed, Name: selection.Name,
+	}
 	c.saved.Jobs[id] = t
 	err := c.db.Put(ctx, stateKey, c.saved)
 	if err == nil {
@@ -371,13 +392,22 @@ func (c *Controller) Handle(e Event) error {
 		e.Ticket = t
 		c.granted[t.ID] = e
 		if w := c.workers[t.ID]; w != nil {
-			w.revoked = true
-			w.cancel()
+			c.revokeNetwork(t.ID, w)
 			return nil
 		}
 		return c.admit(e)
 	}
 	return nil
+}
+
+func (c *Controller) revokeNetwork(id string, w *worker) {
+	// Neither phase can issue another request. Explicit stops still cancel both.
+	switch c.task(id).State {
+	case downloader.StateVerifying, downloader.StateFinalizing:
+		return
+	}
+	w.revoked = true
+	w.cancel()
 }
 
 func (c *Controller) admit(e Event) error {
@@ -405,7 +435,7 @@ func (c *Controller) admit(e Event) error {
 	w := &worker{ticket: e.Ticket, cancel: cancel, key: key}
 	c.workers[e.ID] = w
 	log.Printf(requestFormat, e.Job, e.Assigned.Handle, e.Epoch, task.Committed)
-	run := c.engine.PrepareAuthorized(ctx, e.ID, p.service, e.Restart, func(snapshot downloader.Task) {
+	run := c.engine.PrepareAuthorized(ctx, e.ID, p.service, e.Job, e.Restart, func(snapshot downloader.Task) {
 		if ctx.Err() != nil {
 			return
 		}
@@ -439,18 +469,16 @@ func (c *Controller) complete(w *worker, runErr error) error {
 	}
 	task := c.task(id)
 	log.Printf(recordFormat, w.ticket.Job, id, task.State, task.Committed, task.FinalSHA256, task.Error)
-	if c.saved.Jobs[id].Job != w.ticket.Job {
+	ticket := c.saved.Jobs[id]
+	if ticket.Job != w.ticket.Job {
 		c.update(task, Ticket{}, Finish)
 		return nil
 	}
 	rebind := w.revoked && (task.State == downloader.StatePaused && errors.Is(runErr, context.Canceled) ||
 		task.State == downloader.StateFailed && (task.Error == downloader.ReasonNetwork || task.Error == downloader.ReasonDNS))
 	wait := errors.Is(runErr, network.ErrBinding)
-	ticket := c.saved.Jobs[id]
 	// Only the retiring writer can advance the checkpoint for a live grant.
-	if (rebind || wait) && task.Generation > ticket.fileGeneration() {
-		ticket.FileGeneration = task.Generation
-		ticket.Restart = false
+	if (rebind || wait) && ticket.advance(task) {
 		c.saved.Jobs[id] = ticket
 		if err := c.db.Put(context.Background(), stateKey, c.saved); err != nil {
 			return errors.Join(err, c.end(ticket, Finish))

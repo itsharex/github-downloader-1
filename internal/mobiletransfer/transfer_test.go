@@ -3,6 +3,7 @@ package mobiletransfer
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 
@@ -12,15 +13,17 @@ import (
 )
 
 const (
-	testDB       = "tasks.db"
-	assetName    = "asset.zip"
-	assetURL     = "https://github.com/test/repo/releases/download/v1/asset.zip"
-	firstNetwork = 101
-	vpnNetwork   = 102
-	firstEpoch   = 1
-	oneTicket    = 1
-	testSize     = 4096
-	testPrefix   = 1024
+	testDB        = "tasks.db"
+	assetName     = "asset.zip"
+	assetURL      = "https://github.com/test/repo/releases/download/v1/asset.zip"
+	firstNetwork  = 101
+	vpnNetwork    = 102
+	firstEpoch    = 1
+	oneTicket     = 1
+	testSize      = 4096
+	testPrefix    = 1024
+	queueBlocker  = "blocker-%d.zip"
+	oneGeneration = 1
 )
 
 func TestAssignedPath(t *testing.T) {
@@ -109,9 +112,62 @@ func TestRestartRebindsAfterNetworkLoss(t *testing.T) {
 		(<-posted)()
 		ack <- struct{}{}
 	}
+	// Read the durable state at two crash boundaries, without running the
+	// recovered controller alongside the original writer.
+	checkRecovery := func(generation int, restart bool) {
+		t.Helper()
+		reloaded, err := downloader.New(ctx, db, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		recovered, err := Open(ctx, db, reloaded, dir, Startup{Pending: []int{ticket.Job}, WiFiOnly: true}, nil,
+			func(e Event) error { t.Fatal(e); return nil }, nil, func(downloader.Task, Ticket, Action) {})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := recovered.saved.Jobs[task.ID]
+		if got.Job != ticket.Job || got.Generation != ticket.Generation || got.fileGeneration() != generation || got.Restart != restart {
+			t.Fatal(got, generation, restart)
+		}
+	}
+	checkRecovery(task.Generation, true)
+	// A queued restart must survive a loss of permission before it can
+	// discard the old prefix. Reserve both slots without starting IO.
+	wait, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var blockers []func() error
+	for i := range maxActive {
+		blocker, err := engine.Enqueue(ctx, task.Resource, filepath.Join(dir, fmt.Sprintf(queueBlocker, i)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		blockers = append(blockers, engine.PrepareQueued(wait, blocker.ID, nil))
+	}
+	handle(grant)
+	(<-posted)()
+	if current.State != downloader.StateQueued {
+		t.Fatal(current)
+	}
+	grant.Epoch++
+	handle(Event{Ticket: ticket, Action: Grant, Epoch: grant.Epoch})
+	finishWorker()
+	if state != NetworkWait || current.Committed != testPrefix || current.Generation != task.Generation {
+		t.Fatal(state, current)
+	}
+	cancel()
+	for _, release := range blockers {
+		if err := release(); !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	}
+	grant.Epoch++
 	handle(grant)
 	(<-posted)()
 	next := current.Generation
+	if current.Committed != unset || next != task.Generation+oneGeneration {
+		t.Fatal(current)
+	}
+	checkRecovery(next, false)
 	grant.Epoch++
 	handle(Event{Ticket: ticket, Action: Grant, Epoch: grant.Epoch})
 	finishWorker()
@@ -136,6 +192,24 @@ func TestRestartRebindsAfterNetworkLoss(t *testing.T) {
 	finishWorker()
 	if state != Finish || current.State != downloader.StatePaused || len(c.saved.Jobs) != unset {
 		t.Fatal(state, current, sent)
+	}
+}
+
+func TestRetryRequiresUnconsumedJob(t *testing.T) {
+	task := downloader.Task{ID: assetName, Generation: firstEpoch, State: downloader.StateFailed, GrantJob: initialJob}
+	retry := Ticket{ID: task.ID, Job: initialJob + oneTicket, Issued: firstEpoch, Generation: task.Generation, Retry: true}
+	if !retain(retry, task, unset) || retain(retry, task, retry.Issued) {
+		t.Fatal(retry, task)
+	}
+	task.GrantJob = retry.Job
+	if retain(retry, task, unset) {
+		t.Fatal(retry, task)
+	}
+	task.State = downloader.StatePaused
+	task.GrantJob = initialJob
+	task.Generation++
+	if retry.advance(task) || retain(retry, task, unset) {
+		t.Fatal(retry, task)
 	}
 }
 

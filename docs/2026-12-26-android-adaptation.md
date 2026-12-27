@@ -284,6 +284,10 @@ M1 的默认首页从现有内置目录展示 Android 应用、分类、图标�
 4. [任务管理器停止 UIDT](https://developer.android.com/develop/background-work/background-tasks/uidt)或 [Android 13 起停止前台服务应用](https://developer.android.com/develop/background-work/services/fgs/handle-user-stopping)可能直接结束整个进程，不能依赖逐任务回调落库。恢复时核对系统退出原因、执行凭据及持久化意图。用户停止覆盖该次运行的全部未完成任务，其他定时作业随后到达也不恢复这些传输。无法确认执行许可时等待用户明确继续。
 5. 手机不直接套用桌面 `ResumeOnStartup`。启动可核对本地断点、补记已公开的文件，不能仅凭未完成记录发起联网、公开或重启订阅。手动暂停跨进程保持，已取消任务不因系统派发复活。
 
+**切网与重试。** [调度桥](../cmd/desktop/android/Transfers.kt)仅在系统明确报告 `STOP_REASON_CONSTRAINT_CONNECTIVITY` 且作业仍有效时，在 [onStopJob](https://developer.android.com/reference/android/app/job/JobService#onStopJob(android.app.job.JobParameters)) 请求重新调度。立即撤销旧网络，待系统重新派发并重新核对流量策略后才可联网。已进入本地校验或保存的文件不依赖网络，切网不打断这两个阶段。手动暂停、取消和用户停止仍按原规则处理。
+
+[下载引擎](../internal/downloader/engine.go)将写入作业号 `GrantJob` 与任务断点一起保存。[控制器](../internal/mobiletransfer/transfer.go)保留通知和系统作业的原始代次，只有同一作业写入的新代次可以推进 `FileGeneration`。已确认的从头下载在排队断网时保留，换代后消费一次。冷启动仍须核对系统待执行作业与用户停止时间。任务处于失败状态时，只有明确排入重试且尚未写入该失败的作业可以继续。
+
 **暂停后的通知。** 先持久化暂停意图并收回写入权，再结束该项 UIDT 或更新共享服务中的任务集合。最后一项暂停后不保留运行中的作业、前台服务或唤醒资源。按系统支持的[通知结束策略](https://developer.android.com/reference/android/app/job/JobService#JOB_END_NOTIFICATION_POLICY_DETACH)解除绑定或移除通知。有展示权限时可保留可划去的普通暂停通知，继续入口重新签发。点继续须重新取得合法调度机会，后台启动被拒时引导返回前台，保留断点。
 
 **通知身份。** [文件代次](../internal/downloader/engine.go#L524)在重置时变化，暂停再继续可沿用。每次执行、暂停待继续及恢复都签发新的操作标识。锁定版 MyGo `HostImpl.kt:886–902` 按通知 ID 和动作生成请求码，使用 [FLAG_UPDATE_CURRENT](https://developer.android.com/reference/android/app/PendingIntent#FLAG_UPDATE_CURRENT)，即使不可变也可能由创建方替换 extras。不得只在 extras 里换标识。
