@@ -205,10 +205,9 @@ func (a *App) MarketTrace(ctx context.Context) context.Context {
 }
 
 func (a *App) marketView(ctx context.Context, mode MarketLoad, async bool) (result CatalogView, loadErr error) {
-	start := time.Now()
 	if mode != MarketCached {
 		ctx = a.MarketTrace(ctx)
-		defer func() { network.RouteStep(ctx, network.MarketReady, start, loadErr) }()
+		defer func() { network.RouteResult(ctx, network.MarketReady, loadErr) }()
 	}
 	if !a.Preferences().Recommendations {
 		return CatalogView{}, context.Canceled

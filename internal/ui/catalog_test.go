@@ -571,7 +571,14 @@ func TestMarketCards(t *testing.T) {
 		if len(c.Display[firstIndex].Profiles) > emptyCount {
 			file := c.Display[firstIndex].Profiles[firstIndex].Assets[firstIndex]
 			if !dark {
-				if !tt.HasExactText(file.Name) || tt.HasExactText(fmt.Sprintf(v.tr(keyMarketBulk)(), singleItem)) {
+				// The sample has only a Windows x64 build. Other devices
+				// can browse it without receiving an installer recommendation.
+				native := runtime.GOOS == systemWindows && runtime.GOARCH == archAmd64
+				if tt.HasExactText(file.Name) != native || tt.HasExactText(fmt.Sprintf(v.tr(keyMarketBulk)(), singleItem)) {
+					t.Fatal(tt.Texts())
+				}
+				click(t, tt, fmt.Sprintf(v.tr(keyDetailFiles)(), singleItem))
+				if !tt.HasExactText(file.Name) {
 					t.Fatal(tt.Texts())
 				}
 			}

@@ -626,10 +626,11 @@ func TestLibraryVersionFollowsConfirmedSnapshot(t *testing.T) {
 	cards[secondIndex].Latest.Tag = testV300
 	cards[secondIndex].Checked = v.clock.Peek()
 	cards[secondIndex].Latest.Body = emptyString
-	cards[secondIndex].Latest.Assets = []github.Asset{{Name: testWinX64Zip}}
+	installer := testMotrix2 + runtime.GOOS + hyphen + runtime.GOARCH + extZip
+	cards[secondIndex].Latest.Assets = []github.Asset{{Name: installer}}
 	v.cards.Set(cards)
 	tt.Frame()
-	if !tt.HasText(fmt.Sprintf(appLatestTagFormat, testV300, v.tr(keyLatestTag)())) || !tt.HasText(testWinX64Zip) || v.page.Peek() != pageLibrary {
+	if !tt.HasText(fmt.Sprintf(appLatestTagFormat, testV300, v.tr(keyLatestTag)())) || !tt.HasText(installer) || v.page.Peek() != pageLibrary {
 		t.Fatal(tt.Texts())
 	}
 	cards = sampleCards(cardCount2)
