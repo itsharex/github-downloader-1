@@ -32,7 +32,7 @@ func (c config) collectUpdates(dir, dest, target string) error {
 	if err := json.Unmarshal(b, &m); err != nil {
 		return err
 	}
-	if len(b) > singleItem<<mibShift || m.Version != c.Version || m.Notes == emptyString || m.From != emptyString || len(m.Deltas) > c.Updates.Deltas {
+	if len(b) > singleItem<<mibShift || m.Version != c.Version || m.Notes == emptyString || m.Notes != c.summary || m.From != emptyString || len(m.Deltas) > c.Updates.Deltas {
 		return fmt.Errorf(errNotesFormat, manifest, c.Version)
 	}
 	key, err := base64.StdEncoding.DecodeString(c.Updates.PublicKey)
@@ -84,7 +84,7 @@ const (
 	deltaSuffix        = ".delta"
 	emptyBytes         = 0
 	errDeltaFormat     = "invalid delta from %q"
-	errNotesFormat     = "invalid %s or missing CHANGELOG.md notes for %s"
+	errNotesFormat     = "invalid %s or mismatched update summary for %s"
 	errPublicKey       = "invalid updates.publicKey"
 	errSignatureFormat = "size or signature mismatch for %s"
 	errURLFormat       = "unexpected URL for %s"

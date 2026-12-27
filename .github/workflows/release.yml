@@ -24,6 +24,9 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go run ./scripts/release -prepare-market build/registry-snapshot.zip
+      - name: Extract full release notes from the checked-out version
+        shell: bash
+        run: go run ./scripts/release -notes > build/release-notes.md
       - name: Verify offline startup with the prepared snapshot
         env:
           REGISTRY_SNAPSHOT_DIR: ${{ github.workspace }}/build
@@ -31,7 +34,9 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: market-seed
-          path: build/registry-snapshot.zip
+          path: |
+            build/registry-snapshot.zip
+            build/release-notes.md
           if-no-files-found: error
           compression-level: 0
 
@@ -145,7 +150,8 @@ jobs:
             mv "$dir"/* assets/
           done
           (cd assets && sha256sum --strict --check SHA256SUMS)
-          jq -er '.notes' assets/update-windows-amd64.json > notes.md
+          test -s packages/market-seed/release-notes.md
+          cp packages/market-seed/release-notes.md notes.md
           cat >> notes.md <<'EOF'
 
           ## macOS 首次安装与打开
