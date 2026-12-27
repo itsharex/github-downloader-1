@@ -4,6 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -32,6 +35,38 @@ func (a *App) ClearCompleted(ctx context.Context) error {
 		return err
 	}
 	return a.Downloads.ClearCompleted(ctx)
+}
+
+func (a *App) ClearDownloadRecords(ctx context.Context, records []downloader.Task) (int, error) {
+	if slices.ContainsFunc(records, func(t downloader.Task) bool { return t.State == downloader.StateCompleted }) {
+		if err := a.Library.Reconcile(ctx, records); err != nil {
+			return emptyCount, err
+		}
+	}
+	return a.Downloads.ClearRecords(ctx, records)
+}
+
+const executeBits = 0o111
+
+// OpenDownload is only called on an explicit open action. Windows ShellExecute
+// handles both executables (including installers) and associated documents.
+func OpenDownload(task downloader.Task, launch, open func(string) error) error {
+	if task.State != downloader.StateCompleted || !filepath.IsAbs(task.Path) {
+		return os.ErrInvalid
+	}
+	info, err := os.Lstat(task.Path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return os.ErrInvalid
+	}
+	if runtime.GOOS != systemWindows && info.Mode()&executeBits != emptyCount {
+		if err := launch(task.Path); err == nil {
+			return nil
+		}
+	}
+	return open(task.Path)
 }
 
 func (a *App) Recent(ctx context.Context) ([]string, error) {

@@ -193,7 +193,9 @@ func (v *desktopShell) showFile(path string) {
 			if errors.Is(err, os.ErrNotExist) {
 				dir := filepath.Dir(path)
 				if info, statErr := os.Stat(dir); statErr == nil && info.IsDir() {
-					v.report(mygo.Shell.OpenPath(dir))
+					if err := openLocalPath(dir); err != nil {
+						v.report(err)
+					}
 					return
 				}
 			}
