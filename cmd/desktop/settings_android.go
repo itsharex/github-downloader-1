@@ -74,7 +74,7 @@ const (
 	aboutIcon      = "information"
 )
 
-// docs/design/android/settings/{general,third-party-channels}-light.html
+// docs/design/android/settings/general-light.html
 const (
 	settingIconSize     = 22
 	settingChevronSize  = 20

@@ -205,7 +205,6 @@ const (
 	permissionExit     = 140 * time.Millisecond
 )
 
-// docs/design/android/downloads/install-permission-light.html
 func (p *phone) installPermissionDialog(open *ui.Signal[bool], settings func()) {
 	ui.DialogBase(open, func(back, box ui.Element) {
 		back.Style(s.Padding(pad), s.Background(s.Hex(inkLight).Alpha(permissionShade)))

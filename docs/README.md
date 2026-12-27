@@ -85,7 +85,7 @@
 | --- | --- |
 | [桌面设计基准](../DESIGN.md) | UI 开发入口，确定视觉来源和导航结构 |
 | [桌面端 Stitch 界面索引](design/README.md) | 44 组桌面稿，含共用详情、更新日志、发行附件和我的应用自动下载，按主题和状态查阅 PNG 与 HTML |
-| [Android 界面原型](design/android/README.md) | 17 组手机截图与 HTML 源码，按功能和状态分类，附 Android 设计系统 |
+| [Android 界面原型](design/android/README.md) | 16 组液态玻璃风格手机截图与 HTML 源码，按功能和状态分类 |
 
 ## 设计状态
 

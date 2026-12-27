@@ -16,7 +16,7 @@ import (
 	"github.com/lifei6671/github-downloader/internal/ui/icons"
 )
 
-// docs/design/android/downloads/{active,completed}-light.html
+// docs/design/android/downloads/{manager,empty}-light.html
 const (
 	pauseIcon          = "pause"
 	playIcon           = "play"

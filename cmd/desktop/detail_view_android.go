@@ -14,7 +14,7 @@ import (
 	"github.com/lifei6671/github-downloader/internal/ui/icons"
 )
 
-// docs/design/android/app-detail/{overview,no-compatible-apk,install-ready}-light.html
+// docs/design/android/app-detail/overview-light.html
 const (
 	detailStarIcon        = "star"
 	detailStackIcon       = "stack"

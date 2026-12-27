@@ -1,279 +1,253 @@
 <!DOCTYPE html><html lang="zh-CN"><head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>下载任务详情 — GitTrove</title>
+  <title>下载任务详情（下载中）· 液态玻璃 — GitTrove</title>
   <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
-  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
-globalThis.tailwind = globalThis.tailwind || {};
-globalThis.tailwind.config = {
-  darkMode: 'class',
-  theme: {
-    extend: {
-      colors: {
-        'brand-cobalt': '#1E56D9',
-        'success': '#146C2E',
-        'on-success': '#FFFFFF',
-        'success-container': '#C4EED0',
-        'on-success-container': '#072711',
-        'warning': '#8C5000',
-        'on-warning': '#FFFFFF',
-        'warning-container': '#FFDCBE',
-        'on-warning-container': '#2C1600',
-        'light-primary': '#164ECA',
-        'light-on-primary': '#FFFFFF',
-        'light-primary-container': '#1E56D9',
-        'light-on-primary-container': '#FFFFFF',
-        'light-primary-tint': '#EBF1FF',
-        'light-on-primary-tint': '#0A328F',
-        'light-secondary': '#475569',
-        'light-on-secondary': '#FFFFFF',
-        'light-secondary-container': '#EDF1F7',
-        'light-on-secondary-container': '#1E293B',
-        'light-tertiary': '#842B00',
-        'light-on-tertiary': '#FFFFFF',
-        'light-tertiary-container': '#FFDBCE',
-        'light-on-tertiary-container': '#380D00',
-        'light-error': '#BA1A1A',
-        'light-on-error': '#FFFFFF',
-        'light-error-container': '#FFDAD6',
-        'light-on-error-container': '#410002',
-        'light-background': '#FFFFFF',
-        'light-on-background': '#111827',
-        'light-surface': '#FFFFFF',
-        'light-surface-dim': '#E5E7EB',
-        'light-surface-bright': '#FFFFFF',
-        'light-surface-container-lowest': '#FFFFFF',
-        'light-surface-container-low': '#F6F7FA',
-        'light-surface-container': '#F0F2F6',
-        'light-surface-container-high': '#E8EBF2',
-        'light-surface-container-highest': '#DFE3EC',
-        'light-on-surface': '#111827',
-        'light-surface-variant': '#E5E7EB',
-        'light-on-surface-variant': '#4B5563',
-        'light-outline': '#6B7280',
-        'light-outline-variant': '#E5E7EB',
-        'light-inverse-surface': '#1F2937',
-        'light-inverse-on-surface': '#F9FAFB',
-        'light-inverse-primary': '#93B4FF',
-        'dark-primary': '#93B4FF',
-        'dark-on-primary': '#00297B',
-        'dark-primary-container': '#1E56D9',
-        'dark-on-primary-container': '#FFFFFF',
-        'dark-primary-tint': '#1A2947',
-        'dark-on-primary-tint': '#D6E2FF',
-        'dark-secondary': '#94A3B8',
-        'dark-on-secondary': '#0F172A',
-        'dark-secondary-container': '#1E2532',
-        'dark-on-secondary-container': '#E2E8F0',
-        'dark-tertiary': '#FFB59A',
-        'dark-on-tertiary': '#5B1B00',
-        'dark-tertiary-container': '#802A00',
-        'dark-on-tertiary-container': '#FFDBCE',
-        'dark-error': '#FFB4AB',
-        'dark-on-error': '#690005',
-        'dark-error-container': '#93000A',
-        'dark-on-error-container': '#FFDAD6',
-        'dark-background': '#111318',
-        'dark-on-background': '#F3F4F6',
-        'dark-surface': '#111318',
-        'dark-surface-dim': '#111318',
-        'dark-surface-bright': '#2D323E',
-        'dark-surface-container-lowest': '#0B0D11',
-        'dark-surface-container-low': '#181B22',
-        'dark-surface-container': '#1E222B',
-        'dark-surface-container-high': '#262B36',
-        'dark-surface-container-highest': '#303644',
-        'dark-on-surface': '#F3F4F6',
-        'dark-surface-variant': '#2B303C',
-        'dark-on-surface-variant': '#9CA3AF',
-        'dark-outline': '#6B7280',
-        'dark-outline-variant': '#2B303C',
-        'dark-inverse-surface': '#F3F4F6',
-        'dark-inverse-on-surface': '#111827',
-        'dark-inverse-primary': '#164ECA',
-      },
-      borderRadius: {
-        'xs': '4px',
-        'sm': '8px',
-        'md': '12px',
-        'lg': '16px',
-        'xl': '24px',
-        'full': '9999px',
-      },
-      spacing: {
-        'xs': '4px',
-        'sm': '8px',
-        'md': '12px',
-        'lg': '16px',
-        'xl': '20px',
-        '2xl': '24px',
-        '3xl': '32px',
-        'page-margin': '16px',
-      },
-      fontFamily: {
-        'display': ['"Noto Sans SC"', 'sans-serif'],
-        'headline': ['"Noto Sans SC"', 'sans-serif'],
-        'title': ['"Noto Sans SC"', 'sans-serif'],
-        'body': ['"Noto Sans SC"', 'sans-serif'],
-        'label': ['"Noto Sans SC"', 'sans-serif'],
-        'mono': ['"Spline Sans Mono"', 'monospace'],
-      },
-      fontSize: {
-        'display-sm': ['28px', { lineHeight: '36px', letterSpacing: '-0.25px', fontWeight: '700' }],
-        'headline-md': ['22px', { lineHeight: '28px', letterSpacing: '0px', fontWeight: '700' }],
-        'headline-sm': ['20px', { lineHeight: '26px', letterSpacing: '0px', fontWeight: '600' }],
-        'title-lg': ['18px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '600' }],
-        'title-md': ['16px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '600' }],
-        'title-sm': ['14px', { lineHeight: '20px', letterSpacing: '0.1px', fontWeight: '600' }],
-        'body-lg': ['15px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '400' }],
-        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0.1px', fontWeight: '400' }],
-        'body-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '400' }],
-        'label-lg': ['14px', { lineHeight: '20px', letterSpacing: '0.1px', fontWeight: '500' }],
-        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '500' }],
-        'label-sm': ['12px', { lineHeight: '14px', letterSpacing: '0.3px', fontWeight: '500' }],
-        'mono-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '400' }],
-        'mono-xs': ['12px', { lineHeight: '14px', letterSpacing: '0px', fontWeight: '400' }],
-      },
-      transitionDuration: {
-        'state-change': '150ms',
-        'sheet-enter': '260ms',
-        'orbit-spin': '2400ms',
-      },
-      transitionDelay: {
-        'state-change': '0ms',
-        'sheet-enter': '0ms',
-        'orbit-spin': '0ms',
-      },
-      transitionTimingFunction: {
-        'state-change': 'ease-out',
-        'sheet-enter': 'cubic-bezier(0.2, 0, 0, 1)',
-        'orbit-spin': 'linear',
-      },
-    },
-  },
-};
-if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
-</script>
-  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
-  <link href="https://fonts.googleapis.com/css2?family=Spline+Sans+Mono&amp;display=swap" rel="stylesheet">
-  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
-  <style>
-    .material-symbols-outlined { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }
-  </style>
   <script>
-    try {
-      const t = localStorage.getItem('gittrove_theme');
-      if (t === 'dark' || (t === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
-        document.documentElement.classList.add('dark');
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            cobalt: {
+              DEFAULT: '#004BC3',
+              bright: '#1D63ED',
+              tint: '#EBF2FF',
+              ink: '#003A9B',
+            },
+            ink: {
+              DEFAULT: '#12151C',
+              muted: '#495264',
+              subtle: '#586174',
+            },
+            frame: '#E8EDF7'
+          },
+          fontFamily: {
+            sans: ['"Noto Sans SC"', 'system-ui', 'sans-serif'],
+            mono: ['"Spline Sans Mono"', 'monospace'],
+          }
+        }
       }
-    } catch (e) {}
+    };
   </script>
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Spline+Sans+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+  <link href="https://cdn.jsdelivr.net/npm/remixicon@4.5.0/fonts/remixicon.css" rel="stylesheet">
+  <style>
+    [hidden] { display: none !important; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    .ambient-canvas {
+      background-color: #F7F9FC;
+      background-image:
+        radial-gradient(circle at 14% 10%, rgba(218, 232, 255, 0.56) 0%, rgba(218, 232, 255, 0) 48%),
+        radial-gradient(circle at 86% 16%, rgba(233, 228, 253, 0.46) 0%, rgba(233, 228, 253, 0) 44%),
+        radial-gradient(circle at 80% 78%, rgba(220, 235, 255, 0.42) 0%, rgba(220, 235, 255, 0) 48%),
+        linear-gradient(180deg, #FAFBFD 0%, #F5F8FE 50%, #F7F6FC 100%);
+    }
+    .glass-light {
+      background: linear-gradient(155deg, rgba(255, 255, 255, 0.74) 0%, rgba(255, 255, 255, 0.56) 100%);
+      border: 1px solid rgba(255, 255, 255, 0.92);
+      box-shadow: 0 6px 18px -10px rgba(20, 42, 95, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.98);
+    }
+    .glass-medium {
+      background: rgba(255, 255, 255, 0.68);
+      -webkit-backdrop-filter: blur(14px) saturate(145%);
+      backdrop-filter: blur(14px) saturate(145%);
+      border: 1px solid rgba(255, 255, 255, 0.88);
+      box-shadow: 0 6px 16px -8px rgba(18, 38, 90, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.96);
+    }
+    .readable-surface {
+      background: rgba(255, 255, 255, 0.90);
+      border: 1px solid rgba(255, 255, 255, 0.96);
+    }
+    .glass-strong {
+      background: linear-gradient(165deg, rgba(255, 255, 255, 0.72) 0%, rgba(246, 249, 255, 0.58) 100%);
+      -webkit-backdrop-filter: blur(24px) saturate(175%);
+      backdrop-filter: blur(24px) saturate(175%);
+      border: 1px solid rgba(255, 255, 255, 0.88);
+      box-shadow:
+        0 8px 22px -10px rgba(18, 40, 95, 0.10),
+        0 2px 6px -2px rgba(18, 40, 95, 0.04),
+        inset 0 1px 0 rgba(255, 255, 255, 0.98),
+        inset 0 -1px 0 rgba(255, 255, 255, 0.55);
+    }
+    .glass-pill-active {
+      background: linear-gradient(180deg, rgba(29, 99, 237, 0.13) 0%, rgba(0, 75, 195, 0.09) 100%);
+      border: 1px solid rgba(0, 75, 195, 0.12);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.75);
+    }
+  </style>
 </head>
-<body class="bg-light-surface-dim dark:bg-dark-surface-container-lowest text-light-on-surface dark:text-dark-on-surface font-body antialiased">
-  <div class="min-h-[884px] max-w-md mx-auto bg-light-surface dark:bg-dark-surface flex flex-col" data-stitch-vh="min-h-[884px]===min-h-screen">
+<body class="bg-frame text-ink font-sans antialiased">
+  <div class="h-[884px] max-w-md mx-auto ambient-canvas flex flex-col relative overflow-hidden" data-stitch-vh="h-[884px]===h-screen">
     <!-- Android Status Bar -->
-    <div class="h-7 px-page-margin flex items-center justify-between text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0">
-      <span class="font-label text-label-sm tabular-nums" data-design-text-token="label-sm">9:41</span>
-      <div class="flex items-center gap-xs">
-        <span class="material-symbols-outlined text-[14px]" aria-hidden="true">signal_cellular_alt</span>
-        <span class="material-symbols-outlined text-[14px]" aria-hidden="true">wifi</span>
-        <span class="material-symbols-outlined text-[15px]" aria-hidden="true">battery_5_bar</span>
+    <div class="h-7 px-4 flex items-center justify-between text-ink-muted shrink-0">
+      <span class="font-medium text-[12px] tabular-nums">9:41</span>
+      <div class="flex items-center gap-1.5 text-[13px]">
+        <i class="ri-bar-chart-2-fill" aria-hidden="true"></i>
+        <i class="ri-wifi-line" aria-hidden="true"></i>
+        <i class="ri-battery-fill" aria-hidden="true"></i>
       </div>
     </div>
 
-    <!-- Top Bar -->
-    <header class="px-page-margin h-12 flex items-center gap-sm border-b border-light-outline-variant dark:border-dark-outline-variant sticky top-0 z-20 bg-light-surface dark:bg-dark-surface">
-      <a href="active-light.html" aria-label="返回下载管理" class="inline-flex items-center justify-center w-9 h-9 rounded-full text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low transition-colors duration-state-change">
-        <span class="material-symbols-outlined text-[22px]" aria-hidden="true">arrow_back</span>
+    <!-- Header -->
+    <header class="px-4 pt-1.5 pb-3 shrink-0 flex items-center justify-between">
+      <div class="flex items-center gap-2.5">
+        <a href="manager-light.html" aria-label="返回下载管理" class="w-9 h-9 rounded-full glass-medium flex items-center justify-center text-ink hover:text-cobalt transition-colors">
+          <i class="ri-arrow-left-line text-[18px]" aria-hidden="true"></i>
+        </a>
+        <h1 class="text-[17px] font-bold tracking-tight text-ink">下载任务详情</h1>
+      </div>
+      <a href="../app-detail/overview-light.html?from=downloads" class="h-8 px-3 rounded-lg bg-cobalt-tint/90 text-cobalt-ink text-[12px] font-semibold inline-flex items-center gap-1 hover:bg-cobalt hover:text-white transition-colors">
+        <span>应用详情</span>
       </a>
-      <h1 class="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface" data-design-text-token="title-lg">任务详情</h1>
     </header>
 
-    <main class="flex-1 px-page-margin py-lg flex flex-col gap-2xl">
-      <!-- Task Progress Card -->
-      <section class="rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-low p-lg flex flex-col gap-lg">
-        <div class="flex items-center gap-md">
-          <svg class="w-12 h-12 rounded-md shrink-0" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+    <!-- Scrollable Detail Content -->
+    <main class="flex-1 overflow-y-auto no-scrollbar px-4 pb-28 flex flex-col gap-3">
+      <!-- Hero Active Transfer Card -->
+      <section class="rounded-3xl glass-medium p-4 flex flex-col gap-3.5">
+        <div class="flex items-center gap-3">
+          <svg class="w-12 h-12 rounded-xl shadow-xs shrink-0" viewBox="0 0 48 48" fill="none" aria-hidden="true">
             <rect width="48" height="48" rx="12" fill="#3B82F6"></rect>
             <circle cx="31" cy="17" r="7" fill="#FBBF24"></circle>
             <path d="M14 33h19a6 6 0 0 0 1-11.9A8.5 8.5 0 0 0 17.5 20a6.5 6.5 0 0 0-3.5 13Z" fill="#FFFFFF"></path>
           </svg>
-          <div class="min-w-0 flex-1 flex flex-col gap-xs">
-            <h2 class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface truncate" data-design-text-token="title-md">Breezy Weather · v5.2.9</h2>
-            <p class="font-mono text-mono-xs text-light-on-surface-variant dark:text-dark-on-surface-variant break-all" data-design-text-token="mono-xs">breezy-weather-arm64-v8a-standard-5.2.9.apk</p>
+          <div class="flex-1 min-w-0">
+            <div class="flex items-center justify-between gap-2">
+              <h2 class="text-[16px] font-bold text-ink truncate">Breezy Weather</h2>
+              <span id="status-badge" class="px-2.5 py-0.5 rounded-full bg-cobalt-tint text-cobalt-ink text-[11px] font-semibold shrink-0">正在下载</span>
+            </div>
+            <p class="font-mono text-[11.5px] text-ink-subtle mt-0.5 truncate">v5.2.9 · arm64-v8a</p>
           </div>
         </div>
 
-        <div class="flex flex-col gap-sm">
-          <div class="flex items-baseline justify-between">
-            <span id="task-status-label" class="font-label text-label-md text-light-primary dark:text-dark-primary" data-design-text-token="label-md">正在下载</span>
-            <span class="font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface tabular-nums" data-design-text-token="mono-sm">67% · 3.2 MB/s</span>
+        <!-- Readable Filename Box -->
+        <div class="rounded-xl readable-surface px-3 py-2 flex items-center justify-between gap-2">
+          <span class="font-mono text-[11.5px] text-ink-muted truncate">breezy-weather-arm64-v8a-v5.2.9.apk</span>
+          <span class="font-mono text-[11.5px] font-medium text-cobalt-ink tabular-nums shrink-0">68%</span>
+        </div>
+
+        <!-- Progress Bar & Metrics -->
+        <div class="flex flex-col gap-2">
+          <div class="h-2 rounded-full bg-slate-200/80 overflow-hidden">
+            <div id="progress-bar" class="h-full w-[68%] rounded-full bg-cobalt transition-all"></div>
           </div>
-          <div class="w-full h-2 rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high overflow-hidden">
-            <div class="h-full w-2/3 rounded-full bg-light-primary dark:bg-dark-primary"></div>
-          </div>
-          <div class="flex items-center justify-between font-mono text-mono-xs text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
-            <span data-design-text-token="mono-xs">已下载 12.4 MB</span>
-            <span data-design-text-token="mono-xs">总大小 18.4 MB</span>
+          <div class="flex items-center justify-between text-[12px] text-ink-muted tabular-nums">
+            <span>12.5 MB / 18.4 MB</span>
+            <span id="speed-text" class="text-cobalt-ink font-medium">3.8 MB/s · 剩余 2 秒</span>
           </div>
         </div>
 
-        <div class="grid grid-cols-2 gap-sm">
-          <button type="button" onclick="togglePause(this)" class="inline-flex items-center justify-center gap-xs px-lg py-sm rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-lg" data-design-text-token="label-lg">
-            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">pause</span>
-            <span>暂停</span>
+        <!-- Action Buttons -->
+        <div class="grid grid-cols-2 gap-2.5 pt-1">
+          <button id="pause-btn" type="button" onclick="togglePause()" class="h-10 rounded-xl bg-cobalt-tint/90 text-cobalt-ink text-[13px] font-semibold flex items-center justify-center gap-1.5 hover:bg-cobalt hover:text-white transition-colors">
+            <i class="ri-pause-line text-[16px]" aria-hidden="true"></i>
+            <span>暂停下载</span>
           </button>
-          <a href="active-light.html" class="inline-flex items-center justify-center gap-xs px-lg py-sm rounded-full bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface font-label text-label-lg" data-design-text-token="label-lg">
-            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
+          <a href="manager-light.html" class="h-10 rounded-xl bg-rose-50/90 text-rose-700 text-[13px] font-semibold flex items-center justify-center gap-1.5 hover:bg-rose-100 transition-colors">
+            <i class="ri-close-circle-line text-[16px]" aria-hidden="true"></i>
             <span>取消任务</span>
           </a>
         </div>
       </section>
 
-      <!-- File Storage & Verification -->
-      <section class="flex flex-col divide-y divide-light-outline-variant dark:divide-dark-outline-variant border-t border-b border-light-outline-variant dark:border-dark-outline-variant">
-        <div class="py-md flex items-center justify-between gap-md">
-          <span class="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant" data-design-text-token="body-md">文件完整性</span>
-          <span class="font-label text-label-md text-light-on-surface dark:text-dark-on-surface" data-design-text-token="label-md">下载完成后自动校验</span>
-        </div>
-        <div class="py-md flex flex-col gap-xs">
-          <span class="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant" data-design-text-token="body-md">保存位置</span>
-          <span class="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface" data-design-text-token="body-sm">系统「下载」目录 / GitTrove</span>
+      <!-- Transfer & Network Info -->
+      <section class="rounded-2xl glass-light p-4 flex flex-col gap-3">
+        <h3 class="text-[13.5px] font-semibold text-ink">传输与网络信息</h3>
+        <div class="flex flex-col gap-2.5 text-[12.5px]">
+          <div class="flex items-center justify-between gap-3">
+            <span class="text-ink-subtle shrink-0">加速节点</span>
+            <span class="text-ink font-medium text-right">GitHub 镜像节点 · 香港优选</span>
+          </div>
+          <div class="flex items-center justify-between gap-3">
+            <span class="text-ink-subtle shrink-0">并发连接</span>
+            <span class="text-ink font-medium tabular-nums">4 线程分段传输</span>
+          </div>
+          <div class="flex items-center justify-between gap-3">
+            <span class="text-ink-subtle shrink-0">网络策略</span>
+            <span class="text-ink font-medium">不限网络（Wi-Fi / 移动数据）</span>
+          </div>
+          <div class="flex flex-col gap-1 pt-1">
+            <span class="text-ink-subtle">保存路径</span>
+            <div class="rounded-xl readable-surface px-3 py-2 font-mono text-[11px] text-ink-muted break-all">
+              Download/GitTrove/breezy-weather-arm64-v8a-v5.2.9.apk
+            </div>
+          </div>
         </div>
       </section>
 
-      <!-- Expandable Technical Details (Collapsed by default) -->
-      <details class="rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-low">
-        <summary class="px-lg py-md flex items-center justify-between cursor-pointer list-none">
-          <span class="font-title text-title-sm text-light-on-surface dark:text-dark-on-surface" data-design-text-token="title-sm">网络连接与下载来源</span>
-          <span class="material-symbols-outlined text-light-on-surface-variant dark:text-dark-on-surface-variant text-[20px]" aria-hidden="true">expand_more</span>
-        </summary>
-        <div class="px-lg pb-lg pt-sm border-t border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-md">
-          <div class="flex flex-col gap-xs">
-            <span class="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant" data-design-text-token="label-sm">下载通道</span>
-            <span class="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface" data-design-text-token="body-sm">官方连接优化 (HTTPS)</span>
-          </div>
-          <div class="flex flex-col gap-xs">
-            <span class="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant" data-design-text-token="label-sm">GitHub Release 来源</span>
-            <span class="font-mono text-mono-xs text-light-on-surface-variant dark:text-dark-on-surface-variant break-all" data-design-text-token="mono-xs">https://github.com/breezy-weather/breezy-weather/releases/download/v5.2.9/breezy-weather-arm64-v8a-standard-5.2.9.apk</span>
-          </div>
+      <!-- Pending Integrity Verification -->
+      <section class="rounded-2xl glass-light p-4 flex flex-col gap-2.5">
+        <div class="flex items-center justify-between gap-2">
+          <h3 class="text-[13.5px] font-semibold text-ink">完整性校验</h3>
+          <span class="px-2 py-0.5 rounded-full bg-slate-100 text-ink-muted text-[11px] font-medium">待校验</span>
         </div>
-      </details>
+        <p class="text-[12px] text-ink-muted leading-relaxed">
+          下载完成后将自动计算本地 APK 的 SHA-256 摘要，并与 GitHub 官方 Release 校验值比对。
+        </p>
+        <div class="rounded-xl readable-surface px-3 py-2 flex flex-col gap-1">
+          <span class="text-[11px] text-ink-subtle">预期 SHA-256 摘要</span>
+          <span class="font-mono text-[11px] text-ink-muted break-all">8f4e2a9c1b7d305e6a4f9c2810b7d3e94a1c8f2b6d0e3a7c5192b84d71b3d0e4</span>
+        </div>
+      </section>
     </main>
 
-    <!-- Android Gesture Bar -->
-    <div class="h-6 flex items-center justify-center shrink-0">
-      <div class="w-28 h-1 rounded-full bg-light-outline-variant dark:bg-dark-outline-variant"></div>
-    </div>
+    <!-- Persistent Split Liquid Glass Bottom Navigation -->
+    <nav aria-label="全局导航" class="fixed bottom-0 left-0 right-0 max-w-md mx-auto z-30 px-4 pb-1.5 pointer-events-none">
+      <div class="flex items-center gap-2.5">
+        <div class="pointer-events-auto flex-1 rounded-full glass-strong p-1.5 grid grid-cols-3 gap-1">
+          <a href="../app-store/home-light.html" class="h-12 rounded-full text-ink-muted hover:text-ink hover:bg-white/40 flex flex-col items-center justify-center gap-0.5 transition-colors">
+            <i class="ri-store-2-line text-[18px]" aria-hidden="true"></i>
+            <span class="text-[11px] font-medium">应用商城</span>
+          </a>
+          <a href="../my-apps/list-light.html" class="h-12 rounded-full text-ink-muted hover:text-ink hover:bg-white/40 flex flex-col items-center justify-center gap-0.5 transition-colors">
+            <i class="ri-apps-2-line text-[18px]" aria-hidden="true"></i>
+            <span class="text-[11px] font-medium">我的应用</span>
+          </a>
+          <a href="manager-light.html" aria-current="page" class="h-12 rounded-full glass-pill-active text-cobalt flex flex-col items-center justify-center gap-0.5">
+            <span class="relative inline-flex">
+              <i class="ri-download-2-fill text-[18px]" aria-hidden="true"></i>
+              <span class="absolute -top-0.5 -right-2.5 min-w-4 h-4 px-1 rounded-full bg-cobalt text-white text-[10px] leading-4 text-center tabular-nums font-semibold">1</span>
+            </span>
+            <span class="text-[11px] font-semibold">下载</span>
+          </a>
+        </div>
+        <a href="../settings/general-light.html" aria-label="设置" class="pointer-events-auto w-[60px] h-[60px] shrink-0 rounded-full glass-strong text-ink-muted hover:text-cobalt flex flex-col items-center justify-center gap-0.5 transition-colors">
+          <i class="ri-settings-4-line text-[19px]" aria-hidden="true"></i>
+          <span class="text-[10.5px] font-medium leading-none">设置</span>
+        </a>
+      </div>
+      <div class="h-4 flex items-center justify-center">
+        <div class="w-28 h-1 rounded-full bg-slate-400/50"></div>
+      </div>
+    </nav>
   </div>
 
   <script>
     let paused = false;
-    function togglePause(btn) {
+    function togglePause() {
       paused = !paused;
-      btn.querySelector('span.material-symbols-outlined').textContent = paused ? 'play_arrow' : 'pause';
-      btn.querySelector('span:last-child').textContent = paused ? '继续下载' : '暂停';
-      document.getElementById('task-status-label').textContent = paused ? '已暂停' : '正在下载';
+      const badge = document.getElementById('status-badge');
+      const speed = document.getElementById('speed-text');
+      const bar = document.getElementById('progress-bar');
+      const btn = document.getElementById('pause-btn');
+
+      if (paused) {
+        badge.textContent = '已暂停';
+        badge.className = 'px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-700 text-[11px] font-semibold shrink-0';
+        speed.textContent = '任务已暂停 · 可随时恢复';
+        speed.className = 'text-amber-700 font-medium';
+        bar.className = 'h-full w-[68%] rounded-full bg-amber-500 transition-all';
+        btn.innerHTML = '<i class="ri-play-line text-[16px]" aria-hidden="true"></i><span>继续下载</span>';
+      } else {
+        badge.textContent = '正在下载';
+        badge.className = 'px-2.5 py-0.5 rounded-full bg-cobalt-tint text-cobalt-ink text-[11px] font-semibold shrink-0';
+        speed.textContent = '3.8 MB/s · 剩余 2 秒';
+        speed.className = 'text-cobalt-ink font-medium';
+        bar.className = 'h-full w-[68%] rounded-full bg-cobalt transition-all';
+        btn.innerHTML = '<i class="ri-pause-line text-[16px]" aria-hidden="true"></i><span>暂停下载</span>';
+      }
     }
   </script>
 

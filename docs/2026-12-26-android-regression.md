@@ -22,7 +22,7 @@
 
 ## 页面与升级
 
-- A14。按[手机稿](design/android/README.md)复核商城、详情和选包。修复深色收藏与分享位图、显式字号未跟随系统、精选卡片挤掉标题和大字横屏无法选包。短窗口整页滚动，正常高度仅滚动附件列表。API 29 英文 150% 选包、API 36 深色中文 200% 横屏滚动至确认再转竖屏，选项保留。见 `en150.png`、`englishPicker.png`、`wideConfirm.png`、`portraitSelected.png`。目录内容保留上游语言。
+- A14。按当时的手机稿（Git `09b91b9`）复核商城、详情和选包。修复深色收藏与分享位图、显式字号未跟随系统、精选卡片挤掉标题和大字横屏无法选包。短窗口整页滚动，正常高度仅滚动附件列表。API 29 英文 150% 选包、API 36 深色中文 200% 横屏滚动至确认再转竖屏，选项保留。见 `en150.png`、`englishPicker.png`、`wideConfirm.png`、`portraitSelected.png`。目录内容保留上游语言。
 - 16 KB 设备使用自动 GPU 与 SwiftShader 均见页面切换后左上角黑块。MyGo 原生转场结束后重新计算透明区域。508 的 `swiftHot.png` 保留失败，509 连续六次设置页及分享页复测未见遮挡，510 见 `settings16.png`、`hotShare16.png`。离线分享进入正确的仓库，页面显示载入失败符合断网预期。
 - A19、A20、A42、A61。API 36 的 4 KB、16 KB 均冷启动、冷热分享和 SQLite 重开。16 KB 读回 16384，两项兼容属性为 false、true，`pageSizeCompat=0`。505 → 506 → 507 → 508 连续覆盖升级，随后安装 509 及 510，首次安装时间和仅 Wi-Fi 设置保留。中间 509 曾同构建号替换本地试验包，不能作为严格递增的正式候选演练。510 修改设置后冷启动读回正确，数据库快速检查通过。见 `build/android-regression-508/upgrade-final.log`、`16k.log`、`29.log` 和 `4k.log`。
 
