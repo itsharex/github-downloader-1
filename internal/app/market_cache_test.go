@@ -961,6 +961,9 @@ func TestMarketReleasePolicy(t *testing.T) {
 		}
 		hit, err := a.PreviewMarketDownload(ctx, c)
 		mustCatalog(t, err)
+		if plan.ReleaseNotes() != r.Body || hit.ReleaseNotes() != r.Body {
+			t.Fatal(plan.ReleaseNotes(), hit.ReleaseNotes(), r.Body)
+		}
 		if !hit.Cached || hit.seal != plan.seal {
 			t.Fatal(hit)
 		}

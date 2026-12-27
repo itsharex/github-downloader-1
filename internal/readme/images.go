@@ -62,6 +62,7 @@ func decodeImage(data []byte, large bool) (image.Image, error) {
 type PictureData struct {
 	Image image.Image
 	Bytes int
+	Stale bool
 }
 
 func (s *Service) Image(ctx context.Context, b Book, file string, large bool, limit int) (PictureData, error) {
@@ -114,6 +115,6 @@ func (s *Service) image(ctx context.Context, b Book, file string, large bool, li
 		if !s.Valid(b) {
 			return PictureData{}, ErrRevoked
 		}
-		return PictureData{img, len(p.Data)}, nil
+		return PictureData{Image: img, Bytes: len(p.Data), Stale: time.Since(p.Checked) >= pictureTTL}, nil
 	})
 }

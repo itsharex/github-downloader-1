@@ -1805,7 +1805,9 @@ func (v *desktopShell) appReleasePicker(repo string, repositoryID int64, current
 		}
 	}
 	failed := func(err error) {
-		if repositoryID != unsetID && (errors.Is(err, github.ErrSubscriptionIdentity) || github.ReleaseAccessDenied(err)) {
+		// A missing alternative tag must not dismiss the release being read.
+		withdrawn := errors.Is(err, github.ErrReleaseWithdrawn) && request.Peek().tag == release().Tag
+		if repositoryID != unsetID && (withdrawn || errors.Is(err, github.ErrSubscriptionIdentity) || github.ReleaseAccessDenied(err)) {
 			// The persisted revocation cannot clear a selected tag held by this
 			// dialog. Drop it before the next library snapshot arrives.
 			v.inspecting.Set(appInspection{})
@@ -1835,7 +1837,7 @@ func (v *desktopShell) appReleasePicker(repo string, repositoryID int64, current
 				if ctx.Err() != nil {
 					return
 				}
-				request.Set(detailReleaseRequest{})
+				defer request.Set(detailReleaseRequest{})
 				if err != nil {
 					failed(err)
 					return

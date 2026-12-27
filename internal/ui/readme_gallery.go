@@ -177,6 +177,22 @@ func (g *introGallery) thumbnail(index int) {
 	})
 }
 
+func (g *introGallery) acceptPicture(file string, large bool, data readme.PictureData, result *ui.Bitmap) *ui.Bitmap {
+	// Display an expired preview without spending the replacement's byte
+	// budget or suppressing its independent online check.
+	if data.Stale {
+		return result
+	}
+	if !g.loaded[file] {
+		g.loaded[file] = true
+		g.bytes += data.Bytes
+	}
+	if !large {
+		return g.remember(file, result)
+	}
+	return result
+}
+
 func (g *introGallery) image(n int, large bool, limit int, localOnly bool, show func(*ui.Bitmap), fail func()) {
 	v, b := g.page.v, *g.page.book.Peek()
 	file := g.pictures[n].file
@@ -222,12 +238,8 @@ func (g *introGallery) image(n int, large bool, limit int, localOnly bool, show 
 				g.open.Set(false)
 				return
 			}
-			if result != nil && !g.loaded[file] {
-				g.loaded[file] = true
-				g.bytes += data.Bytes
-			}
-			if result != nil && !large {
-				result = g.remember(file, result)
+			if result != nil {
+				result = g.acceptPicture(file, large, data, result)
 			}
 			bitmap.Set(result)
 			loading.Set(false)

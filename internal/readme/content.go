@@ -280,7 +280,7 @@ type fileResponse struct {
 
 func missing(err error) bool {
 	var status *network.StatusError
-	return errors.Is(err, ErrMissing) || errors.As(err, &status) && status.Status == http.StatusNotFound
+	return errors.Is(err, ErrMissing) || errors.As(err, &status) && status.Status == http.StatusNotFound && !errors.Is(err, network.ErrBudget)
 }
 
 func fallback(err error) bool {
@@ -388,6 +388,11 @@ func (r *round) text(ctx context.Context, file string, primary, refresh bool) (p
 		r.candidates++
 	}
 	p, err := r.fetch(ctx, network.ReadmeRaw, file, old, maxText)
+	if r.api && missing(err) {
+		// A Raw miss alone cannot retire a known document. Another file
+		// already consumed this round's only API confirmation.
+		return page{}, ErrStale
+	}
 	if err != nil && fallback(err) && !r.api && ctx.Err() == nil {
 		r.api = true
 		src := network.ReadmeFile
@@ -396,14 +401,17 @@ func (r *round) text(ctx context.Context, file string, primary, refresh bool) (p
 		}
 		p, err = r.fetch(ctx, src, file, old, maxJSON)
 	}
+	if err == nil && len(bytes.TrimSpace(p.Data)) == first {
+		err = ErrMissing
+	}
 	if err != nil {
+		if missing(err) && old.Path == file && old.ok() {
+			s.discardPage(ctx, b, old)
+		}
 		return page{}, err
 	}
 	if len(p.Data) > maxText {
 		return page{}, ErrLarge
-	}
-	if len(bytes.TrimSpace(p.Data)) == first {
-		return page{}, ErrMissing
 	}
 	if !utf8.Valid(p.Data) || bytes.IndexByte(p.Data, first) >= first {
 		return page{}, ErrInvalid

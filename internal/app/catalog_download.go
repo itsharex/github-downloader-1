@@ -264,7 +264,6 @@ func (a *App) PreviewCatalogDownload(ctx context.Context, c CatalogChoice) (Cata
 	}
 	plan, err := a.officialCatalogPlan(s, p, c, r)
 	plan.meta = meta
-	plan.releaseNotes = r.Body
 	return plan, err
 }
 
@@ -301,6 +300,7 @@ func (a *App) officialCatalogPlan(s store.CatalogSource, p catalog.Package, c Ca
 	a.catalog.mu.Unlock()
 	plan, err := catalogPlan(s, p, c, r, info)
 	plan.CheckedAt, plan.Cached = r.FetchedAt, r.Cached
+	plan.releaseNotes = r.Body
 	return plan, err
 }
 func catalogPlan(s store.CatalogSource, p catalog.Package, c CatalogChoice, r github.Release, info catalog.MarketApp) (CatalogPlan, error) {

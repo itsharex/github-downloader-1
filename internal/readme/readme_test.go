@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -25,7 +26,10 @@ const (
 	fixtureListURL     = "/repos/org/app/contents"
 	fixtureCN          = "/org/app/main/README_CN.md"
 	fixtureFile        = "README_CN.md"
+	fixtureContentsCN  = fixtureListURL + slash + fixtureFile
+	fixtureTraditional = "README.zh-TW.md"
 	fixtureAPI         = `{"type":"file","path":"docs/README.md","encoding":"base64","content":"SGVsbG8="}`
+	fixtureRootAPI     = `{"type":"file","path":"README.md","encoding":"base64","content":"SGVsbG8="}`
 	fixtureList        = `[{"type":"file","name":"README_CN.md","path":"README_CN.md"}]`
 	fixtureTitle       = "Hello"
 	fixtureTranslation = "你好"
@@ -166,6 +170,11 @@ func TestReadmeRememberLanguage(t *testing.T) {
 	if e != nil || cached.Stale || cached.Text != b.Text {
 		t.Fatal(cached, e)
 	}
+	// Refreshing a hand-picked translation must preserve its directory origin.
+	if _, err = svc.Load(ctx, Request{Target: req.Target, Path: fixtureFile, Refresh: true}, inspect); err != nil {
+		t.Fatal(err)
+	}
+	before := calls[fixtureCN]
 	file := svc.file(b.ID, pageKey, b.Repo, b.Ref, b.Path)
 	var p page
 	if !readCache(file, &p) {
@@ -174,13 +183,102 @@ func TestReadmeRememberLanguage(t *testing.T) {
 	p.Checked = time.Now().Add(-fresh)
 	svc.put(ctx, b.ID, b.stamp, file, p)
 	b, err = svc.Load(ctx, req, inspect)
-	if err != nil || b.Text != fixtureTranslation || calls[fixtureListURL] != one || calls[fixtureCN] != pair {
+	if err != nil || b.Text != fixtureTranslation || calls[fixtureListURL] != one || calls[fixtureCN] != before+one {
 		t.Fatal(b, err, calls)
 	}
 	parent = fixturePrivate
 	_, err = svc.Load(ctx, req, inspect)
 	if !errors.Is(err, ErrRevoked) || svc.Valid(b) || svc.Usage() != first {
 		t.Fatal(err, svc.Usage())
+	}
+}
+
+func TestReadmeMissingLanguageCannotReturnFromCache(t *testing.T) {
+	ctx, req := t.Context(), target()
+	primary, status := http.StatusOK, http.StatusOK
+	svc := New(t.TempDir(), &github.Client{HTTP: fakeHTTP(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case fixtureParentURL:
+			return result(http.StatusOK, fixtureParent), nil
+		case fixtureDefault:
+			return result(primary, fixtureTitle), nil
+		case fixtureReadmeURL:
+			return result(http.StatusOK, fixtureRootAPI), nil
+		case fixtureCN, fixtureContentsCN:
+			return result(status, fixtureTranslation), nil
+		}
+		return nil, errors.New(fixtureBad)
+	})}, nil)
+	scan := func(text string) ([]Link, string) { return []Link{{Href: fixtureFile}}, text }
+	b, err := svc.Load(ctx, req, scan)
+	if err != nil || b.Path != fixtureFile {
+		t.Fatal(b, err)
+	}
+	file := svc.file(b.ID, translationKey, b.Repo, b.Ref, b.Path, b.Digest, targetCode, string(network.Google))
+	svc.put(ctx, b.ID, b.stamp, file, Translation{fixtureTitle: fixtureTranslation})
+	req.Path, req.Refresh = fixtureFile, true
+	status = http.StatusServiceUnavailable
+	if _, err = svc.Load(ctx, req, scan); err == nil {
+		t.Fatal(status)
+	}
+	var tr Translation
+	if cached, e := svc.Cached(ctx, req); e != nil || cached.Text != b.Text || !readCache(file, &tr) {
+		t.Fatal(cached, e, tr)
+	}
+	status = http.StatusNotFound
+	// A Raw miss alone is inconclusive when the default used the only API call.
+	primary = http.StatusServiceUnavailable
+	if next, e := svc.Load(ctx, Request{Target: req.Target, Refresh: true}, scan); e != nil || !next.Stale || next.Text != b.Text || !readCache(file, &tr) {
+		t.Fatal(next, e)
+	}
+	primary = http.StatusOK
+	if _, err = svc.Load(ctx, req, scan); !missing(err) {
+		t.Fatal(err)
+	}
+	if readCache(file, &tr) {
+		t.Error(tr)
+	}
+	// The default document still advertises the removed file.
+	if next, e := svc.Load(ctx, target(), scan); e != nil || next.Path != rootFile || len(next.Options) != one {
+		t.Fatal(next, e)
+	}
+}
+
+func TestReadmeRefreshSelectedDefaultDiscoversLanguages(t *testing.T) {
+	ctx, req := t.Context(), target()
+	body := fixtureTitle
+	svc := New(t.TempDir(), &github.Client{HTTP: fakeHTTP(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case fixtureParentURL:
+			return result(http.StatusOK, fixtureParent), nil
+		case fixtureDefault:
+			return result(http.StatusOK, body), nil
+		case fixtureCN:
+			return result(http.StatusOK, fixtureTranslation), nil
+		}
+		t.Error(r.URL.Path)
+		return nil, errors.New(fixtureBad)
+	})}, nil)
+	scan := func(text string) ([]Link, string) {
+		links := []Link{{Href: fixtureFile}}
+		if text == fixtureSource {
+			links = append(links, Link{Href: fixtureTraditional})
+		}
+		return links, text
+	}
+	if b, err := svc.Load(ctx, req, scan); err != nil || b.Path != fixtureFile {
+		t.Fatal(b, err)
+	}
+	body = fixtureSource
+	req.Path, req.Refresh = rootFile, true
+	b, err := svc.Load(ctx, req, scan)
+	want := Option{Path: fixtureTraditional, Lang: Traditional}
+	if err != nil || b.Path != rootFile || b.Text != body || !slices.Contains(b.Options, want) {
+		t.Fatal(b, err)
+	}
+	req.Refresh = false
+	if cached, e := svc.Cached(ctx, req); e != nil || cached.Stale || !slices.Equal(cached.Options, b.Options) {
+		t.Fatal(cached, e)
 	}
 }
 

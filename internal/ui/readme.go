@@ -223,9 +223,19 @@ func (p *introPage) load(file string, refresh bool) {
 				return
 			}
 			p.busy.Set(false)
-			if errors.Is(e, readme.ErrRevoked) || file == emptyString && errors.Is(e, readme.ErrMissing) {
+			current := p.doc.Peek()
+			missing := errors.Is(e, readme.ErrMissing)
+			if missing && file != emptyString && current != nil && current.book.Path != file {
+				// A failed switch leaves the visible document in place.
+				p.options.Set(slices.DeleteFunc(slices.Clone(p.options.Peek()), func(o readme.Option) bool {
+					return o.Path == file
+				}))
+				return
+			}
+			if errors.Is(e, readme.ErrRevoked) || missing {
 				p.doc.Set(nil)
 				p.translated.Set(nil)
+				p.request.Path = emptyString
 			}
 			p.notice.Set(introError(e, keyIntroError))
 		})

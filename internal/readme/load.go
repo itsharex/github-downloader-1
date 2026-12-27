@@ -50,6 +50,14 @@ func (s *Service) Prepare(req Request, inspect Inspect) func(context.Context, fu
 			}
 		}
 		b, err := s.load(ctx, req, inspect, stamp)
+		if errors.Is(err, ErrMissing) && req.Path != empty && (req.Refresh || cached.Text != empty) {
+			// The visible translation was removed. Reuse a remaining local
+			// document without spending another parent or file request.
+			b, err = s.cached(ctx, Request{Target: req.Target}, stamp, inspect)
+			if err == nil && b.Text == empty {
+				return ErrMissing
+			}
+		}
 		if err != nil {
 			return err
 		}
@@ -153,15 +161,32 @@ func (s *Service) load(ctx context.Context, req Request, inspect Inspect, stamp 
 			idx = index{binding: binding{req.Target, b.Ref}, Default: rootFile}
 		}
 		r := round{s: s, b: b}
-		if req.Path != empty && slices.ContainsFunc(idx.Options, func(o Option) bool { return o.Path == req.Path }) {
-			p, e := r.text(ctx, req.Path, req.Path == idx.Default, true)
+		selected := req.Path != empty && slices.ContainsFunc(idx.Options, func(o Option) bool { return o.Path == req.Path })
+		if selected && req.Path != idx.Default {
+			p, e := r.text(ctx, req.Path, false, true)
 			if e != nil {
 				if missing(e) {
 					s.forget(ctx, &idx, req.Path, stamp)
+					return Book{}, ErrMissing
 				}
 				return Book{}, e
 			}
 			b.use(p)
+			if req.Refresh {
+				// A translation can add links but cannot replace the default's
+				// language index or renew its discovery timestamp.
+				known := make(map[string]bool, len(idx.Options))
+				for _, option := range idx.Options {
+					known[option.Path] = true
+				}
+				for _, option := range discover(b, inspect, nil) {
+					if !known[option.Path] {
+						idx.Options = append(idx.Options, option)
+					}
+				}
+				idx.Options = ordered(idx.Options, idx.Default)
+				s.put(ctx, b.ID, stamp, s.file(b.ID, metaKey, b.Repo), idx)
+			}
 			b.Options = idx.Options
 			if !s.Valid(b) {
 				return Book{}, ErrRevoked
@@ -177,6 +202,9 @@ func (s *Service) load(ctx context.Context, req Request, inspect Inspect, stamp 
 			idx.EnglishScanned = true
 		} else if !missing(e) {
 			return Book{}, e
+		} else if selected {
+			s.forget(ctx, &idx, req.Path, stamp)
+			return Book{}, ErrMissing
 		} else {
 			b.Path = idx.Default
 		}
@@ -194,7 +222,9 @@ func (s *Service) load(ctx context.Context, req Request, inspect Inspect, stamp 
 		idx.Checked = time.Now()
 		idx.Missing = false
 		for _, o := range options {
-			if o.Path == b.Path && b.Text != empty {
+			// A manual default selection still discovers languages, but must
+			// not load or switch to a higher-priority translation.
+			if selected || o.Path == b.Path && b.Text != empty {
 				break
 			}
 			if r.candidates >= maxCandidate {

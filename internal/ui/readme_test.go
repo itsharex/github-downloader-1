@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -33,6 +34,9 @@ const (
 	introSampleEnglish = "Download the latest version."
 	introSampleFile    = "/owner0/Motrix/main/README.md"
 	introSampleCNFile  = "/owner0/Motrix/main/docs/README.zh-CN.md"
+	introSampleCNAPI   = "/repos/owner0/Motrix/contents/docs/README.zh-CN.md"
+	introMissingTW     = "[繁體中文](README.zh-TW.md)"
+	introTWPath        = "/README.zh-TW.md"
 	introSampleRepo    = "owner0/Motrix"
 	introSampleHTML    = `<p><a href="/docs/README.zh-Hans.md"><img alt="中文(简体)" src="https://example.org/zh.svg"></a></p>
 
@@ -87,6 +91,7 @@ const (
 	introResults       = "[%s]"
 	introTestField     = "q"
 	introShot          = "Screenshot"
+	introCheckedField  = "Checked"
 )
 
 type introMock struct {
@@ -293,6 +298,85 @@ func TestReadmeThumbnailEviction(t *testing.T) {
 	}
 }
 
+func TestReadmeExpiredThumbnailBudget(t *testing.T) {
+	g := introGallery{loaded: map[string]bool{introShot: false}}
+	bmp := ui.NewBitmap(image.NewRGBA(image.Rect(firstIndex, firstIndex, testDIP720, testDIP300)))
+	g.acceptPicture(introShot, false, readme.PictureData{Bytes: sampleBytes100, Stale: true}, bmp)
+	if g.loaded[introShot] || g.bytes != emptyCount || g.cached(introShot) != nil {
+		t.Fatal(g.loaded, g.bytes)
+	}
+	updated := readme.PictureData{Bytes: readme.MaxPictureBytes}
+	g.acceptPicture(introShot, false, updated, bmp)
+	g.acceptPicture(introShot, false, updated, bmp)
+	if !g.loaded[introShot] || g.bytes != updated.Bytes || g.cached(introShot) != bmp {
+		t.Fatal(g.loaded, g.bytes)
+	}
+}
+
+func TestReadmeExpiredThumbnailAfterSameText(t *testing.T) {
+	mock := &introMock{}
+	tt, v := introBeforeOpen(t, introScrollPictures+introSampleEnglish, mock)
+	dir := t.TempDir()
+	v.app.Introductions = readme.New(dir, v.app.GitHub, mock)
+	transport := v.app.GitHub.HTTP
+	images := emptyCount
+	v.app.GitHub.HTTP = releaseHTTPFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == introTestImagePath {
+			images++
+		}
+		return transport.Do(r)
+	})
+	open := func() {
+		v.inspecting.Set(appInspection{id: v.cards.Peek()[firstIndex].ID})
+		tt.Frame()
+		tt.Advance(time.Second)
+	}
+	open()
+	if images != singleItem {
+		t.Fatal(images)
+	}
+	v.inspecting.Set(appInspection{})
+	tt.Frame()
+	tt.Advance(time.Second)
+	// Expire the saved index, document and image without changing their content.
+	err := filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		if err != nil || info.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		var fields map[string]json.RawMessage
+		if err = json.Unmarshal(data, &fields); err != nil {
+			return err
+		}
+		delete(fields, introCheckedField)
+		data, err = json.Marshal(fields)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(path, data, privateFileMode)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Give the local thumbnail a frame to finish before posting the unchanged text.
+	var posts []func()
+	direct := v.post
+	v.post = func(f func()) { posts = append(posts, f) }
+	open()
+	v.post = direct
+	for _, post := range posts {
+		post()
+		tt.Frame()
+		tt.Advance(time.Second)
+	}
+	if mock.raw != sampleCount2 || images != sampleCount2 {
+		t.Fatal(mock.raw, images)
+	}
+}
+
 func TestReadmeThumbnailReuse(t *testing.T) {
 	body := introScrollPictures + strings.Repeat(introSampleEnglish+introParagraph, sampleCount30)
 	tt, v := introFixture(t, body, &introMock{})
@@ -482,6 +566,49 @@ func TestReadmeTranslationFailureAndLimit(t *testing.T) {
 				t.Fatal(msgToastLeftBehind)
 			}
 		})
+	}
+}
+
+func TestReadmeMissingAlternativeKeepsCurrentLanguage(t *testing.T) {
+	tt, v := introFixture(t, introSampleMain+introParagraph+introMissingTW, &introMock{})
+	click(t, tt, v.tr(keyIntroEN)())
+	transport := v.app.GitHub.HTTP
+	v.app.GitHub.HTTP = releaseHTTPFunc(func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, introTWPath) {
+			return projectResponse(http.StatusNotFound, emptyString), nil
+		}
+		return transport.Do(r)
+	})
+	click(t, tt, v.tr(keyIntroTW)())
+	tt.Advance(time.Second)
+	if _, ok := tt.AccessByRole(ui.RoleTab, v.tr(keyIntroTW)()); ok || !tt.HasExactText(introSampleEnglish) {
+		t.Fatal(tt.Texts())
+	}
+}
+
+func TestReadmeRemovedLanguageFallsBackToCachedDefault(t *testing.T) {
+	mock := &introMock{}
+	tt, v := introFixture(t, introSampleMain, mock)
+	click(t, tt, v.tr(keyIntroEN)())
+	click(t, tt, v.tr(keyIntroCN)())
+	if !tt.HasExactText(introSampleTitle) {
+		t.Fatal(tt.Texts())
+	}
+	transport := v.app.GitHub.HTTP
+	v.app.GitHub.HTTP = releaseHTTPFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case introSampleCNFile, introSampleCNAPI:
+			return projectResponse(http.StatusNotFound, emptyString), nil
+		}
+		return transport.Do(r)
+	})
+	click(t, tt, v.tr(keyRefreshPage)())
+	tt.Advance(time.Second)
+	if tt.HasExactText(introSampleTitle) || !tt.HasExactText(introSampleEnglish) || mock.raw != sampleCount2 {
+		t.Fatal(mock.raw, tt.Texts())
+	}
+	if _, ok := tt.AccessByRole(ui.RoleTab, v.tr(keyIntroCN)()); ok {
+		t.Fatal(tt.Texts())
 	}
 }
 

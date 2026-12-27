@@ -119,6 +119,10 @@ func SplitText(text string) []string {
 	return append(out, string(runes))
 }
 
+func (s *Service) translationFile(b Book, engine network.Translator) string {
+	return s.file(b.ID, translationKey, b.Repo, b.Ref, b.Path, b.Digest, targetCode, string(engine))
+}
+
 func (s *Service) Translate(ctx context.Context, b Book, engine network.Translator, text []string, progress Progress) (Translation, error) {
 	gate := s.gates[engine]
 	if gate == nil || len(text) == first {
@@ -131,7 +135,7 @@ func (s *Service) Translate(ctx context.Context, b Book, engine network.Translat
 	if e != nil {
 		return nil, e
 	}
-	file := s.file(b.ID, translationKey, b.Repo, b.Ref, b.Path, b.Digest, targetCode, string(engine))
+	file := s.translationFile(b, engine)
 	result := make(Translation)
 	if readCache(file, &result) && len(result) > first {
 		valid := true

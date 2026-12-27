@@ -275,6 +275,26 @@ func (s *Service) put(ctx context.Context, id int64, t ticket, file string, data
 	s.sweep(filepath.Base(dir))
 }
 
+// The default README may still link to a deleted file. Removing just its
+// language option would let a later discovery reuse the old page for 24 hours.
+func (s *Service) discardPage(ctx context.Context, b Book, old page) {
+	s.disk.Lock()
+	defer s.disk.Unlock()
+	if ctx.Err() != nil || !s.Valid(b) {
+		return
+	}
+	file := s.file(b.ID, pageKey, b.Repo, b.Ref, old.Path)
+	var current page
+	if !readCache(file, &current) || !current.Checked.Equal(old.Checked) || current.Digest != old.Digest {
+		return
+	}
+	_ = os.Remove(file)
+	b.Path, b.Digest = old.Path, old.Digest
+	for engine := range s.gates {
+		_ = os.Remove(s.translationFile(b, engine))
+	}
+}
+
 func (s *Service) sweep(group string) int64 {
 	type entry struct {
 		file string

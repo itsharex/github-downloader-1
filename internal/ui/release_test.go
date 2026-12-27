@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -534,6 +535,54 @@ func TestAppReleasePickerRevokesOpenDetails(t *testing.T) {
 			if reported == nil || (v.inspecting.Peek().id == unsetID) != revoked ||
 				tt.HasText(testWinX64Zip) == revoked || (len(v.app.Library.Changed) != emptyCount) != revoked {
 				t.Fatal(reported, v.inspecting.Peek(), len(v.app.Library.Changed), tt.Texts())
+			}
+		})
+	}
+}
+
+func TestAppReleasePickerWithdrawnTag(t *testing.T) {
+	for _, lang := range []string{languageChinese, languageEnglish} {
+		t.Run(lang, func(t *testing.T) {
+			tt, v := projectFixture(t, lang)
+			cards := sampleCards(cardCount1)
+			card := &cards[firstIndex]
+			card.Repo, card.RepositoryID = testOR, sampleID42
+			card.Latest = github.Release{Owner: testO, Repo: testR, ID: sampleID1, Tag: testV1, Body: sampleCurrentNotes}
+			v.artUsers[card.ID] = &artLease{users: singleItem, image: ui.NewSignal[*ui.Bitmap](nil)}
+			v.app.Introductions = nil
+			v.cards.Set(cards)
+			v.page.Set(pageLibrary)
+			tt.Frame()
+			var reported error
+			v.report = func(err error) { reported = err }
+			status := http.StatusOK
+			v.app.GitHub.HTTP = releaseHTTPFunc(func(req *http.Request) (*http.Response, error) {
+				switch req.URL.Path {
+				case pathReposOR:
+					return projectResponse(http.StatusOK, jsonSubscriptionSuggestionId42Full), nil
+				case testReposORReleases:
+					return projectResponse(http.StatusOK, fixtureReleasePickerFetchesOnlyOnDemand), nil
+				case pathReposORReleasesTagsOlder:
+					return projectResponse(status, jsonAppReleasePickerTagNameOlder), nil
+				}
+				t.Error(req.URL.Path)
+				return nil, github.ErrSearchResponse
+			})
+			click(t, tt, v.tr(keyAppDetails)())
+			click(t, tt, v.tr(keyReleaseVersions)())
+			click(t, tt, testOlderRelease)
+			if reported != nil || !tt.HasText(sampleFixedExport) {
+				t.Fatal(reported, tt.Texts())
+			}
+			status = http.StatusServiceUnavailable
+			click(t, tt, v.tr(keyRefreshPage)())
+			if reported == nil || !tt.HasText(sampleFixedExport) {
+				t.Fatal(reported, tt.Texts())
+			}
+			status = http.StatusNotFound
+			click(t, tt, v.tr(keyRefreshPage)())
+			if !errors.Is(reported, github.ErrReleaseWithdrawn) || tt.HasText(sampleFixedExport) || v.inspecting.Peek().id != unsetID {
+				t.Fatal(reported, tt.Texts())
 			}
 		})
 	}
