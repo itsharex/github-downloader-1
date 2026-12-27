@@ -20,7 +20,7 @@ import (
 )
 
 func ReleaseResource(repo int64, r github.Release, asset github.Asset) downloader.Resource {
-	return downloader.Resource{RepositoryID: repo, URL: asset.URL, Size: asset.Size, SHA256: asset.SHA256(), AssetID: asset.ID, UpdatedAt: asset.UpdatedAt, DigestSource: r.Provider, Owner: r.Owner, Repo: r.Repo, Tag: r.Tag, ReleaseID: r.ID, Prerelease: r.Prerelease}
+	return downloader.Resource{RepositoryID: repo, URL: asset.URL, Size: asset.Size, SHA256: asset.SHA256(), AssetID: asset.ID, UpdatedAt: asset.UpdatedAt, DigestSource: r.Provider, Owner: r.Owner, Repo: r.Repo, Tag: r.Tag, ReleaseID: r.ID, Prerelease: r.Prerelease, MarketCommit: r.MarketCommit}
 }
 
 func subPathPart(name string) string {

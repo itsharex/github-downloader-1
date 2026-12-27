@@ -55,6 +55,9 @@ const marketFirstRetry = time.Minute
 func (a *App) stopMarketRefresh() {
 	a.catalog.mu.Lock()
 	defer a.catalog.mu.Unlock()
+	a.stopArtworkLocked()
+	// Retire pending retries before dropping their attachment constraints.
+	a.catalog.marketSession++
 	a.catalog.artwork = nil
 	a.stopSource(unsetID)
 	for _, r := range a.catalog.runs {
@@ -178,21 +181,40 @@ func (a *App) saveInitialMarket(ctx context.Context, p CatalogPreview) error {
 	if err != nil {
 		return err
 	}
+	a.acceptMarketIndexLocked(p)
 	a.catalog.changes.Add(singleItem)
 	return nil
 }
 
 // MarketCached follows local catalog changes without rebinding or refreshing the catalog.
 func (a *App) MarketView(ctx context.Context, mode MarketLoad) (CatalogView, error) {
+	return a.marketView(ctx, mode, false)
+}
+
+// MarketList returns a complete catalog without waiting for optional remote
+// artwork. CatalogChanges notifies the desktop when the new cache is ready.
+func (a *App) MarketList(ctx context.Context, mode MarketLoad) (CatalogView, error) {
+	return a.marketView(ctx, mode, true)
+}
+
+func (a *App) MarketTrace(ctx context.Context) context.Context {
+	if a.dataDir == emptyString {
+		return ctx
+	}
+	return network.WithRouteLog(ctx, emptyString, a.recordRoute)
+}
+
+func (a *App) marketView(ctx context.Context, mode MarketLoad, async bool) (result CatalogView, loadErr error) {
+	if mode != MarketCached {
+		ctx = a.MarketTrace(ctx)
+		defer func() { network.RouteResult(ctx, network.MarketReady, loadErr) }()
+	}
 	if !a.Preferences().Recommendations {
 		return CatalogView{}, context.Canceled
 	}
 	id, err := a.marketSource(ctx)
 	if err != nil {
 		return CatalogView{}, err
-	}
-	if mode != MarketCached {
-		ctx = network.WithRouteLog(ctx, emptyString, a.recordRoute)
 	}
 	var refreshErr error
 	if id == unsetID {
@@ -230,19 +252,23 @@ func (a *App) MarketView(ctx context.Context, mode MarketLoad) (CatalogView, err
 			refreshErr = a.RefreshCatalog(ctx, true, id)
 		}
 	}
+	step := time.Now()
 	view, err := a.CatalogView(ctx, id)
+	network.RouteStep(ctx, network.MarketViewRead, step, err)
 	if err != nil {
 		return CatalogView{}, err
 	}
 	if !view.Binding.IsMarket() {
 		return CatalogView{}, github.ErrCatalogIdentity
 	}
-	a.marketArtwork(ctx, &view, mode)
+	a.marketArtwork(ctx, &view, mode, async)
+	step = time.Now()
 	ids := make([]int64, len(view.Items))
 	for n, item := range view.Items {
 		ids[n] = item.Package.Repository.NumericID()
 	}
 	view.Repositories, err = a.repositoryCache(ctx, ids)
+	network.RouteStep(ctx, network.MarketRepositories, step, err)
 	if err != nil {
 		return view, err
 	}

@@ -3,10 +3,14 @@ package github
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/lifei6671/github-downloader/internal/network"
 )
 
 const (
@@ -108,5 +112,65 @@ func TestReadCatalog(t *testing.T) {
 	_ = z.Close()
 	if _, e = reader.Fetch(t.Context(), catRepo, CatalogBinding{}); e == nil {
 		t.Fatal(ErrCatalog)
+	}
+}
+
+const (
+	rawJSONFile = `{"source":"raw"}`
+	apiJSONFile = `{"source":"api"}`
+)
+
+func TestRawCatalogAndLegacyIcons(t *testing.T) {
+	for _, kind := range []network.CatalogResource{network.CatalogList, network.CatalogLegacyIcons} {
+		repo, tail := catRepo, catalogFile
+		if kind == network.CatalogLegacyIcons {
+			repo, tail = ProjectCatalog, catalogIconsFile
+		}
+		rawStatus, rawBody := http.StatusOK, rawJSONFile
+		rawCalls, apiCalls := emptyCount, emptyCount
+		response := func(code int, body string) *http.Response {
+			return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(body))}
+		}
+		reader := CatalogReader{
+			Raw: func(_ context.Context, name, commit string, k network.CatalogResource) (*http.Response, error) {
+				if repo != name || commit != catSHA || k != kind {
+					t.Fatal(name, commit, k)
+				}
+				rawCalls++
+				return response(rawStatus, rawBody), nil
+			},
+			HTTP: doerFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.String() != repositoryAPIBase+repo+tail+catSHA || req.Header.Get(headerAccept) != CatalogMedia {
+					t.Fatal(req.URL)
+				}
+				apiCalls++
+				return response(http.StatusOK, apiJSONFile), nil
+			}),
+		}
+		load := func() ([]byte, error) {
+			if kind == network.CatalogLegacyIcons {
+				return reader.MarketIcons(t.Context(), catSHA)
+			}
+			return reader.catalogData(t.Context(), &CatalogFile{CatalogBinding: CatalogBinding{Name: repo, Commit: catSHA}}, emptyString)
+		}
+		if data, err := load(); err != nil || string(data) != rawJSONFile || rawCalls != singleItem || apiCalls != emptyCount {
+			t.Fatal(err, rawCalls, apiCalls)
+		}
+		rawBody = catBody
+		for _, status := range []int{http.StatusOK, http.StatusNotFound, http.StatusBadGateway} {
+			rawStatus = status
+			before := apiCalls
+			if data, err := load(); err != nil || string(data) != apiJSONFile || apiCalls != before+singleItem {
+				t.Fatal(status, err, rawCalls, apiCalls)
+			}
+		}
+		for _, status := range []int{http.StatusForbidden, http.StatusTooManyRequests} {
+			rawStatus = status
+			before := apiCalls
+			var denied *network.StatusError
+			if _, err := load(); !errors.As(err, &denied) || denied.Status != status || apiCalls != before {
+				t.Fatal(status, err, apiCalls)
+			}
+		}
 	}
 }

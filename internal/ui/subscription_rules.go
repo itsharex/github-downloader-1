@@ -26,6 +26,7 @@ const (
 	ruleTagShrink       = 1
 )
 
+var subPanel = s.Of(detailSurface, s.Width(s.Fill), s.Padding(dip16), s.Gap(dip10))
 var subSuccess = badgeStyle(s.Palette.Success, pair(hexD8F5E5, hex123C31))
 var subWarn = badgeStyle(s.Palette.Warning, pair(hexFFEFD2, hex513917))
 var subLink = s.Of(quietButtonStyle, s.TextColor(accentText), s.Padding(dip0, dip6), s.Height(dip28), s.FontSize(fontSize12))
@@ -40,10 +41,10 @@ func (v *desktopShell) ruleList(ctx context.Context, e *subEditor, release func(
 			}
 			return v.tr(keySubOrder)()
 		}).Style(flexible, captionStyle, s.SingleLine(true)).TooltipTruncated()
-		add := ui.Button(emptyString).Label(v.tr(keyAddRuleGroup)).Style(controlStyle, s.Direction(s.Horizontal), s.Gap(dip4), s.Align(s.Center)).Disabled(func() bool { return e.busy.Get() || len(e.fields.Get()) >= assetmatch.MaxRules }).Children(func() {
-			ui.Icon(icons.Must(iconAdd)).Style(s.Width(dip15), s.Height(dip15), s.TextColor(accentText))
-			ui.Text(v.tr(keyAddRuleGroup)).Style(bodyStyle, s.TextColor(accentText))
-			ui.Icon(icons.Must(iconArrowDownS)).Style(s.Width(dip14), s.Height(dip14), s.TextColor(accentText))
+		add := ui.Button(emptyString).Label(v.tr(keyAddRuleGroup)).Style(detailAction, primaryStyle, detailFlat, s.Radius(dip6), s.Height(dip32), s.Direction(s.Horizontal), s.Gap(dip4), s.Align(s.Center)).Disabled(func() bool { return e.busy.Get() || len(e.fields.Get()) >= assetmatch.MaxRules }).Children(func() {
+			ui.Icon(icons.Must(iconAdd)).Style(s.Width(dip15), s.Height(dip15), s.TextColor(white))
+			ui.Text(v.tr(keyAddRuleGroup)).Style(captionStyle, s.TextColor(white))
+			ui.Icon(icons.Must(iconArrowDownS)).Style(s.Width(dip14), s.Height(dip14), s.TextColor(white))
 		})
 		libraryMenu(add.MenuBase(ui.NewSignal(false)), func(m *ui.MenuParts) {
 			menuAction(m, v.tr(keySubFromAssets)(), iconFileText).Disabled(len(release().Assets) == emptyCount).OnClick(func() { v.prepareRules(ctx, e, release) })
@@ -52,14 +53,18 @@ func (v *desktopShell) ruleList(ctx context.Context, e *subEditor, release func(
 	})
 	ui.DynamicOn(func() int { return len(e.fields.Get()) }, func(n int) {
 		if n == firstIndex {
-			ui.Row().Style(rowStyle, s.Wrap(true), s.Background(insetColor), s.Radius(dip12), s.Padding(dip14)).Children(func() {
-				ui.Button(v.tr(keySubFromAssets)).Style(controlStyle, s.TextColor(accentText)).Disabled(func() bool { return e.busy.Get() || len(release().Assets) == emptyCount }).OnClick(func() { v.prepareRules(ctx, e, release) })
-				ui.Button(v.tr(keySubManual)).Style(controlStyle).Disabled(e.busy.Get).OnClick(func() { e.add(v, assetmatch.Rule{Enabled: true}) })
+			ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(dip10), s.Background(detailBase), hairline, s.BorderColor(detailEdge), s.Radius(dip10), s.Padding(dip14)).Children(func() {
+				ui.Icon(icons.Must(iconNodeTree)).Style(s.Width(dip20), s.Height(dip20), s.TextColor(s.Palette.TextMuted))
+				ui.Text(v.tr(keySubEmptyDraft)).Style(labelStyle)
+				ui.Row().Style(rowStyle, s.Wrap(true), s.Justify(s.Center)).Children(func() {
+					ui.Button(v.tr(keySubFromAssets)).Style(detailAction, primaryStyle, detailFlat, s.Height(dip32), s.Radius(dip6)).Disabled(func() bool { return e.busy.Get() || len(release().Assets) == emptyCount }).OnClick(func() { v.prepareRules(ctx, e, release) })
+					ui.Button(v.tr(keySubManual)).Style(detailAction).Disabled(e.busy.Get).OnClick(func() { e.add(v, assetmatch.Rule{Enabled: true}) })
+				})
 			})
 		}
 		for i, f := range e.fields.Peek() {
 			title := func() string { return fmt.Sprintf(v.tr(keySubRule)(), i+indexStep) }
-			ui.Column().Style(s.Width(s.Fill), s.Radius(dip12), hairline, s.Padding(dip7, dip12), s.Background(panelColor)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Radius(dip10), hairline, s.BorderColor(detailEdge), s.Padding(dip10, dip12), s.Background(panelColor)).Children(func() {
 				ui.Row().Style(rowStyle, s.Gap(dip3), s.When(f.open.Get, s.Padding(dip0, dip0, dip7, dip0))).Children(func() {
 					disclosureButton(title, f.open.Get, func() { f.open.Set(!f.open.Peek()) })
 					ui.Show(f.open.Get, func() {
@@ -100,7 +105,7 @@ func (v *desktopShell) ruleList(ctx context.Context, e *subEditor, release func(
 							}
 						}
 						return strings.Join(append([]string{v.keywordMode(f.any.Get())}, terms...), spacedSlash)
-					}).Style(captionStyle, s.Width(s.Fill), s.SingleLine(true), s.Padding(dip0, dip4, dip4, dip35)).TooltipTruncated()
+					}).Style(captionStyle, s.Width(s.Fill), s.SingleLine(true), s.Padding(dip5, dip4, dip4, dip4)).TooltipTruncated()
 				})
 				disclosure(f.open.Get, s.Of(subDivider, s.Gap(dip11), s.Padding(dip12, dip3, dip8, dip3)), func() { v.ruleInputs(f, title, false, e.busy.Get, func() { e.message.Set(emptyString) }) })
 			})
@@ -249,7 +254,7 @@ func subscriptionOption[T ~string](v *desktopShell, e *subEditor, changed func()
 				k = archiveSuffix
 			}
 			return v.tr(historyKeyPrefix + k)()
-		}).Style(s.Height(dip32)).Disabled(e.busy.Get).OnChange(changed)
+		}).Style(detailOutline, s.Height(dip36), s.Justify(s.SpaceBetween), s.Grow(dip2), s.Basis(dip0), s.MinWidth(dip0)).Disabled(e.busy.Get).OnChange(changed)
 	})
 }
 
@@ -259,42 +264,21 @@ func (v *desktopShell) subscriptionOptions(ctx context.Context, e *subEditor, re
 		ui.TextInput(field).Placeholder(v.tr(key)).Label(v.tr(key)).Style(flexible, searchStyle).Disabled(e.busy.Get).OnChange(changed)
 	}
 
-	ui.Column().Style(subDivider, s.Gap(dip14)).Children(func() {
+	ui.Column().Style(subPanel).Children(func() {
 		ui.Text(v.tr(keySubMode)).Style(headingStyle)
-		pairRow := func(first, second func()) {
-			ui.Row().Style(rowStyle, s.Gap(dip22), s.Dynamic(func() s.Attr {
-				if v.viewport.Get().Width < dip930 {
-					return s.Direction(s.Vertical)
-				}
-				return s.Of()
-			})).Children(func() {
-				for _, fn := range []func(){first, second} {
-					ui.Column().Style(s.Dynamic(func() s.Attr {
-						if v.viewport.Get().Width < dip930 {
-							return s.Width(s.Fill)
-						}
-						return flexible
-					})).Children(fn)
-				}
-			})
-		}
-		pairRow(func() {
-			subscriptionOption(v, e, changed, e.channel, keySubChannel, app.ChannelGlobal, app.ChannelStable, app.ChannelAll)
-		}, func() { subscriptionOption(v, e, changed, e.mode, keySubStrategy, app.ModeLatest, app.ModeAll) })
-		pairRow(func() {
-			ui.DynamicOn(e.mode.Get, func(mode app.SubscriptionMode) {
-				if mode == app.ModeLatest {
-					subscriptionOption(v, e, changed, e.start, keySubStart, app.StartFuture, app.StartCurrent)
-				} else {
-					subscriptionOption(v, e, changed, e.start, keySubStart, app.StartFuture, app.StartCurrent, app.StartHistory)
-				}
-			})
-		}, func() {
-			ui.Show(canRematch, func() {
-				ui.Row().Style(rowStyle).Children(func() {
-					ui.Text(v.tr(keySubRematch)).Style(flexible, bodyStyle)
-					preferenceSwitch(e.rematch).Label(v.tr(keySubRematch)).Disabled(e.busy.Get).OnChange(changed)
-				})
+		subscriptionOption(v, e, changed, e.channel, keySubChannel, app.ChannelGlobal, app.ChannelStable, app.ChannelAll)
+		subscriptionOption(v, e, changed, e.mode, keySubStrategy, app.ModeLatest, app.ModeAll)
+		ui.DynamicOn(e.mode.Get, func(mode app.SubscriptionMode) {
+			if mode == app.ModeLatest {
+				subscriptionOption(v, e, changed, e.start, keySubStart, app.StartFuture, app.StartCurrent)
+			} else {
+				subscriptionOption(v, e, changed, e.start, keySubStart, app.StartFuture, app.StartCurrent, app.StartHistory)
+			}
+		})
+		ui.Show(canRematch, func() {
+			ui.Row().Style(rowStyle).Children(func() {
+				ui.Text(v.tr(keySubRematch)).Style(flexible, bodyStyle)
+				preferenceSwitch(e.rematch).Label(v.tr(keySubRematch)).Disabled(e.busy.Get).OnChange(changed)
 			})
 		})
 		ui.Show(func() bool {
@@ -315,7 +299,7 @@ func (v *desktopShell) subscriptionOptions(ctx context.Context, e *subEditor, re
 			})
 		})
 	})
-	ui.Column().Style(subDivider).Children(func() {
+	ui.Column().Style(subPanel, s.Padding(dip10, dip16), s.Gap(dip0)).Children(func() {
 		ui.Button(emptyString).Label(v.tr(keySubAdvanced)).Style(quietButtonStyle, s.Width(s.Fill), s.Height(dip32), s.Padding(dip0, dip4), s.Gap(dip8)).Expanded(e.advanced.Get).OnClick(func() { e.advanced.Set(!e.advanced.Peek()) }).Children(func() {
 			disclosureArrow(e.advanced.Get)
 			ui.Text(v.tr(keySubAdvanced)).Style(labelStyle)
@@ -327,43 +311,44 @@ func (v *desktopShell) subscriptionOptions(ctx context.Context, e *subEditor, re
 				return v.tr(keySubExpand)()
 			}).Style(captionStyle, s.TextColor(accentText))
 		})
-	})
-	disclosure(e.advanced.Get, s.Gap(dip8), func() {
-		ui.Row().Style(rowStyle).Children(func() {
-			ui.Text(v.tr(keyDirectory)).Style(captionStyle)
-			input(e.dir, keySubDir)
-			iconButton(iconFolder, v.tr(keySubPickDir), func() {
-				preferred, title := e.dir.Peek(), v.tr(keyDirectory)()
-				e.busy.Set(true)
-				v.work(func() {
-					dirs, err := mygo.Dialog.Open(mygo.OpenDialogOptions{DefaultPath: pickerDirectory(preferred, systemDownloads), Directory: true, CreateDirectories: true, Title: title, Parent: *v.win})
-					v.post(func() {
-						if ctx.Err() != nil {
-							return
-						}
-						e.busy.Set(false)
-						if err != nil {
-							v.report(err)
-						} else if len(dirs) > emptyCount {
-							e.dir.Set(dirs[firstIndex])
-							changed()
-						}
+		disclosure(e.advanced.Get, s.Of(s.Gap(dip10), s.Padding(dip10, dip0)), func() {
+			ui.Row().Style(rowStyle).Children(func() {
+				ui.Text(v.tr(keyDirectory)).Style(captionStyle)
+				input(e.dir, keySubDir)
+				iconButton(iconFolder, v.tr(keySubPickDir), func() {
+					preferred, title := e.dir.Peek(), v.tr(keyDirectory)()
+					e.busy.Set(true)
+					v.work(func() {
+						dirs, err := mygo.Dialog.Open(mygo.OpenDialogOptions{DefaultPath: pickerDirectory(preferred, systemDownloads), Directory: true, CreateDirectories: true, Title: title, Parent: *v.win})
+						v.post(func() {
+							if ctx.Err() != nil {
+								return
+							}
+							e.busy.Set(false)
+							if err != nil {
+								v.report(err)
+							} else if len(dirs) > emptyCount {
+								e.dir.Set(dirs[firstIndex])
+								changed()
+							}
+						})
 					})
-				})
-			}).Disabled(e.busy.Get)
-		})
-		subscriptionOption(v, e, changed, e.layout, keySubLayout, app.LayoutFlat, app.LayoutRepository, app.LayoutRepositoryRelease)
+				}).Disabled(e.busy.Get)
+			})
+			subscriptionOption(v, e, changed, e.layout, keySubLayout, app.LayoutFlat, app.LayoutRepository, app.LayoutRepositoryRelease)
 
-		ui.Row().Style(rowStyle).Children(func() {
-			ui.Text(v.tr(keySubCount)).Style(captionStyle)
-			input(e.count, keySubCount)
-			ui.Text(v.tr(keySubMib)).Style(captionStyle)
-			input(e.mib, keySubMib)
+			ui.Row().Style(rowStyle).Children(func() {
+				ui.Text(v.tr(keySubCount)).Style(captionStyle)
+				input(e.count, keySubCount)
+				ui.Text(v.tr(keySubMib)).Style(captionStyle)
+				input(e.mib, keySubMib)
+			})
 		})
 	})
 }
 
 const (
+	keySubEmptyDraft    = "sub_empty_draft"
 	archiveSuffix       = "archive"
 	armArchitecture     = "arm"
 	comma               = ","

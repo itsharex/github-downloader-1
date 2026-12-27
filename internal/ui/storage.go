@@ -264,7 +264,9 @@ func (v *desktopShell) directoryButtons() {
 					v.report(err)
 					return
 				}
-				v.report(mygo.Shell.OpenPath(path))
+				if err := openLocalPath(path); err != nil {
+					v.report(err)
+				}
 			})
 		}).Style(whiteButton, s.FontSize(fontSize12), s.Padding(dip0, dip4), flexible).Tooltip(v.tr(keyOpenDir)).Disabled(func() bool { return v.volume.Get().path == emptyString })
 		v.ioButton(buttonLabel(keyTaskChangeDir, keyTaskChangeShort), v.chooseDirectory).Tooltip(v.tr(keyTaskChangeDir)).Style(primaryStyle, s.BorderWidth(float32(hairlineWidth)), s.BorderColor(s.Hex(hexFFFFFF60)), s.FontSize(fontSize12), s.Padding(dip0, dip3), flexible).Disabled(v.saving)
@@ -278,9 +280,11 @@ func (v *desktopShell) logSettings() {
 				path := v.app.LogDirectory()
 				err := os.MkdirAll(path, privateDirMode)
 				if err == nil {
-					err = mygo.Shell.OpenPath(path)
+					err = openLocalPath(path)
 				}
-				v.report(err)
+				if err != nil {
+					v.report(err)
+				}
 			})
 		}).Style(settingsAction)
 	})

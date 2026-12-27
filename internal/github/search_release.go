@@ -119,6 +119,11 @@ func ReleaseAccessDenied(err error) bool {
 	return errors.As(err, &status) && status.Status == http.StatusForbidden && !errors.Is(err, network.ErrBudget)
 }
 
+func releaseNotFound(err error) bool {
+	var status *network.StatusError
+	return errors.As(err, &status) && status.Status == http.StatusNotFound && !errors.Is(err, network.ErrBudget)
+}
+
 // RepositoryUnavailable applies to a public parent lookup, not a release URL.
 func RepositoryUnavailable(err error) bool {
 	var status *network.StatusError
@@ -215,14 +220,16 @@ func (s *SearchSelection) Release(ctx context.Context, tag string, refresh bool)
 		var err error
 		r, err = s.source.client.fetchFor(ctx, q, s.source.account)
 		if err != nil {
-			var status *network.StatusError
-			if errors.As(err, &status) && status.Status == http.StatusNotFound {
-				if !refresh && tag == emptyString {
+			if tag == emptyString && releaseNotFound(err) {
+				if !refresh {
 					s.check.Store(currentCheck(ctx))
 				}
+				err = errors.Join(err, ErrReleaseWithdrawn)
+			}
+			if errors.Is(err, ErrReleaseWithdrawn) {
 				// Marketplace plans and legacy library heads may exist even
 				// when this selection has never cached a detail.
-				return errors.Join(err, ErrReleaseWithdrawn, s.shared.WithdrawRelease(ctx, s.Owner, s.Repo, s.ID, tag))
+				return errors.Join(err, s.shared.WithdrawRelease(ctx, s.Owner, s.Repo, s.ID, tag))
 			}
 			return err
 		}

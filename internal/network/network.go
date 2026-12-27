@@ -287,6 +287,7 @@ func (s *Service) connectProbe(ctx context.Context, network, address string, sec
 		ctx, finish = routeDialContext(ctx, request)
 		defer finish()
 	}
+	marketDial := secure && probe == nil && setup == nil && ctx.Value(marketConnectKey{}) != nil
 	var refresh *dnsQuery
 	try := func(ip, route string, more bool) (net.Conn, error) {
 		if request != nil && request.Err() != nil {
@@ -303,16 +304,21 @@ func (s *Service) connectProbe(ctx context.Context, network, address string, sec
 		if probe != nil && probe.attempted != nil {
 			probe.attempted[parsed.Unmap().String()] = true
 		}
-		var start time.Time
 		if probe != nil && probe.tlsConfig != nil {
 			probe.stage = DialTCP
 		}
-		if probe != nil {
-			start = time.Now()
-		}
 		attempt, finish := setup.dialContext(ctx, more)
 		defer finish()
+		fast := marketDial && route != sourceSystemDNS
+		if fast {
+			var stop context.CancelFunc
+			attempt, stop = context.WithTimeout(attempt, marketPreferredTimeout)
+			defer stop()
+		}
+		start := time.Now()
 		c, err := s.dialSocket(attempt, network, net.JoinHostPort(ip, port))
+		tcpTime := time.Since(start)
+		var tlsTime time.Duration
 		tcpFailed := err != nil
 		channel := PreferredIP
 		if route == sourceSystemDNS {
@@ -322,7 +328,7 @@ func (s *Service) connectProbe(ctx context.Context, network, address string, sec
 			probe.mu.Lock()
 			probe.measurement.Route = route
 			probe.measurement.SyntheticDNS = tun
-			probe.measurement.TCP += time.Since(start)
+			probe.measurement.TCP += tcpTime
 			probe.mu.Unlock()
 		}
 		if err == nil && secure {
@@ -342,13 +348,12 @@ func (s *Service) connectProbe(ctx context.Context, network, address string, sec
 			}
 			conn := tls.Client(c, config)
 			handshakeCtx, cancel := context.WithTimeout(attempt, handshakeSeconds*time.Second)
-			if probe != nil {
-				start = time.Now()
-			}
+			start = time.Now()
 			err = conn.HandshakeContext(handshakeCtx)
+			tlsTime = time.Since(start)
 			if probe != nil {
 				probe.mu.Lock()
-				probe.measurement.TLS += time.Since(start)
+				probe.measurement.TLS += tlsTime
 				probe.mu.Unlock()
 			}
 			cancel()
@@ -365,7 +370,10 @@ func (s *Service) connectProbe(ctx context.Context, network, address string, sec
 			}
 			return nil, request.Err()
 		}
-		recordDial(ctx, ip, channel, tun, err)
+		recordDial(ctx, ip, channel, tun, err, tcpTime, tlsTime)
+		if fast && err != nil && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+			s.coolMarketIP(host, ip)
+		}
 		if err != nil && setup != nil && !custom && !relayHost(host) {
 			setup.mu.Lock()
 			setup.failedDials[host+slash+ip] = true
@@ -393,7 +401,7 @@ func (s *Service) connectProbe(ctx context.Context, network, address string, sec
 	path, _ := ctx.Value(assetRouteKey{}).(assetPath)
 	entryRoute := path.routeFor(host)
 	if !custom && entryRoute != SystemDNS && (probe == nil || !probe.direct) {
-		candidates = slices.DeleteFunc(s.candidates(host), func(ip string) bool { return setup.dialFailed(host, ip) })
+		candidates = slices.DeleteFunc(s.candidates(host), func(ip string) bool { return setup.dialFailed(host, ip) || marketDial && s.marketCooling(host, ip) })
 	}
 	untried := func(addr netip.Addr) bool {
 		ip := addr.String()
@@ -507,8 +515,14 @@ func (b *cancelBody) Close() error { err := b.ReadCloser.Close(); b.cancel(); re
 // Do limits connection establishment without imposing a total body lifetime.
 // The caller owns Body.Close and supplies a context for the complete operation.
 func (s *Service) Do(req *http.Request) (*http.Response, error) {
+	if req.URL != nil && req.URL.Host == iconHost && readmeAttempt(req.Context()) {
+		return s.readmeRaw(req)
+	}
 	if err := validateRequest(req); err != nil {
 		return nil, err
+	}
+	if req.Context().Value(marketConnectKey{}) != nil && req.URL.Host == githubHost {
+		return s.doMarketWeb(req)
 	}
 	if req.URL.Path == searchPath || strings.EqualFold(req.URL.Hostname(), apiHost) && strings.HasPrefix(req.URL.Path, searchRoot) {
 		if req.Method != http.MethodGet || req.Body != nil || !allowedSearchURL(req.URL) || req.Context().Value(registryValidators{}) != nil {
@@ -665,7 +679,7 @@ func (s *Service) do(req *http.Request, probe *endpointProbe) (*http.Response, e
 		observationMu.Unlock()
 		// Surface a service cooldown before a metadata deadline can turn it into a transport error.
 		cooling := res.StatusCode == http.StatusServiceUnavailable && !limitUntil(res, time.Now()).IsZero()
-		if attempt == firstIndex && ctx.Value(registryValidators{}) == nil && !cooling && (&StatusError{Status: res.StatusCode}).Retryable() && (setup == nil || !setup.retried && res.Header.Get(headerRetryAfter) == emptyString) {
+		if attempt == firstIndex && ctx.Value(registryValidators{}) == nil && !readmeAttempt(ctx) && !cooling && (&StatusError{Status: res.StatusCode}).Retryable() && (setup == nil || !setup.retried && res.Header.Get(headerRetryAfter) == emptyString) {
 			if setup != nil {
 				setup.retried = true
 			}

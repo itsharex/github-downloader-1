@@ -109,6 +109,8 @@ const (
 
 // store.go
 const (
+	sqlClearCanceledTasks = `DELETE FROM tasks WHERE id IN (SELECT value FROM json_each(?))
+		AND lower(json_extract(CAST(payload AS TEXT),'$.State'))=? RETURNING id`
 	sqlClearIndexedTasksDeleteTasks = `DELETE FROM tasks WHERE id=?1 AND EXISTS (
 		SELECT 1 FROM download_history h JOIN library_entries e ON e.id=h.entry_id
 		WHERE h.task_id=?1 AND h.path=?2 AND h.path<>''

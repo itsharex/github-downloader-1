@@ -40,6 +40,45 @@ func sampleCards(n int) []library.Card {
 	return cards
 }
 
+func TestLibraryDetailDownloadUsesCurrentRelease(t *testing.T) {
+	if runtime.GOOS != systemWindows || runtime.GOARCH != archAmd64 {
+		t.Skip(testWinX64Zip)
+	}
+	tt, v := shellFixture(t)
+	tt.SetReduceMotion(true)
+	tt.Resize(testDIP1440, testDIP900)
+	cards := sampleCards(singleItem)
+	c := &cards[firstIndex]
+	c.RepositoryID = sampleID42
+	c.Latest.Owner, c.Latest.Repo, _ = strings.Cut(c.Repo, pathSlash)
+	c.Latest.Assets = []github.Asset{{ID: sampleID1, Name: testWinX64Zip, Size: sampleBytes1234}}
+	var got downloader.Resource
+	var file string
+	v.download = func(resource downloader.Resource, name string) { got, file = resource, name }
+	v.cards.Set(cards)
+	v.page.Set(pageLibrary)
+	tt.Frame()
+	v.inspecting.Set(appInspection{id: c.ID})
+	tt.Frame()
+	label := v.tr(keyMarketDownload)()
+	if !tt.HasExactText(label) || !tt.HasExactText(c.Latest.Tag) {
+		t.Fatal(tt.Texts())
+	}
+	next := *c
+	next.Latest.Tag, next.Latest.ID = testV300, sampleID3
+	asset := github.Asset{ID: sampleID2, Name: testWindowsX64Exe, Size: sampleBytes20}
+	next.Latest.Assets = []github.Asset{asset}
+	v.cards.Set([]library.Card{next})
+	tt.Frame()
+	if !tt.HasExactText(next.Latest.Tag) {
+		t.Fatal(tt.Texts())
+	}
+	click(t, tt, label)
+	if got.RepositoryID != next.RepositoryID || got.ReleaseID != next.Latest.ID || got.Tag != next.Latest.Tag || got.AssetID != asset.ID || file != asset.Name {
+		t.Fatal(got, file)
+	}
+}
+
 func TestLibraryCheckFailureKeepsCardInformation(t *testing.T) {
 	tt, v := categoryFixture(t, false)
 	tt.Resize(testDIP820, testDIP600)
@@ -149,44 +188,185 @@ func TestLibrarySearchFocus(t *testing.T) {
 	}
 }
 
-func TestFavoriteStampOnlyInAllApps(t *testing.T) {
+func TestCustomOrderHidesPinInDetails(t *testing.T) {
+	tt, v := categoryFixture(t, false)
+	v.categories.sortBy.Set(keyByCustom)
+	tt.Frame()
+	click(t, tt, testOwner1LocalSend)
+	if tt.HasExactText(v.tr(keyUnpinApp)()) || tt.HasExactText(v.tr(keyPinApp)()) || !tt.HasExactText(v.tr(keyStopTracking)()) {
+		t.Fatal(tt.Texts())
+	}
+}
+
+func TestPinMarkerFollowsSortOrder(t *testing.T) {
 	tt, v := shellFixture(t)
 	tt.SetReduceMotion(true)
 	cards := sampleCards(cardCount1)
 	cards[firstIndex].Pinned = true
 	v.cards.Set(cards)
 	click(t, tt, wantMyApps)
-	checkStamp := func(want bool) {
+	check := func(want bool) {
 		t.Helper()
-		if !tt.HasExactText(testMotrix) || tt.HasExactText(v.tr(keyFavoriteStamp)()) != want {
-			t.Fatalf(msgWantFavoriteStampVisibleVOnMotrix, want, tt.Texts())
+		tt.Frame()
+		if !tt.HasExactText(testMotrix) || tt.HasExactText(v.tr(keyPinnedApp)()) != want || tt.HasExactText(v.tr(keyAppPinned)()) {
+			t.Fatal(want, tt.Texts())
 		}
 	}
-	checkStamp(true)
+	check(true)
 	header, ok := tt.Find(testOwner0Motrix)
 	if !ok {
 		t.Fatal(msgMissingPinnedCardHeader)
 	}
-	stamp, ok := tt.Find(v.tr(keyFavoriteStamp)())
-	if !ok || stamp.Y+stamp.H <= header.Y+header.H {
-		t.Fatalf(msgFavoriteStampShouldExtendBehindTheCard, stamp, header)
-	}
 	tt.ClickAt(ui.Point{X: header.X + testDIP20, Y: header.Y + testDIP20})
 	tt.Frame()
-	if v.inspecting.Peek().id != cards[firstIndex].ID {
-		t.Fatal(msgFavoriteStampBlockedTheCardIcon)
+	if v.inspecting.Peek().id != cards[firstIndex].ID || !tt.HasExactText(v.tr(keyUnpinApp)()) {
+		t.Fatal(tt.Texts())
 	}
 	click(t, tt, wantDismiss)
-	for _, tab := range []string{wantAvailable, wantPinned} {
-		click(t, tt, tab)
-		checkStamp(false)
-		click(t, tt, v.tr(keyLibraryAll)())
-		checkStamp(true)
-	}
-	unpinned := sampleCards(cardCount1)
-	v.cards.Set(unpinned)
+	click(t, tt, wantAvailable)
+	check(true)
+	v.categories.sortBy.Set(keyByCustom)
+	check(false)
+	v.categories.sortBy.Set(keyByAdded)
+	check(true)
+	v.cards.Set(sampleCards(cardCount1))
+	check(false)
+}
+
+func TestPinnedCardLongName(t *testing.T) {
+	tt, v, _, _ := categoryDBFixture(t)
+	tt.SetReduceMotion(true)
+	tt.Resize(testDIP1440, testDIP900)
+	cards := sampleCards(cardCount1)
+	c := &cards[firstIndex]
+	c.Repo = fmt.Sprintf(testOwner, firstIndex, testVeryLongApplicationNameForLayout)
+	c.Pinned = true
+	c.State = keyNotDownloaded
+	c.History = nil
+	v.cards.Set(cards)
 	tt.Frame()
-	checkStamp(false)
+	for _, lang := range []string{languageChinese, languageEnglish} {
+		v.language.Set(lang)
+		if lang == languageEnglish {
+			v.artUsers[c.ID].image.Set(brandBitmap)
+			v.window.SetTheme(v.dark)
+		}
+		tt.Frame()
+		tt.Advance(time.Second)
+		marker, shown := tt.Find(v.tr(keyPinnedApp)())
+		more, found := tt.Find(fmt.Sprintf(v.tr(keyCategoryMore)(), c.Name()))
+		if !shown || !found || marker.W <= dip0 || marker.X+marker.W > more.X || more.X-marker.X > dip40 || marker.Center().Y < more.Y || marker.Center().Y > more.Y+more.H || tt.HasExactText(v.tr(keyAppPinned)()) || tt.HasExactText(v.tr(keyNotDownloaded)()) {
+			t.Fatal(lang, more, marker, tt.Texts())
+		}
+		menuPreview(t, tt, keyPinnedApp+hyphen+lang)
+	}
+}
+
+func TestLibraryDownloadStatusHints(t *testing.T) {
+	for _, lang := range []string{languageChinese, languageEnglish} {
+		tt, v := shellFixture(t)
+		tt.SetReduceMotion(true)
+		v.language.Set(lang)
+		v.page.Set(pageLibrary)
+		for _, test := range []struct{ state, hint string }{
+			{keyNotDownloaded, keyNotDownloadedHint},
+			{keyDownloadedLatest, keyDownloadedLatestHint},
+			{keyUpdateAvailable, keyUpdateAvailableHint},
+		} {
+			cards := sampleCards(cardCount1)
+			cards[firstIndex].State = test.state
+			if test.state == keyNotDownloaded {
+				cards[firstIndex].History = nil
+			} else if test.state == keyDownloadedLatest {
+				cards[firstIndex].History[firstIndex].Tag = testV200
+			}
+			tt.MoveTo(ui.Point{})
+			v.cards.Set(cards)
+			tt.Frame()
+			tt.Frame()
+			header, ok := tt.Find(testOwner0Motrix)
+			target := v.tr(test.state)()
+			if test.state == keyNotDownloaded {
+				if tt.HasExactText(target) {
+					t.Fatal(target, tt.Texts())
+				}
+				target = emDash
+			}
+			marker, found := tt.Find(target)
+			if test.state == keyUpdateAvailable {
+				// The smart view and the version dot have the same accessible name.
+				found = false
+				for _, node := range tt.AccessAll() {
+					if node.Name != target || node.Bounds.X < header.X {
+						continue
+					}
+					if header.Contains(node.Bounds.Center()) {
+						t.Fatal(test.state, header, node.Bounds)
+					}
+					if node.Bounds.W > dip0 && node.Bounds.W <= dip8 {
+						marker, found = node.Bounds, true
+					}
+				}
+			}
+			if !ok || !found || marker.Y < header.Y+header.H {
+				t.Fatal(test.state, header, marker)
+			}
+			tt.MoveTo(marker.Center())
+			tt.Advance(time.Second)
+			tt.Frame()
+			if !tt.HasExactText(v.tr(test.hint)()) {
+				t.Fatal(lang, test.hint, header, marker, tt.Texts())
+			}
+			menuPreview(t, tt, test.hint+hyphen+lang)
+			v.progress.Set(library.Progress{Current: cards[firstIndex].ID})
+			tt.Advance(time.Second)
+			tt.Frame()
+			if !tt.HasExactText(v.tr(keyLibraryChecking)()) || tt.HasExactText(v.tr(test.hint)()) {
+				t.Fatal(lang, test.hint, tt.Texts())
+			}
+			v.progress.Set(library.Progress{})
+		}
+	}
+}
+
+func TestLibraryVersionMarkers(t *testing.T) {
+	tt, v := shellFixture(t)
+	tt.Resize(testDIP1440, testDIP900)
+	tt.SetReduceMotion(true)
+	v.page.Set(pageLibrary)
+	cards := sampleCards(cardCount3)
+	cards[firstIndex].Pinned = true
+	cards[secondIndex].Pinned = false
+	cards[thirdIndex].State = keyNotDownloaded
+	cards[thirdIndex].History = nil
+	for i := range cards {
+		cards[i].Checked = v.clock.Peek()
+	}
+	v.cards.Set(cards)
+	for _, dark := range []bool{false, true} {
+		mode := keyLibraryDownloaded
+		if dark {
+			v.window.SetTheme(v.dark)
+			mode = keyDownloadedLatest
+		}
+		tt.Frame()
+		tt.Advance(time.Second)
+		menuPreview(t, tt, mode)
+		mark, shown := tt.Find(v.tr(keyDownloadedLatest)())
+		latest, ok := tt.Find(testV200)
+		if !shown || !ok || mark.W <= dip0 || mark.W > dip18 || mark.Y < latest.Y-dip4 || mark.Y > latest.Y+latest.H || tt.HasExactText(v.tr(keyLibrarySame)()) {
+			t.Fatal(mark, latest)
+		}
+		dot := false
+		for _, node := range tt.AccessAll() {
+			if node.Name == v.tr(keyUpdateAvailable)() && node.Bounds.W <= dip8 && node.Bounds.W > dip0 && node.Bounds.X >= latest.X+latest.W && node.Bounds.Center().Y >= latest.Y && node.Bounds.Center().Y <= latest.Y+latest.H {
+				dot = true
+			}
+		}
+		if !dot {
+			t.Fatal(latest, tt.Texts())
+		}
+	}
 }
 
 func TestGridKeyboardCursorOutline(t *testing.T) {
@@ -348,18 +528,19 @@ func TestLibraryDetailsNativeAttachmentFilters(t *testing.T) {
 	tt.Frame()
 	click(t, tt, c.Repo)
 	click(t, tt, v.tr(keyReleaseAssets)())
+	menuPreview(t, tt, keyReleaseAssets+hyphen+pageLibrary)
 	if runtime.GOOS == systemDarwin {
-		if !tt.Checked(v.tr(keyReleaseDarwin)()) || !tt.Checked(v.tr(prefixRelease+runtime.GOARCH)()) ||
+		if !detailFilterIs(tt, v, keyRuleOS, keyReleaseDarwin) || !detailFilterIs(tt, v, keyRuleArch, prefixRelease+runtime.GOARCH) ||
 			!tt.HasText(downVidMac) || !tt.HasText(downVidMacZip) || tt.HasText(downVidWin) || tt.HasText(downVidLinux) ||
 			!tt.HasExactText(v.tr(keyReleaseSuggested)()) {
 			t.Fatal(tt.Texts())
 		}
 		menuPreview(t, tt, downVidPreview)
 	}
-	click(t, tt, v.tr(keyReleaseWindows)())
+	pickDetailFilter(t, tt, v, keyRuleOS, keyReleaseWindows)
 	click(t, tt, v.tr(keyAppDetails)())
 	click(t, tt, v.tr(keyReleaseAssets)())
-	if !tt.Checked(v.tr(keyReleaseWindows)()) || !tt.HasText(downVidWin) || tt.HasText(downVidMac) {
+	if !detailFilterIs(tt, v, keyRuleOS, keyReleaseWindows) || !tt.HasText(downVidWin) || tt.HasText(downVidMac) {
 		t.Fatal(tt.Texts())
 	}
 }
@@ -445,10 +626,11 @@ func TestLibraryVersionFollowsConfirmedSnapshot(t *testing.T) {
 	cards[secondIndex].Latest.Tag = testV300
 	cards[secondIndex].Checked = v.clock.Peek()
 	cards[secondIndex].Latest.Body = emptyString
-	cards[secondIndex].Latest.Assets = []github.Asset{{Name: testWinX64Zip}}
+	installer := testMotrix2 + runtime.GOOS + hyphen + runtime.GOARCH + extZip
+	cards[secondIndex].Latest.Assets = []github.Asset{{Name: installer}}
 	v.cards.Set(cards)
 	tt.Frame()
-	if !tt.HasText(fmt.Sprintf(appLatestTagFormat, testV300, v.tr(keyLatestTag)())) || !tt.HasText(testWinX64Zip) || v.page.Peek() != pageLibrary {
+	if !tt.HasText(fmt.Sprintf(appLatestTagFormat, testV300, v.tr(keyLatestTag)())) || !tt.HasText(installer) || v.page.Peek() != pageLibrary {
 		t.Fatal(tt.Texts())
 	}
 	cards = sampleCards(cardCount2)
@@ -477,8 +659,7 @@ func TestAppHeaderActions(t *testing.T) {
 	link, ok := tt.Find(v.tr(keyOpenRepo)())
 	closeButton, closeOK := tt.Find(wantDismiss)
 	picker, pickerOK := tt.Find(v.tr(keyReleaseVersions)())
-	if !ok || !closeOK || !pickerOK || link.X+link.W > picker.X || picker.X+picker.W > closeButton.X ||
-		link.Center().Y < picker.Y || link.Center().Y >= picker.Center().Y || picker.Center().Y != closeButton.Center().Y {
+	if !ok || !closeOK || !pickerOK || link.Y+link.H > picker.Y || picker.X+picker.W > closeButton.X || picker.Center().Y != closeButton.Center().Y {
 		t.Fatal(msgHeaderActionsOverlapOrAreMisaligned, link, picker, closeButton)
 	}
 	click(t, tt, v.tr(keyOpenRepo)())
@@ -566,7 +747,7 @@ func TestAppDetailToggleFeedback(t *testing.T) {
 		refresh()
 		tt.Advance(testMilliseconds250 * time.Millisecond)
 		r, shown := tt.Find(result)
-		if reported != nil || !shown || r.X < before.X || r.X+r.W > before.X+before.W {
+		if reported != nil || !shown || !before.Contains(r.Center()) || r.X < before.X || r.X+r.W > before.X+before.W {
 			t.Fatal(reported, before, r, tt.Texts())
 		}
 		tt.Advance(resultDuration)
@@ -667,16 +848,15 @@ func TestLibraryGridAndDialog(t *testing.T) {
 		t.Fatal(tt.Texts())
 	}
 	click(t, tt, wantDismiss)
-	click(t, tt, wantPinned)
-	if tt.HasText(testMotrix) || !tt.HasText(testOwner1LocalSend) {
+	click(t, tt, wantAvailable)
+	if !tt.HasText(testMotrix) || tt.HasText(testOwner1LocalSend) {
 		t.Fatal(msgFilterDidNotNarrowResults)
 	}
 	click(t, tt, wantDownloads)
 	click(t, tt, wantMyApps)
-	if tt.HasText(testMotrix) {
+	if !tt.HasText(testMotrix) || tt.HasText(testOwner1LocalSend) {
 		t.Fatal(msgFilterLost)
 	}
-	click(t, tt, wantAvailable)
 	v.query = func(string) { t.Fatal(msgLibraryDownloadOpenedASeparateReleaseQuery) }
 	click(t, tt, wantDownloadUpdate)
 	if v.inspecting.Peek() != (appInspection{id: sampleID1, tab: keyReleaseAssets}) || v.page.Peek() != pageLibrary || tt.HasText(wantHistory) {
@@ -823,8 +1003,6 @@ const (
 	msgDetailsDidNotOpen                          = "details did not open"
 	msgEscapeShouldOnlyDismissTheIconMenu         = "Escape should only dismiss the icon menu"
 	msgExpectedTheConfirmedPreviewInTheOpen       = "expected the confirmed preview in the open dialog"
-	msgFavoriteStampBlockedTheCardIcon            = "favorite stamp blocked the card icon"
-	msgFavoriteStampShouldExtendBehindTheCard     = "favorite stamp should extend behind the card body, got stamp %v and header %v"
 	msgHeaderActionsOverlapOrAreMisaligned        = "header actions overlap or are misaligned"
 	msgIconMenuShouldOpenBelowTheApp              = "icon menu should open below the app icon"
 	msgKeyboardActivationLost                     = "keyboard activation lost"
@@ -845,7 +1023,6 @@ const (
 	msgUnexpectedFocusOrBatchSelection            = "unexpected focus or batch selection"
 	msgUnexpectedNavigationToQuery                = "unexpected navigation to query"
 	msgViewingAReleaseDisturbedTheLibraryOr       = "viewing a release disturbed the library or the independent query"
-	msgWantFavoriteStampVisibleVOnMotrix          = "want favorite stamp visible=%v on Motrix, got %v"
 	sampleAfterDetails                            = "after details"
 	sampleCardEdge                                = "card edge"
 	sampleGridFocused                             = "grid focused"

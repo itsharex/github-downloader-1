@@ -11,28 +11,34 @@ import (
 	"net/http/httptrace"
 	"net/netip"
 	"sync"
+	"time"
 )
 
 // RouteEvent contains only controlled codes and transport metadata, never
 // request URLs, headers, response bodies or raw error text.
 type RouteEvent struct {
-	ID        string     `json:"id"`
-	Task      string     `json:"task_id,omitempty"`
-	Stage     RouteStage `json:"stage"`
-	Host      string     `json:"host,omitempty"`
-	Source    string     `json:"source,omitempty"`
-	Channel   AssetRoute `json:"channel,omitempty"`
-	IP        string     `json:"ip,omitempty"`
-	AttemptIP string     `json:"attempt_ip,omitempty"`
-	Proxy     bool       `json:"proxy,omitempty"`
-	ProxyIP   string     `json:"proxy_ip,omitempty"`
-	TUN       bool       `json:"tun,omitempty"`
-	Reused    bool       `json:"reused,omitempty"`
-	Status    int        `json:"status,omitempty"`
-	Failure   string     `json:"error,omitempty"`
-	Fallback  bool       `json:"fallback"`
-	Reason    string     `json:"fallback_reason,omitempty"`
-	Retry     string     `json:"retry_reason,omitempty"`
+	DurationMS float64    `json:"duration_ms"`
+	ElapsedMS  float64    `json:"elapsed_ms"`
+	TCPMS      float64    `json:"tcp_ms,omitempty"`
+	TLSMS      float64    `json:"tls_ms,omitempty"`
+	Part       *int       `json:"part,omitempty"`
+	ID         string     `json:"id"`
+	Task       string     `json:"task_id,omitempty"`
+	Stage      RouteStage `json:"stage"`
+	Host       string     `json:"host,omitempty"`
+	Source     string     `json:"source,omitempty"`
+	Channel    AssetRoute `json:"channel,omitempty"`
+	IP         string     `json:"ip,omitempty"`
+	AttemptIP  string     `json:"attempt_ip,omitempty"`
+	Proxy      bool       `json:"proxy,omitempty"`
+	ProxyIP    string     `json:"proxy_ip,omitempty"`
+	TUN        bool       `json:"tun,omitempty"`
+	Reused     bool       `json:"reused,omitempty"`
+	Status     int        `json:"status,omitempty"`
+	Failure    string     `json:"error,omitempty"`
+	Fallback   bool       `json:"fallback"`
+	Reason     string     `json:"fallback_reason,omitempty"`
+	Retry      string     `json:"retry_reason,omitempty"`
 }
 
 type RouteStage string
@@ -48,6 +54,27 @@ const (
 	MarketIconCache    RouteStage = "market_icons_cached"
 	MarketIconsDone    RouteStage = "market_icons_done"
 	MarketDone         RouteStage = "market_done"
+	MarketWebDone      RouteStage = "market_web_done"
+	MarketWebSkipped   RouteStage = "market_web_skipped"
+	MarketRelayWait    RouteStage = "market_relay_wait"
+	MarketRawDone      RouteStage = "market_raw_done"
+	MarketIdentityDone RouteStage = "market_identity_done"
+	MarketRefDone      RouteStage = "market_ref_done"
+	MarketIndexDone    RouteStage = "market_index_done"
+	MarketListDone     RouteStage = "market_list_done"
+	MarketLocal        RouteStage = "market_local_snapshot"
+	MarketFetch        RouteStage = "market_fetch"
+	MarketValidate     RouteStage = "market_validate"
+	MarketSave         RouteStage = "market_save"
+	MarketViewRead     RouteStage = "market_view"
+	MarketRepositories RouteStage = "market_repositories"
+	MarketReady        RouteStage = "market_list_ready"
+	MarketPresented    RouteStage = "market_ui_applied"
+	MarketIndexReuse   RouteStage = "market_index_reused"
+	MarketPartDone     RouteStage = "market_part_done"
+	MarketIconRead     RouteStage = "market_icons_read"
+	MarketIconVerify   RouteStage = "market_icons_validate"
+	MarketIconSave     RouteStage = "market_icons_save"
 	DownloadRequest    RouteStage = "download"
 	DownloadDone       RouteStage = "download_done"
 	routeHTTP                     = "http_%d"
@@ -61,6 +88,7 @@ const (
 	routeDigest                   = "sha256_mismatch"
 	routeUnavailable              = "relay_unavailable"
 	routeBusy                     = "relay_busy"
+	routeWebCooling               = "market_web_cooldown"
 	routeExitChanged              = "exit_changed"
 	routeDial                     = "dial_failed"
 	routeIdle                     = "idle_timeout"
@@ -97,6 +125,8 @@ func routeReason(err error) string {
 		return routeUnavailable
 	case errors.Is(err, errRelayBusy):
 		return routeBusy
+	case errors.Is(err, errMarketWebCooling):
+		return routeWebCooling
 	case errors.Is(err, errExitChanged):
 		return routeExitChanged
 	}
@@ -114,6 +144,8 @@ type routeStageKey struct{}
 // Each log belongs to one sequential refresh or transfer, including its
 // retries. Detached transport callbacks only touch their own locked hop.
 type routeLog struct {
+	started, origin            time.Time
+	part                       *int
 	id, task                   string
 	write                      func(RouteEvent)
 	next, retry, firstFallback string
@@ -125,12 +157,15 @@ func WithRouteLog(ctx context.Context, task string, write func(RouteEvent)) cont
 		return ctx
 	}
 	var id string
+	now := time.Now()
+	origin := now
 	if parent := logFor(ctx); parent != nil && task == emptyString {
 		id = parent.id
+		origin = parent.origin
 	} else {
 		id = rand.Text()
 	}
-	return context.WithValue(ctx, routeLogKey{}, &routeLog{id: id, task: task, write: write})
+	return context.WithValue(ctx, routeLogKey{}, &routeLog{id: id, task: task, write: write, started: now, origin: origin})
 }
 
 func logFor(ctx context.Context) *routeLog {
@@ -168,14 +203,36 @@ func RouteBodyFailure(ctx context.Context, err error) {
 	}
 }
 
+// Parallel parts share only the refresh ID and clock. Retries belong to one part.
+func WithRoutePart(ctx context.Context, n int) context.Context {
+	if parent := logFor(ctx); parent != nil {
+		ctx = WithRouteLog(ctx, emptyString, parent.write)
+		logFor(ctx).part = &n
+	}
+	return ctx
+}
+
+func milliseconds(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
+
+func RouteStep(ctx context.Context, stage RouteStage, start time.Time, err error) {
+	RouteDuration(ctx, stage, time.Since(start), err)
+}
+func RouteDuration(ctx context.Context, stage RouteStage, duration time.Duration, err error) {
+	if l := logFor(ctx); l != nil {
+		l.write(RouteEvent{ID: l.id, Task: l.task, Stage: stage, Failure: routeReason(err), DurationMS: milliseconds(duration), ElapsedMS: milliseconds(time.Since(l.origin)), Part: l.part})
+	}
+}
+
 func RouteResult(ctx context.Context, stage RouteStage, err error) {
 	if l := logFor(ctx); l != nil {
-		l.write(RouteEvent{ID: l.id, Task: l.task, Stage: stage, Failure: routeReason(err), Fallback: l.firstFallback != emptyString, Reason: l.firstFallback})
+		l.write(RouteEvent{ID: l.id, Task: l.task, Stage: stage, Failure: routeReason(err), Fallback: l.firstFallback != emptyString, Reason: l.firstFallback, DurationMS: milliseconds(time.Since(l.started)), ElapsedMS: milliseconds(time.Since(l.origin)), Part: l.part})
 	}
 }
 
 func (l *routeLog) emit(e RouteEvent) {
 	e.ID, e.Task = l.id, l.task
+	e.Part = l.part
+	e.ElapsedMS = milliseconds(time.Since(l.origin))
 	e.Reason, e.Retry = l.next, l.retry
 	e.Fallback = e.Reason != emptyString
 	if e.Fallback && l.firstFallback == emptyString {
@@ -195,6 +252,7 @@ type selectedConn struct {
 
 type hopLogKey struct{}
 type hopLog struct {
+	started   time.Time
 	mu        sync.Mutex
 	event     RouteEvent
 	attempts  []RouteEvent
@@ -219,7 +277,7 @@ func beginHop(ctx context.Context, req *http.Request, relay *relayState, proxy b
 			e.Channel = SystemDNS
 		}
 	}
-	hop := &hopLog{event: e}
+	hop := &hopLog{event: e, started: time.Now()}
 	return context.WithValue(ctx, hopLogKey{}, hop), hop
 }
 
@@ -250,7 +308,7 @@ func (h *hopLog) got(info httptrace.GotConnInfo) {
 
 // Called by the dialer, which may outlive the request. Never attribute a
 // speculative connection to a request that got a different pooled socket.
-func recordDial(ctx context.Context, ip string, route AssetRoute, tun bool, err error) {
+func recordDial(ctx context.Context, ip string, route AssetRoute, tun bool, err error, tcp, tlsTime time.Duration) {
 	h, _ := ctx.Value(hopLogKey{}).(*hopLog)
 	if h == nil {
 		return
@@ -261,6 +319,8 @@ func recordDial(ctx context.Context, ip string, route AssetRoute, tun bool, err 
 		return
 	}
 	e := h.event
+	e.TCPMS, e.TLSMS = milliseconds(tcp), milliseconds(tlsTime)
+	e.DurationMS = milliseconds(tcp + tlsTime)
 	if e.Channel != ThirdParty {
 		e.Channel = route
 	}
@@ -283,6 +343,7 @@ func (h *hopLog) finish(ctx context.Context, res *http.Response, err error) {
 	h.mu.Lock()
 	h.connected = true
 	attempts, e := h.attempts, h.event
+	e.DurationMS = milliseconds(time.Since(h.started))
 	h.mu.Unlock()
 	l := logFor(ctx)
 	if e.Reused {
@@ -295,15 +356,22 @@ func (h *hopLog) finish(ctx context.Context, res *http.Response, err error) {
 		}
 	}
 	if err != nil {
+		if errors.Is(err, context.Canceled) && context.Cause(ctx) == context.DeadlineExceeded {
+			err = context.DeadlineExceeded
+		}
 		e.Failure = routeReason(err)
 	}
 	for i, a := range attempts {
 		if i == len(attempts)-lastIndexOffset && e.IP == emptyString && e.ProxyIP == emptyString && err != nil {
 			if a.Failure == emptyString || e.Proxy {
+				a.DurationMS = e.DurationMS
 				a.Failure = e.Failure
 			}
 			l.emit(a)
 			return
+		}
+		if a.Failure == emptyString && (a.AttemptIP == e.IP || a.ProxyIP != emptyString && a.ProxyIP == e.ProxyIP) {
+			e.TCPMS, e.TLSMS = a.TCPMS, a.TLSMS
 		}
 		if a.Failure != emptyString {
 			l.emit(a)

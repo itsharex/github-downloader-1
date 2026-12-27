@@ -258,12 +258,13 @@ func (v *desktopShell) selectionBar(visible, selected func() []github.Asset, che
 }
 
 func (v *desktopShell) resumeReleaseAsset(r github.Release, asset github.Asset, st assetStatus) {
-	if r.Provider != app.MarketSnapshotProvider {
+	resource := v.releaseResource(r, asset)
+	if !app.RequiresMarketValidation(resource) {
 		v.resumeAsset(st)
 		return
 	}
 	view := v.cardView
-	pick := downloader.Selection{Resource: v.releaseResource(r, asset), Name: asset.Name}
+	pick := downloader.Selection{Resource: resource, Name: asset.Name}
 	v.work(func() {
 		if err := v.app.CheckSnapshotResume(v.ctx, view, pick, st.id); err != nil {
 			v.report(err)
@@ -333,7 +334,7 @@ func (v *desktopShell) assetAction(status func() assetStatus, download func(), r
 			}
 			v.ioButton(v.tr(label), func() { resume(st) }).Style(assetSecondary, assetActionStyle)
 		case emptyString, keyAssetMissing:
-			v.ioAction(keyDownload, v.tr(keyDownload), download).Style(button, assetActionStyle)
+			v.ioAction(keyDownload, v.tr(keyDownload), download).Style(button)
 		default:
 			ui.Button(v.tr(keyViewTask)).Style(assetSecondary, assetActionStyle).OnClick(func() { v.showDownloads() })
 		}

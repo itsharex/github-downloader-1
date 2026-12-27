@@ -2,15 +2,19 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/lifei6671/github-downloader/internal/app"
 	"github.com/lifei6671/github-downloader/internal/downloader"
 	"github.com/lifei6671/github-downloader/internal/network"
 	"github.com/lifei6671/github-downloader/internal/ui/icons"
@@ -75,13 +79,21 @@ func (v *desktopShell) batchButton(tasks func() []downloader.Task, label string)
 		}
 		run = func(id string) { v.resume(id) }
 	}
-	iconControl(v.tr(label), func() {
+	v.batchControl(tasks, label, icon, enabled, func() {
 		for _, task := range tasks() {
 			if enabled(task) {
 				run(task.ID)
 			}
 		}
-	}).Tooltip(func() string {
+	})
+}
+
+func (v *desktopShell) batchControl(tasks func() []downloader.Task, label, icon string, enabled func(downloader.Task) bool, run func()) ui.Element {
+	control := taskIconControl
+	if ui.Current() != v.window {
+		control = iconControl
+	}
+	return control(v.tr(label), run).Tooltip(func() string {
 		n := firstIndex
 		for _, t := range tasks() {
 			if enabled(t) {
@@ -97,16 +109,135 @@ func (v *desktopShell) batchButton(tasks func() []downloader.Task, label string)
 	})
 }
 
-func (v *desktopShell) taskActions(filtered func() []downloader.Task) {
+func (v *desktopShell) taskActions(filtered func() []downloader.Task, filter, search *ui.Signal[string]) {
 	ui.Row().Style(s.Align(s.Center), s.Shrink(dip0)).Children(func() {
 		for _, label := range []string{keyPauseAll, keyResumeAll, keyRetryAll} {
 			v.batchButton(filtered, label)
 		}
+		open := ui.NewSignal(false)
+		dismiss := func(_, _ string) { open.Set(false) }
+		ui.Watch(filter.Get, dismiss)
+		ui.Watch(search.Get, dismiss)
+		ui.Watch(v.page.Get, dismiss)
+		trigger := v.batchControl(filtered, keyClearRecords, iconDeleteBin, v.canClearRecord, func() {
+			open.Set(!open.Peek())
+		})
+		ui.Popover(trigger, open, func(panel ui.Element) {
+			var selection []downloader.Task
+			hint := keyClearRecordsHint
+			for _, task := range filtered() {
+				if v.canClearRecord(task) {
+					selection = append(selection, task)
+					if task.State == downloader.StateFailed {
+						hint = keyClearFailedHint
+					}
+				}
+			}
+			glassMenuPanel(panel).Style(s.Width(dip300), s.Padding(dip14), s.Gap(dip12))
+			ui.Text(func() string { return fmt.Sprintf(v.tr(hint)(), len(selection)) }).Style(bodyStyle)
+			line(func() {
+				space()
+				ui.Button(v.tr(keyCancel)).Style(controlStyle).AutoFocus().OnClick(func() { open.Set(false) })
+				ui.Button(v.tr(keyConfirmClearRecords)).Style(controlStyle, s.TextColor(s.Palette.Danger)).OnClick(func() {
+					open.Set(false)
+					v.clearRecords(selection)
+				})
+			})
+		})
 		ui.Box().Style(s.Width(float32(ratio0p5)), s.Height(dip16), s.Background(separatorColor), s.Margin(dip0, dip4))
-		iconButton(keyRefresh, v.tr(keyRefreshPage), func() {
+		taskIconButton(keyRefresh, v.tr(keyRefreshPage), func() {
 			if v.app != nil {
 				v.refreshTasks(false)
 			}
+		})
+	})
+}
+
+func (v *desktopShell) canClearRecord(t downloader.Task) bool {
+	return t.CanClearRecord() && !v.stopping.Has(t.ID) && !v.launching.Has(t.ID)
+}
+
+func (v *desktopShell) clearRecords(records []downloader.Task) {
+	for _, t := range records {
+		if !v.canClearRecord(t) {
+			v.alert(v.tr(keyClearRecordsFailed)())
+			return
+		}
+	}
+	for _, t := range records {
+		v.stopping.Add(t.ID)
+	}
+	v.work(func() {
+		removed, err := v.app.ClearDownloadRecords(v.ctx, records)
+		v.post(func() {
+			for _, t := range records {
+				v.stopping.Delete(t.ID)
+			}
+			v.refreshTasks(false)
+			if errors.Is(err, downloader.ErrCancelCleanup) {
+				v.alert(v.tr(keyCancelCleanupFailed)())
+			} else if err != nil || removed != len(records) {
+				v.alert(v.tr(keyClearRecordsFailed)())
+			}
+		})
+	})
+}
+
+// Keep the click visible after pointer release, including keyboard activation.
+func taskIconControl(label func() string, run func()) ui.Element {
+	window := ui.Current()
+	active := ui.NewSignal(false)
+	var cancel func()
+	ui.OnCleanup(func() {
+		if cancel != nil {
+			cancel()
+		}
+	})
+	return iconControl(label, func() {
+		if cancel != nil {
+			cancel()
+		}
+		active.Set(true)
+		cancel = window.After(delayMillis400*time.Millisecond, func() { active.Set(false); cancel = nil })
+		run()
+	}).Style(s.When(active.Get, s.Background(navSelectionColor), s.TextColor(accentText)))
+}
+
+func taskIconButton(icon string, label func() string, run func()) ui.Element {
+	return taskIconControl(label, run).Children(func() {
+		ui.Icon(icons.Must(icon)).Style(s.Width(dip16), s.Height(dip16))
+	})
+}
+
+func (v *desktopShell) taskFileButton(icon, label string, run func() error) {
+	waiting := ui.NewSignal(false)
+	result, done := v.buttonResult()
+	taskIconControl(v.tr(label), func() {
+		done(emptyString)
+		waiting.Set(true)
+		v.work(func() {
+			err := run()
+			v.post(func() {
+				waiting.Set(false)
+				switch {
+				case err == nil:
+					done(keyDownloadOpened)
+				case errors.Is(err, os.ErrNotExist):
+					v.alert(v.tr(keyDownloadGone)())
+				default:
+					v.alert(v.tr(keyOpenDownloadFailed)())
+				}
+			})
+		})
+	}).Busy(waiting.Get).Disabled(waiting.Get).Children(func() {
+		ui.Show(waiting.Get, func() {
+			ui.Spinner().Style(s.Width(dip16), s.Height(dip16), s.TextColor(accentText)).Label(v.tr(keyWaitingIo))
+		}, func() {
+			ui.Show(func() bool { return result.Get() != emptyString }, func() {
+				ui.Icon(icons.Must(iconCheck)).Style(s.Width(dip16), s.Height(dip16), s.TextColor(s.Palette.Success))
+			}, func() {
+				ui.Icon(icons.Must(icon)).Style(s.Width(dip16), s.Height(dip16))
+			})
 		})
 	})
 }
@@ -196,7 +327,7 @@ func speed(tasks []downloader.Task) int64 {
 	return bps
 }
 
-func (v *desktopShell) taskDashboard() {
+func (v *desktopShell) taskDashboard(leaving *ui.Set[string]) {
 	history := ui.NewSignalFunc([]sample{}, nil)
 	v.speedHistory = history
 	ui.Watch(v.clock.Get, func(now, _ time.Time) {
@@ -210,7 +341,9 @@ func (v *desktopShell) taskDashboard() {
 		history.Set(append(slices.Clone(xs), sample{now, float64(speed(v.tasks.Peek()))}))
 	})
 	rate := func() string { return size(speed(v.tasks.Get())) + perSecondSuffix }
-	compact := ui.NewMemo(func() bool { return v.layout.Get().height < dip640 || len(v.tasks.Get()) == emptyCount }).Get
+	compact := ui.NewMemo(func() bool {
+		return v.layout.Get().height < dip640 || len(v.tasks.Get()) == emptyCount && leaving.Len() == emptyCount
+	}).Get
 	card := s.Of(panelStyle, s.MinWidth(dip0), s.Dynamic(func() s.Attr {
 		if compact() {
 			return s.Of(s.Height(dip88), s.Padding(dip10, dip14), s.Gap(dip8))
@@ -371,16 +504,17 @@ func (v *desktopShell) taskContent(filter *ui.Signal[string]) {
 	v.pageHeader(pageDownloads, v.tr(keyTaskSubtitle), func() {
 		v.ioAction(iconAdd, v.tr(keyNewDownload), func() { v.page.Set(pageRelease) }).Style(v.pageActionStyle())
 	})
-	v.taskDashboard()
+	leaving := ui.NewSet[string]()
+	v.taskDashboard(leaving)
 	empty := func() bool {
-		return len(v.tasks.Get()) == emptyCount && filter.Get() == keyAll && search.Get() == emptyString
+		return len(v.tasks.Get()) == emptyCount && leaving.Len() == emptyCount && filter.Get() == keyAll && search.Get() == emptyString
 	}
 	ui.Column().Style(panelStyle, pageFill, s.Padding(dip12, dip0, dip10)).Children(func() {
 		ui.Column().Hidden(empty).Style(s.Width(s.Fill), s.Padding(dip0, dip20, dip6), s.Shrink(dip0)).Children(func() {
 			line(func() {
 				v.downloadTabs(filter)
 				space()
-				v.taskActions(filtered)
+				v.taskActions(filtered, filter, search)
 				ui.Row().Style(searchStyle, s.Height(dip28), s.Padding(dip0, dip10), s.Gap(dip4), s.Align(s.Center), s.Dynamic(func() s.Attr {
 					return s.Width(min(dip198, max(dip134, v.layout.Get().width*ratio0p16)))
 				})).Children(func() {
@@ -391,7 +525,7 @@ func (v *desktopShell) taskContent(filter *ui.Signal[string]) {
 				})
 			})
 		})
-		ui.Show(func() bool { return len(filtered()) == emptyCount }, func() {
+		ui.Show(func() bool { return len(filtered()) == emptyCount && leaving.Len() == emptyCount }, func() {
 			ui.Show(empty, func() {
 				emptyState(keyDownload, v.tr(keyEmpty))
 			}, func() {
@@ -411,7 +545,11 @@ func (v *desktopShell) taskContent(filter *ui.Signal[string]) {
 		// Preserve the store (and the mounted row's focus) across progress ticks.
 		type taskStore = *ui.Store[downloader.Task]
 		rows := ui.NewSignalFunc([]taskStore(nil), slices.Equal[[]taskStore])
+		mounted := make(map[string]bool)
 		var existing map[string]taskStore
+		// Only retain mounted rows that actually left the engine. Filtering,
+		// scrolling and changes of state must never look like a deletion.
+		var lastFilter, lastSearch string
 		ui.WatchFunc(filtered, func(tasks, _ []downloader.Task) {
 			next := make(map[string]taskStore, len(tasks))
 			list := make([]taskStore, emptyCount, len(tasks))
@@ -425,11 +563,53 @@ func (v *desktopShell) taskContent(filter *ui.Signal[string]) {
 				next[t.ID] = row
 				list = append(list, row)
 			}
+			missing := false
+			for id := range mounted {
+				if next[id] == nil {
+					missing = true
+					break
+				}
+			}
+			if missing && v.page.Peek() == pageDownloads && filter.Peek() == lastFilter &&
+				search.Peek() == lastSearch && !v.window.Preferences().ReduceMotion {
+				current := make(map[string]bool, len(v.tasks.Peek()))
+				for _, t := range v.tasks.Peek() {
+					current[t.ID] = true
+				}
+				var removed []string
+				for i, row := range rows.Peek() {
+					id := row.Peek().ID
+					if !mounted[id] || current[id] {
+						continue
+					}
+					if !leaving.PeekHas(id) {
+						leaving.Add(id)
+						removed = append(removed, id)
+					}
+					next[id] = row
+					list = slices.Insert(list, min(i, len(list)), row)
+				}
+				if len(removed) != emptyCount {
+					v.window.After(taskExitDuration, func() {
+						for _, id := range removed {
+							delete(existing, id)
+							leaving.Delete(id)
+						}
+						rows.Set(slices.DeleteFunc(slices.Clone(rows.Peek()), func(row taskStore) bool {
+							return existing[row.Peek().ID] == nil
+						}))
+					})
+				}
+			}
+			lastFilter, lastSearch = filter.Peek(), search.Peek()
 			existing = next
 			rows.Set(list)
 		}, nil)
 		taskList := ui.List(rows.Get, func(row taskStore) string { return row.Peek().ID }, func(row taskStore, _ ui.ListRow) {
-			v.taskRow(row, expanded)
+			id := row.Peek().ID
+			mounted[id] = true
+			ui.OnCleanup(func() { delete(mounted, id) })
+			ui.Show(func() bool { return !leaving.Has(id) }, func() { v.taskRow(row, expanded) })
 		}).EstimatedRowHeight(dip68).RowStyle(s.Of(s.Padding(dip0, dip22), s.Background(s.Transparent), s.Hover(s.Background(s.Transparent)))).Style(v.scrollArea(false)).Hidden(func() bool { return len(rows.Get()) == emptyCount })
 		scroll := ui.NewScrollState()
 		verticalScroll(taskList.TrackScroll(scroll))
@@ -449,13 +629,27 @@ func (v *desktopShell) taskContent(filter *ui.Signal[string]) {
 	})
 }
 
+const taskExitDuration = motionMillis220 * time.Millisecond
+
+var taskExitMotion = s.Of(ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: taskExitDuration, Ease: ui.EaseOut}}),
+	s.Exit(s.Collapse(true), s.Opacity(dip0)))
+
+type taskConfirmation uint8
+
+const (
+	noTaskConfirmation taskConfirmation = iota
+	confirmCancelTask
+	confirmDeleteRecord
+)
+
 func (v *desktopShell) taskRow(item *ui.Store[downloader.Task], expanded *ui.Signal[string]) {
 	id := item.Peek().ID
 	state := item.Select(func(t *downloader.Task) string { return t.State })
-	confirm := ui.NewSignal(false)
-	ui.Watch(func() bool { return v.page.Get() == pageDownloads }, func(_, _ bool) { confirm.Set(false) })
-	ui.Watch(func() int { return item.Get().Generation }, func(_, _ int) { confirm.Set(false) })
-	ui.Watch(state.Get, func(_, _ string) { confirm.Set(false) })
+	confirm := ui.NewSignal(noTaskConfirmation)
+	keep := func() { confirm.Set(noTaskConfirmation) }
+	ui.Watch(func() bool { return v.page.Get() == pageDownloads }, func(_, _ bool) { keep() })
+	ui.Watch(func() int { return item.Get().Generation }, func(_, _ int) { keep() })
+	ui.Watch(state.Get, func(_, _ string) { keep() })
 	path := item.Select(func(t *downloader.Task) string { return t.Path })
 	open := func() bool { return expanded.Get() == id }
 	toggle := func() {
@@ -465,7 +659,7 @@ func (v *desktopShell) taskRow(item *ui.Store[downloader.Task], expanded *ui.Sig
 			expanded.Set(id)
 		}
 	}
-	ui.Column().Style(listRowStyle, s.Padding(dip0), s.Shrink(dip0)).Children(func() {
+	ui.Column().Style(listRowStyle, taskExitMotion, s.Padding(dip0), s.Shrink(dip0)).Children(func() {
 		ui.Row().Style(rowStyle, s.Padding(dip10, dip4), s.Cursor(s.CursorPointer)).OnClick(toggle).Children(func() {
 			ui.DynamicOn(state.Get, func(status string) {
 				icon, ink, fill := taskAppearance(status)
@@ -507,7 +701,7 @@ func (v *desktopShell) taskRow(item *ui.Store[downloader.Task], expanded *ui.Sig
 				})
 				taskBar(item.Get)
 			})
-			ui.Row().Style(s.Width(dip136), s.Gap(dip6), s.Justify(s.End), s.Shrink(dip0)).Children(func() {
+			ui.Row().Style(s.Width(dip140), s.Gap(dip4), s.Justify(s.End), s.Shrink(dip0)).Children(func() {
 				type actions struct {
 					state   string
 					restart bool
@@ -515,10 +709,22 @@ func (v *desktopShell) taskRow(item *ui.Store[downloader.Task], expanded *ui.Sig
 				ui.DynamicOn(func() actions { return actions{state.Get(), item.Get().Error == network.ErrNoRange.Error()} }, func(action actions) {
 					status := action.state
 					if status == downloader.StateCompleted {
-						iconButton(iconFolder, v.tr(keyShowFile), func() { v.showFile(item.Peek().Path) })
+						completed := item.Peek()
+						v.taskFileButton(iconExternalLink, keyOpenDownload, func() error {
+							return app.OpenDownload(completed, func(path string) error {
+								return mygo.Shell.LaunchExecutable(path, mygo.LaunchOptions{})
+							}, openLocalPath)
+						})
+						v.taskFileButton(iconFolder, keyShowFile, func() error {
+							err := mygo.Shell.RevealItem(completed.Path)
+							if errors.Is(err, os.ErrNotExist) {
+								return openLocalPath(filepath.Dir(completed.Path))
+							}
+							return err
+						})
 					}
 					if canPause(item.Peek()) {
-						iconButton(keyPause, v.tr(keyPause), func() { v.pause(id) }).Disabled(func() bool { return v.stopping.Has(id) })
+						taskIconButton(keyPause, v.tr(keyPause), func() { v.pause(id) }).Disabled(func() bool { return v.stopping.Has(id) })
 					}
 					if status == downloader.StatePaused || (status == downloader.StateFailed && !action.restart) || status == downloader.StateFinalizing {
 						icon := keyRefresh
@@ -529,47 +735,63 @@ func (v *desktopShell) taskRow(item *ui.Store[downloader.Task], expanded *ui.Sig
 						if status == downloader.StateFailed {
 							label = keyAssetRetry
 						}
-						iconButton(icon, v.tr(label), func() { v.resume(id) }).Disabled(func() bool { return v.stopping.Has(id) || v.launching.Has(id) })
+						taskIconButton(icon, v.tr(label), func() { v.resume(id) }).Disabled(func() bool { return v.stopping.Has(id) || v.launching.Has(id) })
 					}
 					if status != downloader.StateCompleted && status != downloader.StateCanceled {
-						ui.Button(v.tr(keyCancel)).Style(quietButtonStyle, s.Height(dip32), s.Width(dip60), s.Padding(dip0, dip4), s.FontSize(fontSize12), s.Shrink(dip0),
-							s.Hover(s.TextColor(s.Palette.Danger)), s.FocusVisible(s.TextColor(s.Palette.Danger)),
-							s.Dynamic(func() s.Attr {
-								if confirm.Get() {
-									return s.TextColor(s.Palette.Danger)
-								}
-								return s.Of()
-							})).OnClick(func() {
+						taskIconButton(iconClose, v.tr(keyCancel), func() {
 							t := item.Peek()
-							if confirm.Peek() {
-								confirm.Set(false)
+							if confirm.Peek() == confirmCancelTask {
+								keep()
 								return
 							}
 							if t.RequiresCancelConfirmation() {
-								confirm.Set(true)
+								confirm.Set(confirmCancelTask)
 								return
 							}
 							v.cancel(id)
-						}).Disabled(func() bool { return v.stopping.Has(id) })
+						}).Disabled(func() bool { return v.stopping.Has(id) }).Style(
+							s.Hover(s.TextColor(s.Palette.Danger)), s.FocusVisible(s.TextColor(s.Palette.Danger)),
+							s.When(func() bool { return confirm.Get() == confirmCancelTask }, s.TextColor(s.Palette.Danger)))
+					}
+					if item.Peek().CanClearRecord() {
+						taskIconButton(iconDeleteBin, v.tr(keyRemoveRecord), func() {
+							t := item.Peek()
+							if t.State == downloader.StateFailed && t.RequiresCancelConfirmation() {
+								confirm.Set(confirmDeleteRecord)
+								return
+							}
+							v.clearRecords([]downloader.Task{t})
+						}).Disabled(func() bool { return !v.canClearRecord(item.Get()) }).Style(s.Hover(s.TextColor(s.Palette.Danger)))
 					}
 				})
-				disclosureButton(v.tr(keyTaskDetails), open, toggle)
+				taskIconControl(v.tr(keyTaskDetails), toggle).Expanded(open).Children(func() { disclosureArrow(open) })
 			})
 		})
-		ui.Show(confirm.Get, func() {
-			keep := func() { confirm.Set(false) }
+		ui.Show(func() bool { return confirm.Get() != noTaskConfirmation }, func() {
 			ui.Shortcut(noModifiers, ui.KeyEscape, keep)
 			ui.Row().Style(rowStyle, s.Padding(dip4, dip14, dip10, dip44), s.Gap(dip8)).Children(func() {
 				ui.Text(func() string {
 					t := item.Get()
 					if n := max(t.Committed, t.Transferred); n > firstIndex {
+						if confirm.Get() == confirmDeleteRecord {
+							return filepath.Base(t.Path) + doubleSpace + fmt.Sprintf(v.tr(keyDiscardFailedRecord)(), size(n))
+						}
 						return filepath.Base(t.Path) + doubleSpace + fmt.Sprintf(v.tr(keyDiscardTransfer)(), size(n))
 					}
 					return filepath.Base(t.Path) + doubleSpace + v.tr(keyDiscardInProgress)()
 				}).Style(flexible, captionStyle, s.SingleLine(true), s.TextColor(s.Palette.Danger)).TruncateMiddle().TooltipTruncated()
-				ui.Button(v.tr(keyCancelTaskNow)).Style(controlStyle, s.TextColor(s.Palette.Danger)).Disabled(func() bool { return v.stopping.Has(id) }).OnClick(func() {
-					if confirm.Peek() {
-						keep()
+				ui.Button(func() string {
+					if confirm.Get() == confirmDeleteRecord {
+						return v.tr(keyConfirmClearRecords)()
+					}
+					return v.tr(keyCancelTaskNow)()
+				}).Style(controlStyle, s.TextColor(s.Palette.Danger)).Disabled(func() bool { return v.stopping.Has(id) }).OnClick(func() {
+					action := confirm.Peek()
+					keep()
+					switch action {
+					case confirmDeleteRecord:
+						v.clearRecords([]downloader.Task{item.Peek()})
+					case confirmCancelTask:
 						v.cancel(id)
 					}
 				})

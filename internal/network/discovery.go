@@ -19,6 +19,10 @@ type DiscoveryResource string
 
 const (
 	DiscoveryRepo         DiscoveryResource = "repo"
+	DiscoveryRawLicense   DiscoveryResource = "raw-license"
+	DiscoveryRawReadme    DiscoveryResource = "raw-readme"
+	discoveryHead                           = "HEAD"
+	discoveryLicenseFile                    = "LICENSE"
 	DiscoveryLicense      DiscoveryResource = "license"
 	DiscoverySearch       DiscoveryResource = "search"
 	DiscoveryReadme       DiscoveryResource = "readme"
@@ -104,6 +108,18 @@ func discoveryURL(kind DiscoveryResource, keys []string) (string, []byte, error)
 }
 
 func (r *RegistryReader) Discover(ctx context.Context, kind DiscoveryResource, keys []string) (*http.Response, error) {
+	// The public default branch is resolved by Raw. Do not enter the
+	// authenticated REST/GraphQL transport for these requests.
+	if kind == DiscoveryRawReadme || kind == DiscoveryRawLicense {
+		if len(keys) != discoveryOne {
+			return nil, ErrAccountEndpoint
+		}
+		file := readmeFilename
+		if kind == DiscoveryRawLicense {
+			file = discoveryLicenseFile
+		}
+		return r.transport.service.rawFile(registryRawContext(ctx), keys[firstIndex], discoveryHead, file)
+	}
 	endpoint, payload, e := discoveryURL(kind, keys)
 	if e != nil {
 		return nil, e

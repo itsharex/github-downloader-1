@@ -1,0 +1,477 @@
+<!DOCTYPE html><html lang="zh-CN"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>OBS Studio · 更新日志 — GitTrove</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'success': '#0F7B4D',
+        'on-success': '#FFFFFF',
+        'success-container': '#D8F5E5',
+        'on-success-container': '#074F30',
+        'warning': '#A15C07',
+        'on-warning': '#FFFFFF',
+        'warning-container': '#FDECC8',
+        'on-warning-container': '#693B02',
+        'verify': '#7C3AED',
+        'verify-text': '#6D28D9',
+        'verify-container': '#EDE9FE',
+        'on-verify-container': '#5B21B6',
+        'verify-dark': '#A78BFA',
+        'verify-dark-text': '#C4B5FD',
+        'verify-dark-container': '#3B2F5E',
+        'on-verify-dark-container': '#DDD6FE',
+        'light-primary': '#004BC3',
+        'light-on-primary': '#FFFFFF',
+        'light-primary-container': '#1D63ED',
+        'light-on-primary-container': '#EEEFFF',
+        'light-secondary': '#485C96',
+        'light-on-secondary': '#FFFFFF',
+        'light-secondary-container': '#A8BCFD',
+        'light-on-secondary-container': '#364A83',
+        'light-tertiary': '#973500',
+        'light-on-tertiary': '#FFFFFF',
+        'light-tertiary-container': '#BF4500',
+        'light-on-tertiary-container': '#FFEDE7',
+        'light-error': '#BA1A1A',
+        'light-on-error': '#FFFFFF',
+        'light-error-container': '#FFDAD6',
+        'light-on-error-container': '#93000A',
+        'light-background': '#FAF8FF',
+        'light-on-background': '#191B23',
+        'light-surface': '#FAF8FF',
+        'light-surface-dim': '#D9D9E5',
+        'light-surface-bright': '#FAF8FF',
+        'light-surface-container-lowest': '#FFFFFF',
+        'light-surface-container-low': '#F2F3FF',
+        'light-surface-container': '#EDEDF9',
+        'light-surface-container-high': '#E7E7F3',
+        'light-surface-container-highest': '#E1E2ED',
+        'light-on-surface': '#191B23',
+        'light-surface-variant': '#DFE2F4',
+        'light-on-surface-variant': '#424655',
+        'light-outline': '#737686',
+        'light-outline-variant': '#C3C6D7',
+        'light-inverse-surface': '#2E3039',
+        'light-inverse-on-surface': '#EFF0FC',
+        'light-inverse-primary': '#B3C5FF',
+        'dark-primary': '#B3C5FF',
+        'dark-on-primary': '#002A76',
+        'dark-primary-container': '#1D63ED',
+        'dark-on-primary-container': '#EEEFFF',
+        'dark-secondary': '#B3C5FF',
+        'dark-on-secondary': '#162D65',
+        'dark-secondary-container': '#2F447D',
+        'dark-on-secondary-container': '#9FB3F3',
+        'dark-tertiary': '#FFB599',
+        'dark-on-tertiary': '#5A1C00',
+        'dark-tertiary-container': '#BF4500',
+        'dark-on-tertiary-container': '#FFEDE7',
+        'dark-error': '#FFB4AB',
+        'dark-on-error': '#690005',
+        'dark-error-container': '#93000A',
+        'dark-on-error-container': '#FFDAD6',
+        'dark-background': '#11131B',
+        'dark-on-background': '#E1E2ED',
+        'dark-surface': '#11131B',
+        'dark-surface-dim': '#11131B',
+        'dark-surface-bright': '#373942',
+        'dark-surface-container-lowest': '#0C0E16',
+        'dark-surface-container-low': '#191B23',
+        'dark-surface-container': '#1D1F28',
+        'dark-surface-container-high': '#272A32',
+        'dark-surface-container-highest': '#32343D',
+        'dark-on-surface': '#E1E2ED',
+        'dark-surface-variant': '#424655',
+        'dark-on-surface-variant': '#C3C6D7',
+        'dark-outline': '#8D90A1',
+        'dark-outline-variant': '#424655',
+        'dark-inverse-surface': '#E1E2ED',
+        'dark-inverse-on-surface': '#2E3039',
+        'dark-inverse-primary': '#0054D8',
+      },
+      borderRadius: {
+        'sm': '6px',
+        'DEFAULT': '10px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '20px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '40px',
+        'page-margin': '28px',
+      },
+      fontFamily: {
+        'display': ['"Alata"', 'sans-serif'],
+        'headline': ['"Alata"', 'sans-serif'],
+        'title': ['"Instrument Sans"', 'sans-serif'],
+        'body': ['"Instrument Sans"', 'sans-serif'],
+        'label': ['"Instrument Sans"', 'sans-serif'],
+        'mono': ['"Red Hat Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['36px', { lineHeight: '44px', letterSpacing: '-0.5px', fontWeight: '600' }],
+        'display-lg-mobile': ['28px', { lineHeight: '34px', letterSpacing: '-0.25px', fontWeight: '600' }],
+        'headline-lg': ['24px', { lineHeight: '32px', letterSpacing: '-0.25px', fontWeight: '600' }],
+        'headline-md': ['18px', { lineHeight: '26px', letterSpacing: '-0.15px', fontWeight: '600' }],
+        'title-md': ['15px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['12px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '500' }],
+        'label-sm': ['11px', { lineHeight: '16px', letterSpacing: '0.3px', fontWeight: '500' }],
+        'mono-md': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '500' }],
+        'mono-lg': ['22px', { lineHeight: '28px', letterSpacing: '-0.25px', fontWeight: '600' }],
+      },
+      transitionDuration: {
+        'state-change': '150ms',
+        'surface-enter': '240ms',
+        'surface-exit': '160ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.4, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Alata&amp;family=Instrument+Sans:wght@400;500;600;700&amp;family=Red+Hat+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet">
+  <style>
+    [hidden] { display: none !important; }
+    .gittrove-bg { background-color: #F6F8FC; }
+    .changelog-body {
+      font-size: 14.5px;
+      line-height: 1.7;
+      color: #1E293B;
+      overflow-wrap: anywhere;
+    }
+    .changelog-body h2 {
+      font-size: 17px;
+      font-weight: 600;
+      color: #0F172A;
+      margin-top: 24px;
+      margin-bottom: 10px;
+      padding-bottom: 6px;
+      border-bottom: 1px solid #E2E8F0;
+    }
+    .changelog-body h2:first-child { margin-top: 0; }
+    .changelog-body h3 {
+      font-size: 15px;
+      font-weight: 600;
+      color: #0F172A;
+      margin-top: 18px;
+      margin-bottom: 8px;
+    }
+    .changelog-body p { margin-bottom: 14px; }
+    .changelog-body ul {
+      list-style: disc;
+      padding-left: 20px;
+      margin-bottom: 14px;
+    }
+    .changelog-body li { margin-bottom: 7px; }
+    .changelog-body a {
+      color: #004BC3;
+      text-decoration: none;
+      word-break: break-word;
+    }
+    .changelog-body a:hover { text-decoration: underline; }
+    .changelog-body blockquote {
+      margin: 14px 0;
+      padding: 10px 14px;
+      background-color: #F1F5F9;
+      border-left: 3px solid #004BC3;
+      border-radius: 0 6px 6px 0;
+      color: #334155;
+    }
+    .changelog-body pre {
+      margin: 14px 0;
+      padding: 12px 14px;
+      background-color: #F1F5F9;
+      border: 1px solid #E2E8F0;
+      border-radius: 6px;
+      overflow-x: auto;
+      font-family: "Red Hat Mono", monospace;
+      font-size: 13px;
+      line-height: 1.55;
+      color: #0F172A;
+    }
+    .changelog-body code {
+      font-family: "Red Hat Mono", monospace;
+      font-size: 13px;
+      background-color: #F1F5F9;
+      padding: 1px 5px;
+      border-radius: 4px;
+    }
+    .changelog-body pre code { background: transparent; padding: 0; }
+  </style>
+</head>
+<body class="gittrove-bg text-light-on-surface font-body antialiased selection:bg-light-primary-container selection:text-light-on-primary-container">
+
+  <div class="min-h-[1024px] max-w-[1280px] mx-auto px-6 py-5 flex flex-col gap-4" data-stitch-vh="min-h-[1024px]===min-h-screen">
+
+    <!-- 1. Top App Identity Header (Consistent across all 4 tabs) -->
+    <header class="rounded-lg bg-light-surface-container-lowest border border-light-outline-variant/65 px-5 py-4 flex flex-wrap items-center justify-between gap-4">
+      <div class="flex items-center gap-4 min-w-0">
+        <div class="w-14 h-14 rounded-lg bg-[#181B23] text-white flex items-center justify-center shrink-0 border border-black/10">
+          <svg class="w-8 h-8" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"></circle>
+            <path d="M12 7a5 5 0 0 1 4.33 2.5"></path>
+            <path d="M7.67 14.5A5 5 0 0 1 12 7"></path>
+            <path d="M16.33 14.5A5 5 0 0 1 7.67 14.5"></path>
+          </svg>
+        </div>
+
+        <div class="min-w-0 flex flex-col gap-1">
+          <h1 data-design-text-token="headline-lg" class="font-headline text-headline-lg text-light-on-surface truncate">OBS Studio</h1>
+          <p class="font-mono text-label-sm text-light-on-surface-variant flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            <span class="text-light-on-surface font-medium">obsproject/obs-studio</span>
+            <span class="text-light-outline">·</span>
+            <span class="tabular-nums">v33.0.3</span>
+            <span class="text-light-outline">·</span>
+            <span class="font-body">发布于 2026-12-18</span>
+            <span class="text-light-outline">·</span>
+            <span class="font-body">14 个发行附件</span>
+          </p>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 shrink-0">
+        <div class="relative">
+          <select aria-label="切换发行版本" class="h-8 pl-3 pr-8 rounded-sm border border-light-outline-variant/75 bg-light-surface-container-lowest text-light-on-surface font-mono text-label-sm appearance-none cursor-pointer focus:outline-none focus:border-light-primary">
+            <option value="33.0.3" selected>v33.0.3 (最新)</option>
+            <option value="33.0.2">v33.0.2</option>
+            <option value="33.0.1">v33.0.1</option>
+          </select>
+          <svg class="w-3.5 h-3.5 text-light-on-surface-variant pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>
+        </div>
+
+        <a href="#github-release" class="h-8 px-3 rounded-sm border border-light-outline-variant/75 bg-light-surface-container-lowest text-light-on-surface hover:bg-light-surface-container-low font-label text-label-sm inline-flex items-center gap-1.5 transition-colors">
+          <span>GitHub 发布页</span>
+          <svg class="w-3.5 h-3.5 text-light-on-surface-variant" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>
+        </a>
+
+        <button type="button" class="h-8 px-3 rounded-sm border border-light-outline-variant/75 bg-light-surface-container-lowest text-light-on-surface hover:bg-light-surface-container-low font-label text-label-sm inline-flex items-center gap-1.5 transition-colors cursor-pointer">
+          <svg class="w-3.5 h-3.5 text-light-on-surface-variant" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"></path><path d="M21 3v6h-6"></path></svg>
+          <span>重新检查</span>
+        </button>
+
+        <button type="button" aria-label="关闭详情" title="关闭详情" class="w-8 h-8 rounded-sm border border-light-outline-variant/75 bg-light-surface-container-lowest text-light-on-surface-variant hover:text-light-on-surface hover:bg-light-surface-container-low inline-flex items-center justify-center transition-colors cursor-pointer">
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- 2. Detail 4-Tab Pill Navigation -->
+    <nav aria-label="详情页标签" class="flex flex-wrap items-center justify-between gap-4 shrink-0">
+      <div class="inline-flex items-center gap-1 p-1 rounded-full bg-light-surface-container-lowest border border-light-outline-variant/55">
+        <button type="button" class="px-4 py-1.5 rounded-full text-light-on-surface-variant hover:text-light-on-surface font-label text-label-lg transition-colors cursor-pointer">详情</button>
+        <button type="button" aria-current="page" class="px-4 py-1.5 rounded-full bg-light-inverse-surface text-light-inverse-on-surface font-label text-label-lg cursor-pointer">更新日志</button>
+        <button type="button" class="px-4 py-1.5 rounded-full text-light-on-surface-variant hover:text-light-on-surface font-label text-label-lg transition-colors cursor-pointer">发行附件</button>
+        <button id="auto-download" type="button" class="px-4 py-1.5 rounded-full text-light-on-surface-variant hover:text-light-on-surface font-label text-label-lg transition-colors cursor-pointer">自动下载</button>
+        <script>if (location.search === "?app-store") document.getElementById("auto-download").remove()</script>
+      </div>
+
+      <!-- Subtle State Preview Selector for Edge States -->
+      <div class="inline-flex items-center gap-1 text-label-sm">
+        <span class="text-light-on-surface-variant mr-1">状态预览：</span>
+        <select id="state-switcher" aria-label="切换更新日志状态" class="h-7 pl-2.5 pr-7 rounded-sm border border-light-outline-variant/70 bg-light-surface-container-lowest text-light-on-surface font-label text-label-sm appearance-none cursor-pointer">
+          <option value="normal" selected>正常原文</option>
+          <option value="translating">翻译中</option>
+          <option value="translate-error">翻译失败</option>
+          <option value="empty">暂无更新日志</option>
+          <option value="loading">加载中</option>
+          <option value="load-error">加载失败</option>
+        </select>
+      </div>
+    </nav>
+
+    <!-- 3. Main Changelog Document Surface -->
+    <main class="w-full rounded-lg bg-light-surface-container-lowest border border-light-outline-variant/65 overflow-hidden flex-1">
+
+      <!-- Release Meta & Translation Toolbar -->
+      <div class="px-6 py-4 border-b border-light-outline-variant/50 bg-light-surface-container-low/40 flex flex-wrap items-center justify-between gap-4">
+        <div class="flex flex-col gap-1 min-w-0">
+          <div class="flex flex-wrap items-center gap-2.5">
+            <h2 class="font-title text-title-md text-light-on-surface font-semibold">OBS Studio 33.0.3 更新日志</h2>
+            <span class="px-2 py-0.5 rounded-xs bg-[#ECFDF5] text-[#047857] border border-[#10B981]/30 font-label text-label-sm font-medium">正式版</span>
+            <span class="font-mono text-label-sm text-light-on-surface-variant tabular-nums">2026-12-18</span>
+          </div>
+          <p class="text-[12.5px] text-light-on-surface-variant flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            <span>数据来源：GitHub Releases API</span>
+            <span class="text-light-outline">·</span>
+            <span class="tabular-nums">缓存时间：2026-12-26 13:10</span>
+            <span class="text-light-outline">·</span>
+            <a href="#github-release-notes" class="text-light-primary hover:underline inline-flex items-center gap-1">
+              <span>查看 GitHub 原始发行日志</span>
+              <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>
+            </a>
+          </p>
+        </div>
+
+        <!-- Reused Translation Toolbar -->
+        <div class="flex flex-wrap items-center gap-2 shrink-0">
+          <div class="relative">
+            <select aria-label="选择翻译服务" class="h-8 pl-3 pr-8 rounded-sm border border-light-outline-variant/75 bg-light-surface-container-lowest text-light-on-surface font-label text-label-sm appearance-none cursor-pointer focus:outline-none focus:border-light-primary">
+              <option value="google" selected>谷歌翻译</option>
+              <option value="bing">必应翻译</option>
+            </select>
+            <svg class="w-3.5 h-3.5 text-light-on-surface-variant pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>
+          </div>
+
+          <button id="btn-translate" type="button" class="h-8 px-3 rounded-sm border border-light-primary/40 bg-light-primary/5 text-light-primary hover:bg-light-primary/10 font-label text-label-sm inline-flex items-center gap-1.5 transition-colors cursor-pointer">
+            <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 8l6 6"></path><path d="M4 14l6-6 2-3"></path><path d="M2 5h12"></path><path d="M7 2h1"></path><path d="M22 22l-5-10-5 10"></path><path d="M14 18h6"></path></svg>
+            <span>翻译成中文</span>
+          </button>
+
+          <button type="button" aria-label="刷新更新日志" title="刷新更新日志" class="h-8 px-2.5 rounded-sm border border-light-outline-variant/75 bg-light-surface-container-lowest text-light-on-surface-variant hover:text-light-on-surface hover:bg-light-surface-container-low inline-flex items-center gap-1 font-label text-label-sm transition-colors cursor-pointer">
+            <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"></path><path d="M21 3v6h-6"></path></svg>
+            <span>刷新</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Inline Translation Status Banners (Hidden by default) -->
+      <div id="banner-translating" hidden class="mx-auto max-w-[820px] px-7 pt-5">
+        <div class="px-4 py-2.5 rounded-md bg-light-primary/5 border border-light-primary/25 flex items-center gap-2.5 text-[13px] text-light-primary">
+          <svg class="w-4 h-4 animate-spin shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-6.219-8.56"></path></svg>
+          <span>正在通过谷歌翻译转换更新日志，请稍候…</span>
+        </div>
+      </div>
+
+      <div id="banner-translate-error" hidden class="mx-auto max-w-[820px] px-7 pt-5">
+        <div class="px-4 py-2.5 rounded-md bg-[#FFFBEB] border border-[#F59E0B]/40 flex flex-wrap items-center justify-between gap-3 text-[13px] text-[#92400E]">
+          <div class="flex items-center gap-2">
+            <svg class="w-4 h-4 text-[#D97706] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>
+            <span>翻译失败：翻译服务响应超时，已为您保留原始更新日志。</span>
+          </div>
+          <button type="button" class="h-7 px-3 rounded-sm border border-[#D97706]/40 bg-white text-[#92400E] hover:bg-[#FEF3C7] font-label text-label-sm cursor-pointer">重试翻译</button>
+        </div>
+      </div>
+
+      <!-- Continuous Markdown Document (Constrained comfortable reading width) -->
+      <article id="changelog-content" class="mx-auto max-w-[820px] px-7 py-6 changelog-body">
+        <blockquote>
+          If you have not updated to OBS Studio 33.0 yet, please check the <a href="https://obsproject.com/kb/obs-studio-33-0-release-notes">OBS Studio 33.0 Release Notes</a> before upgrading third-party plugins.
+        </blockquote>
+
+        <h2>33.0.3 Hotfix Changes</h2>
+        <ul>
+          <li>Fixed a crash on Windows when switching scenes rapidly while using hardware-accelerated browser sources by <a href="#user">@derrod</a> in <a href="#pr">#11842</a>.</li>
+          <li>Fixed an issue on macOS 15 where ScreenCaptureKit audio capture could drop after system sleep by <a href="#user">@Lain-wired</a> in <a href="#pr">#11857</a>.</li>
+          <li>Fixed NVENC AV1 B-frame configuration validation failing on certain RTX 40-series driver versions by <a href="#user">@tt2468</a> in <a href="#pr">#11869</a>.</li>
+          <li>Resolved a memory leak in the WebSocket v5 <code>GetSceneItemList</code> handler when querying nested groups by <a href="#user">@tt2468</a> in <a href="#pr">#11879</a>.</li>
+          <li>Updated bundled FFmpeg to 7.1.1 and Qt to 6.8.1 for improved Wayland fractional scaling stability on Linux.</li>
+        </ul>
+
+        <h2>Platform &amp; Dependency Notes</h2>
+        <div class="overflow-x-auto my-4 border border-light-outline-variant/60 rounded-md">
+          <table class="w-full text-left border-collapse text-[13.5px]">
+            <thead class="bg-light-surface-container-low border-b border-light-outline-variant/60">
+              <tr>
+                <th class="px-3.5 py-2.5 font-semibold text-light-on-surface">Component</th>
+                <th class="px-3.5 py-2.5 font-semibold text-light-on-surface">Previous</th>
+                <th class="px-3.5 py-2.5 font-semibold text-light-on-surface">Updated</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-light-outline-variant/45">
+              <tr>
+                <td class="px-3.5 py-2 font-medium">FFmpeg</td>
+                <td class="px-3.5 py-2 font-mono text-label-sm">7.1.0</td>
+                <td class="px-3.5 py-2 font-mono text-label-sm">7.1.1</td>
+              </tr>
+              <tr>
+                <td class="px-3.5 py-2 font-medium">Qt Framework</td>
+                <td class="px-3.5 py-2 font-mono text-label-sm">6.8.0</td>
+                <td class="px-3.5 py-2 font-mono text-label-sm">6.8.1</td>
+              </tr>
+              <tr>
+                <td class="px-3.5 py-2 font-medium">obs-websocket</td>
+                <td class="px-3.5 py-2 font-mono text-label-sm">5.5.3</td>
+                <td class="px-3.5 py-2 font-mono text-label-sm">5.5.4</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2>Verification Checksums Command</h2>
+        <p>You can verify downloaded Windows or macOS packages against the release checksums using PowerShell or shasum:</p>
+        <pre><code>shasum -a 256 OBS-Studio-33.0.3-macOS-Apple.dmg
+# Expected: 9f4e2c1a8b7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f</code></pre>
+
+        <p class="text-[13px] text-light-on-surface-variant pt-2">
+          <strong>Full Changelog</strong>: <a href="https://github.com/obsproject/obs-studio/compare/33.0.2...33.0.3">https://github.com/obsproject/obs-studio/compare/33.0.2...33.0.3</a>
+        </p>
+      </article>
+
+      <!-- Empty Changelog State -->
+      <div id="state-empty" hidden class="px-7 py-20 flex flex-col items-center justify-center text-center">
+        <div class="w-11 h-11 rounded-full bg-light-surface-container-low border border-light-outline-variant/60 text-light-on-surface-variant flex items-center justify-center mb-3">
+          <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>
+        </div>
+        <h3 class="font-title text-title-md text-light-on-surface mb-1">暂无更新日志</h3>
+        <p class="text-body-sm text-light-on-surface-variant max-w-md mb-4">该发行版本未在 GitHub Releases 中填写发行说明。</p>
+        <a href="#github-release-notes" class="h-8 px-3.5 rounded-sm border border-light-outline-variant/75 bg-light-surface-container-lowest text-light-on-surface hover:bg-light-surface-container-low font-label text-label-sm inline-flex items-center gap-1.5">查看 GitHub 发布页</a>
+      </div>
+
+      <!-- Loading State -->
+      <div id="state-loading" hidden class="mx-auto max-w-[820px] px-7 py-8 flex flex-col gap-4">
+        <div class="h-5 w-48 rounded bg-light-surface-container-high/60 animate-pulse"></div>
+        <div class="h-4 w-full rounded bg-light-surface-container-low animate-pulse"></div>
+        <div class="h-4 w-11/12 rounded bg-light-surface-container-low animate-pulse"></div>
+        <div class="h-4 w-4/5 rounded bg-light-surface-container-low animate-pulse"></div>
+        <div class="h-24 w-full rounded bg-light-surface-container-low animate-pulse mt-2"></div>
+      </div>
+
+      <!-- Load Error State -->
+      <div id="state-load-error" hidden class="px-7 py-20 flex flex-col items-center justify-center text-center">
+        <div class="w-11 h-11 rounded-full bg-[#FEF2F2] border border-[#EF4444]/30 text-[#DC2626] flex items-center justify-center mb-3">
+          <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>
+        </div>
+        <h3 class="font-title text-title-md text-light-on-surface mb-1">无法加载更新日志</h3>
+        <p class="text-body-sm text-light-on-surface-variant max-w-md mb-4">连接 GitHub Releases 接口超时，请检查网络连接后重试。</p>
+        <button type="button" class="h-8 px-4 rounded-sm bg-light-primary text-light-on-primary font-label text-label-sm cursor-pointer">重新加载</button>
+      </div>
+
+    </main>
+  </div>
+
+  <script>
+    const switcher = document.getElementById('state-switcher');
+    const content = document.getElementById('changelog-content');
+    const bannerTranslating = document.getElementById('banner-translating');
+    const bannerTranslateError = document.getElementById('banner-translate-error');
+    const stateEmpty = document.getElementById('state-empty');
+    const stateLoading = document.getElementById('state-loading');
+    const stateLoadError = document.getElementById('state-load-error');
+
+    switcher.addEventListener('change', (e) => {
+      const val = e.target.value;
+      content.hidden = ['empty', 'loading', 'load-error'].includes(val);
+      bannerTranslating.hidden = val !== 'translating';
+      bannerTranslateError.hidden = val !== 'translate-error';
+      stateEmpty.hidden = val !== 'empty';
+      stateLoading.hidden = val !== 'loading';
+      stateLoadError.hidden = val !== 'load-error';
+    });
+  </script>
+
+
+</body></html>
