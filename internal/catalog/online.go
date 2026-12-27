@@ -109,5 +109,6 @@ func OfficialRelease(ctx context.Context, src *github.SubscriptionSource, p Poli
 		return github.Release{}, ErrIncomplete
 	}
 	r.Assets = scan.Assets
+	r.AssetsScanned = true
 	return r, nil
 }

@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/lifei6671/github-downloader/internal/network"
@@ -58,10 +59,11 @@ const (
 )
 
 type Task struct {
-	CatalogOrigin        string `json:",omitempty"`
-	ExpectedSHA256       string `json:",omitempty"`
-	Origin               string `json:",omitempty"`
-	SubscriptionIntentID string `json:",omitempty"`
+	Media                Publication `json:",omitzero"`
+	CatalogOrigin        string      `json:",omitempty"`
+	ExpectedSHA256       string      `json:",omitempty"`
+	Origin               string      `json:",omitempty"`
+	SubscriptionIntentID string      `json:",omitempty"`
 	ID                   string
 	CreatedAt            time.Time
 	CompletedAt          time.Time
@@ -90,10 +92,13 @@ type Task struct {
 }
 
 type running struct {
-	cancel context.CancelCauseFunc
-	done   chan struct{}
-	ready  chan struct{}
-	live   *Task
+	bound           *network.Service
+	cancel          context.CancelCauseFunc
+	done            chan struct{}
+	ready           chan struct{}
+	live            *Task
+	publicRemaining int64
+	emulated        bool
 }
 
 func (t Task) Verified() bool {
@@ -102,6 +107,7 @@ func (t Task) Verified() bool {
 }
 
 type Engine struct {
+	Media     MediaCall
 	RouteLog  func(network.RouteEvent)
 	enqueueMu sync.Mutex // serialize automatic destination selection through task persistence
 	mu        sync.Mutex
@@ -151,7 +157,7 @@ func New(ctx context.Context, db *store.Store, http HTTPDoer) (*Engine, error) {
 				}
 			}
 		}
-		if t.State != StateCompleted && t.State != StateCanceled && t.State != StateFailed {
+		if t.State != StateUnknown && t.State != StateCompleted && t.State != StateCanceled && t.State != StateFailed {
 			if t.State != StateFinalizing {
 				t.State = StatePaused
 			}
@@ -323,6 +329,9 @@ func (e *Engine) SetMaxActive(n int) {
 func (e *Engine) admitLocked() {
 	for !e.closed && len(e.waiting) > emptyCount && (e.maxActive == unlimitedDownloads || len(e.running)-len(e.waiting) < e.maxActive) {
 		id := e.waiting[firstIndex]
+		if e.running[id].bound != nil && !e.volumeReady(id) {
+			return
+		}
 		e.waiting[firstIndex] = emptyString
 		e.waiting = e.waiting[secondIndex:]
 		close(e.running[id].ready)
@@ -330,7 +339,7 @@ func (e *Engine) admitLocked() {
 }
 
 func (t Task) publishedFile() store.PublishedTask {
-	return store.PublishedTask{ID: t.ID, Path: t.Path, CompletedAt: t.CompletedAt, FinalSHA256: t.FinalSHA256,
+	return store.PublishedTask{ID: t.ID, Path: t.Path, TargetOS: t.Media.TargetOS, TargetArch: t.Media.TargetArch, TargetVariant: t.Media.TargetVariant, ContentURI: t.Media.URI, DisplayName: t.Media.Name, Size: t.Resource.Size, OriginalName: t.Media.OriginalName, OriginalURL: t.Resource.URL, CompletedAt: t.CompletedAt, FinalSHA256: t.FinalSHA256,
 		RepositoryID: t.Resource.RepositoryID, ReleaseID: t.Resource.ReleaseID, AssetID: t.Resource.AssetID}
 }
 
@@ -342,7 +351,7 @@ func (e *Engine) ClearCompleted(ctx context.Context) error {
 }
 
 func (t Task) CanClearRecord() bool {
-	return t.State == StateCompleted || t.State == StateFailed || t.State == StateCanceled
+	return !t.Media.Cleanup && (t.State == StateCompleted || t.State == StateFailed || t.State == StateCanceled)
 }
 
 // ClearRecords reserves idle snapshots before touching their temporary files.
@@ -414,7 +423,7 @@ func (e *Engine) Run(ctx context.Context, id string, progress func(Task)) error 
 			notify(t)
 		}
 	}
-	return e.prepareRun(ctx, id, progress, false, false)()
+	return e.prepareRun(ctx, id, progress, false, false, nil)()
 }
 
 // RunQueued waits for admission in FIFO order. A duplicate start is a no-op.
@@ -427,15 +436,24 @@ func (e *Engine) RunQueued(ctx context.Context, id string, progress func(Task)) 
 // background work. The caller must run the returned function exactly once,
 // even after cancellation, to release the reservation.
 func (e *Engine) PrepareQueued(ctx context.Context, id string, progress func(Task)) func() error {
-	return e.prepareQueued(ctx, id, progress, false)
+	return e.prepareQueued(ctx, id, progress, false, nil)
 }
 
 // PrepareRestartQueued discards a retained prefix only on explicit request.
 func (e *Engine) PrepareRestartQueued(ctx context.Context, id string, progress func(Task)) func() error {
-	return e.prepareQueued(ctx, id, progress, true)
+	return e.prepareQueued(ctx, id, progress, true, nil)
 }
 
-func (e *Engine) prepareQueued(ctx context.Context, id string, progress func(Task), restart bool) func() error {
+// PrepareAuthorized queues a system-authorized transfer on its assigned
+// network. The owner must call the returned function even after revocation.
+func (e *Engine) PrepareAuthorized(ctx context.Context, id string, bound *network.Service, restart bool, progress func(Task)) func() error {
+	if bound == nil {
+		return func() error { return context.Canceled }
+	}
+	return e.prepareQueued(ctx, id, progress, restart, bound)
+}
+
+func (e *Engine) prepareQueued(ctx context.Context, id string, progress func(Task), restart bool, bound *network.Service) func() error {
 	return e.prepareRun(ctx, id, func(snapshot Task) {
 		e.mu.Lock()
 		e.running[id].live = &snapshot
@@ -443,10 +461,10 @@ func (e *Engine) prepareQueued(ctx context.Context, id string, progress func(Tas
 		if progress != nil {
 			progress(snapshot)
 		}
-	}, true, restart)
+	}, true, restart, bound)
 }
 
-func (e *Engine) prepareRun(ctx context.Context, id string, progress func(Task), queue, restart bool) func() error {
+func (e *Engine) prepareRun(ctx context.Context, id string, progress func(Task), queue, restart bool, bound *network.Service) func() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	t, ok := e.tasks[id]
@@ -462,7 +480,7 @@ func (e *Engine) prepareRun(ctx context.Context, id string, progress func(Task),
 		}
 		return func() error { return errors.New(errMsgTaskAlreadyRunning) }
 	}
-	if t.State == StateCompleted || t.State == StateCanceled {
+	if t.State == StateCompleted || t.State == StateCanceled || t.State == StateUnknown {
 		return func() error { return errors.New(errMsgTaskIsFinished) }
 	}
 	restart = restart && t.State == StateFailed && t.Error == network.ErrNoRange.Error()
@@ -470,7 +488,7 @@ func (e *Engine) prepareRun(ctx context.Context, id string, progress func(Task),
 		return func() error { return ErrCapacity }
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
-	worker := &running{cancel: cancel, done: make(chan struct{}), ready: make(chan struct{})}
+	worker := &running{bound: bound, cancel: cancel, done: make(chan struct{}), ready: make(chan struct{})}
 	e.running[id] = worker
 	e.waiting = append(e.waiting, id)
 	e.admitLocked()
@@ -491,8 +509,9 @@ func (e *Engine) run(ctx context.Context, t Task, worker *running, progress func
 		e.admitLocked()
 		e.mu.Unlock()
 	}()
-	if retry := t.State == StateFailed; retry || queue && !t.ResumeOnStartup {
-		t.ResumeOnStartup = queue
+	desktop := queue && worker.bound == nil
+	if retry := t.State == StateFailed; retry || desktop && !t.ResumeOnStartup {
+		t.ResumeOnStartup = desktop
 		if !queue {
 			t.State = StateResolving
 		} else if t.State != StateFinalizing {
@@ -512,7 +531,9 @@ func (e *Engine) run(ctx context.Context, t Task, worker *running, progress func
 		snapshot := t
 		snapshot.State = StateQueued
 		snapshot.Error = emptyString
-		progress(snapshot)
+		if progress != nil {
+			progress(snapshot)
+		}
 		select {
 		case <-worker.ready:
 		case <-ctx.Done():
@@ -529,23 +550,45 @@ func (e *Engine) run(ctx context.Context, t Task, worker *running, progress func
 			snapshot.Error = emptyString
 			progress(snapshot)
 		}
+		transport := e.http
+		if worker.bound != nil {
+			transport = worker.bound
+		}
 		var order network.AssetOrder
-		if client, ok := e.http.(interface{ AssetOrder() network.AssetOrder }); ok {
+		if client, ok := transport.(interface{ AssetOrder() network.AssetOrder }); ok {
 			order = client.AssetOrder()
 		}
 		policy := network.AssetPolicy{SHA256: t.Resource.SHA256, Order: order}
-		if client, ok := e.http.(interface{ RelayOrder() []string }); ok {
+		if client, ok := transport.(interface{ RelayOrder() []string }); ok {
 			policy.RelayOrder = client.RelayOrder()
 		}
 		ctx = network.WithRouteLog(ctx, t.ID, e.RouteLog)
 		ctx = network.WithRouteStage(ctx, network.DownloadRequest)
-		err = e.transfer(ctx, &t, progress, noRestarts, policy)
+		err = e.transfer(ctx, &t, progress, noRestarts, policy, transport)
 		network.RouteResult(ctx, network.DownloadDone, err)
 	}
 	if err != nil {
-		t.ResumeOnStartup = queue && errors.Is(err, context.Canceled) && errors.Is(ctx.Err(), context.Canceled) && context.Cause(ctx) != errManualPause
+		t.ResumeOnStartup = desktop && errors.Is(err, context.Canceled) && errors.Is(ctx.Err(), context.Canceled) && context.Cause(ctx) != errManualPause
+		if t.State == StateCompleted && e.Media != nil {
+			// History was committed. Pending cleanup remains durable for the next open.
+			return err
+		}
 		if t.State == StateFinalizing || t.State == StateCompleted {
 			t.Error = taskReason(err)
+			if e.Media != nil {
+				switch {
+				case t.Media.Review:
+					t.Error = mediaUnclear
+				case errors.Is(err, ErrPrivateCopy):
+					t.Error = ReasonPrivateCopy
+				case errors.Is(err, syscall.ENOSPC), errors.Is(err, ErrDiskSpace):
+					t.Error = ReasonSpace
+				case errors.Is(err, context.Canceled):
+					t.Error = emptyString
+				default:
+					t.Error = ReasonFile
+				}
+			}
 		} else if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
 			t.State = StatePaused
 			t.Error = emptyString
@@ -584,11 +627,14 @@ func (e *Engine) reset(ctx context.Context, t *Task) error {
 	return nil
 }
 
-func (e *Engine) transfer(ctx context.Context, t *Task, progress func(Task), restarts int, policy network.AssetPolicy) (returnErr error) {
+func (e *Engine) transfer(ctx context.Context, t *Task, progress func(Task), restarts int, policy network.AssetPolicy, transport HTTPDoer) (returnErr error) {
 	if restarts >= maxRestarts {
 		return errors.New(errMsgResourceRestartLimitReached)
 	}
 	if t.State == StateFinalizing {
+		if e.Media != nil {
+			return e.saveMedia(ctx, t, progress)
+		}
 		if _, err := os.Lstat(t.TempPath); err == nil {
 			matched, checkErr := matchesFile(ctx, *t, t.TempPath)
 			if checkErr != nil {
@@ -647,7 +693,7 @@ func (e *Engine) transfer(ctx context.Context, t *Task, progress func(Task), res
 	}
 	if t.Committed > emptyBytes {
 		notify(CheckingPrefix)
-		_, err = io.CopyN(h, f, t.Committed)
+		err = hashPrefix(ctx, h, f, t.Committed)
 		if err != nil && !errors.Is(err, io.EOF) {
 			return err
 		}
@@ -660,7 +706,7 @@ func (e *Engine) transfer(ctx context.Context, t *Task, progress func(Task), res
 		if err := e.reset(ctx, t); err != nil {
 			return err
 		}
-		return e.transfer(ctx, t, progress, restarts+restartStep, policy)
+		return e.transfer(ctx, t, progress, restarts+restartStep, policy, transport)
 	}
 	if err = f.Truncate(t.Committed); err != nil {
 		return err
@@ -678,6 +724,9 @@ func (e *Engine) transfer(ctx context.Context, t *Task, progress func(Task), res
 		t.State = StateFinalizing
 		if err := e.save(ctx, *t); err != nil {
 			return err
+		}
+		if e.Media != nil {
+			return e.saveMedia(ctx, t, progress)
 		}
 		return e.publish(ctx, t)
 	}
@@ -709,7 +758,7 @@ func (e *Engine) transfer(ctx context.Context, t *Task, progress func(Task), res
 			notify(Resuming)
 		}
 		policy.ValidatorSource = t.Source
-		res, source, err := e.openAsset(req, policy)
+		res, source, err := openAsset(transport, req, policy)
 		if err != nil {
 			cancel()
 			if ctx.Err() != nil {
@@ -746,7 +795,7 @@ func (e *Engine) transfer(ctx context.Context, t *Task, progress func(Task), res
 			if err := e.reset(ctx, t); err != nil {
 				return err
 			}
-			return e.transfer(ctx, t, progress, restarts+restartStep, policy)
+			return e.transfer(ctx, t, progress, restarts+restartStep, policy, transport)
 		}
 		if t.Resource.Size < emptyBytes {
 			t.SizeInferred = true
@@ -799,7 +848,7 @@ func (e *Engine) transfer(ctx context.Context, t *Task, progress func(Task), res
 				return err
 			}
 			// Restart the file at byte zero but continue past the failed route.
-			return e.transfer(ctx, t, progress, restarts+restartStep, policy)
+			return e.transfer(ctx, t, progress, restarts+restartStep, policy, transport)
 		}
 		if err = f.Truncate(t.Committed); err != nil {
 			return err
@@ -811,7 +860,7 @@ func (e *Engine) transfer(ctx context.Context, t *Task, progress func(Task), res
 		if _, err = f.Seek(fileStart, io.SeekStart); err != nil {
 			return err
 		}
-		if _, err = io.CopyN(h, f, t.Committed); err != nil {
+		if err = hashPrefix(ctx, h, f, t.Committed); err != nil {
 			return err
 		}
 	}
@@ -820,13 +869,13 @@ func (e *Engine) transfer(ctx context.Context, t *Task, progress func(Task), res
 
 // The shared network service exposes source-aware asset requests. Plain HTTP
 // clients remain usable by the engine for direct single-source transfers.
-func (e *Engine) openAsset(req *http.Request, policy network.AssetPolicy) (*http.Response, string, error) {
-	if client, ok := e.http.(interface {
+func openAsset(transport HTTPDoer, req *http.Request, policy network.AssetPolicy) (*http.Response, string, error) {
+	if client, ok := transport.(interface {
 		DoAsset(*http.Request, network.AssetPolicy) (*http.Response, string, error)
 	}); ok {
 		return client.DoAsset(req, policy)
 	}
-	res, err := e.http.Do(req)
+	res, err := transport.Do(req)
 	return res, sourceOfficial, err
 }
 
@@ -893,6 +942,12 @@ func (e *Engine) copyBody(ctx context.Context, t *Task, f *os.File, h hash.Hash,
 			chunk = buffer[:limit.limiter.Burst()]
 		}
 		n, readErr := res.Body.Read(chunk)
+		if ctx.Err() != nil {
+			if err := e.checkpoint(context.WithoutCancel(ctx), t, f, h, offset); err != nil {
+				return err
+			}
+			return ctx.Err()
+		}
 		if n > firstIndex {
 			// Charge actual bytes (a body read can be short). Time spent
 			// waiting for local bandwidth is not an idle network connection.
@@ -973,6 +1028,28 @@ func (e *Engine) copyBody(ctx context.Context, t *Task, f *os.File, h hash.Hash,
 	}
 }
 
+// A pause must not wait for the entire committed prefix to be read.
+func hashPrefix(ctx context.Context, h hash.Hash, r io.Reader, remaining int64) error {
+	buf := make([]byte, transferBufferKiB<<kibShift)
+	for remaining > emptyBytes {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		n, err := io.ReadFull(r, buf[:min(remaining, int64(len(buf)))])
+		if errors.Is(err, io.ErrUnexpectedEOF) {
+			return io.EOF
+		}
+		if err != nil {
+			return err
+		}
+		if _, err = h.Write(buf[:n]); err != nil {
+			return err
+		}
+		remaining -= int64(n)
+	}
+	return ctx.Err()
+}
+
 func (e *Engine) verify(ctx context.Context, t *Task, f *os.File, progress func(Task)) error {
 	t.State = StateVerifying
 	var verified int64
@@ -1023,11 +1100,14 @@ func (t Task) CatalogVerified() bool {
 	return t.State == StateCompleted && t.ExpectedSHA256 != emptyString && t.acceptsDigest()
 }
 func (e *Engine) publish(ctx context.Context, t *Task) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if !t.acceptsDigest() {
 		return errors.New(errMsgSHA256Mismatch)
 	}
-	// Hard-link publication is atomic and cannot replace an existing destination.
-	if err := os.Link(t.TempPath, t.Path); err != nil {
+	// Publish atomically without replacing an existing destination.
+	if err := publishExclusive(t.TempPath, t.Path); err != nil {
 		matched, checkErr := matchesFile(ctx, *t, t.Path)
 		if !matched {
 			return errors.Join(fmt.Errorf(errMsgPublishWithoutOverwrite, err), checkErr)
@@ -1174,6 +1254,9 @@ func (e *Engine) cancelTask(ctx context.Context, id string, shown *Task) error {
 	if !ok {
 		return errors.New(errMsgUnknownTask)
 	}
+	if t.State == StateUnknown || t.Media.Intent || t.Media.Review {
+		return ErrPublishing
+	}
 	if t.State == StateCompleted {
 		return errors.New(errMsgTaskIsCompleted)
 	}
@@ -1184,11 +1267,28 @@ func (e *Engine) cancelTask(ctx context.Context, id string, shown *Task) error {
 }
 
 func (e *Engine) cancelIdle(ctx context.Context, t Task) error {
+	if e.Media != nil && t.State == StateFinalizing && ownedTemp(t) {
+		if err := stageLegacy(ctx, t); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	if e.Media != nil && t.Media.Token != emptyString {
+		if err := e.inspectMedia(ctx, &t); err != nil {
+			return err
+		}
+		if t.State == StateCompleted {
+			return ErrPublishing
+		}
+		t.Media.Cleanup = true
+	}
 	t.ResumeOnStartup = false
 	t.State = StateCanceled
 	t.Error = emptyString
 	if err := e.save(ctx, t); err != nil {
 		return err
+	}
+	if t.Media.Cleanup {
+		return e.cleanMedia(&t)
 	}
 	if err := cleanupCanceledTemp(t); err != nil {
 		t.Error = codeTemporaryCleanupFailed

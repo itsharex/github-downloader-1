@@ -430,3 +430,69 @@ func TestAssetCachedBackupWhileRefreshing(t *testing.T) {
 		}
 	})
 }
+
+func TestAssignedNetworksDoNotShareInflightDNS(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		first, second := isolatedDNS(t), isolatedDNS(t)
+		first.boundKey, second.boundKey = test1111, test8888
+		for _, svc := range []*Service{first, second} {
+			svc.Hosts = &Hosts{client: &http.Client{}}
+		}
+		var calls atomic.Int32
+		first.lookup = func(context.Context, string, string) ([]netip.Addr, error) {
+			time.Sleep(time.Second)
+			return []netip.Addr{netip.MustParseAddr(test1111)}, nil
+		}
+		second.lookup = func(context.Context, string, string) ([]netip.Addr, error) {
+			calls.Add(singleIncrement)
+			time.Sleep(time.Second)
+			return []netip.Addr{netip.MustParseAddr(test8888)}, nil
+		}
+		old := first.queryDNS(githubHost, nil)
+		a, b := second.queryDNS(githubHost, nil), second.queryDNS(githubHost, nil)
+		synctest.Wait()
+		first.dns.clear(emptyString)
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if _, err := a.wait(ctx); !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		if _, err := old.wait(t.Context()); !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		got, err := b.wait(t.Context())
+		if err != nil || calls.Load() != wantCount1 || !slices.Equal(got, []netip.Addr{netip.MustParseAddr(test8888)}) || len(first.dns.cached(githubHost)) != emptyCount || !slices.Equal(second.dns.cached(githubHost), got) {
+			t.Fatal(got, err, calls.Load())
+		}
+	})
+}
+
+func TestBoundAuxiliaryClients(t *testing.T) {
+	const plainTCP = "tcp"
+	s := isolatedDNS(t)
+	s.boundKey = test1111
+	s.Hosts = &Hosts{client: &http.Client{Transport: &http.Transport{}}}
+	s.bindMappingClient()
+	ip := netip.MustParseAddr(test8888)
+	s.lookup = func(_ context.Context, _, host string) ([]netip.Addr, error) {
+		if host != mappingHost {
+			t.Fatal(host)
+		}
+		return []netip.Addr{ip}, nil
+	}
+	provider := providers[DoHAli]
+	for _, tc := range []struct {
+		client        *http.Client
+		address, want string
+	}{
+		{s.Hosts.client, net.JoinHostPort(mappingHost, httpsPort), net.JoinHostPort(test8888, httpsPort)},
+		{s.dohClient(provider), net.JoinHostPort(provider.host, httpsPort), provider.endpoint},
+	} {
+		var got string
+		s.dialSocket = func(_ context.Context, _, addr string) (net.Conn, error) { got = addr; return nil, context.Canceled }
+		_, err := tc.client.Transport.(*http.Transport).DialContext(t.Context(), plainTCP, tc.address)
+		if !errors.Is(err, context.Canceled) || got != tc.want {
+			t.Fatal(got, err)
+		}
+	}
+}

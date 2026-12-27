@@ -198,3 +198,85 @@ func TestSearchSecondaryLimitWithExhaustedPrimary(t *testing.T) {
 		t.Fatal(err, s.APICooldown(), s.SearchQuota(anonymousPrincipal))
 	}
 }
+
+func TestAnonymousSearchPageScope(t *testing.T) {
+	const nextPage = firstPage + singleItem
+	endpoint, err := RepositorySearchPageURL(searchTestTerm, nextPage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, endpoint, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithSearchPage(t.Context(), searchTestTerm, nextPage)
+	if allowedSearchURL(t.Context(), req.URL) || !allowedSearchURL(ctx, req.URL) || allowedAccountURL(req.URL) {
+		t.Fatal(req.URL)
+	}
+	req.URL.RawQuery += searchTestDuplicate
+	if allowedSearchURL(ctx, req.URL) {
+		t.Fatal(req.URL)
+	}
+	if _, err = RepositorySearchPageURL(searchTestTerm, SearchPageLimit+singleItem); !errors.Is(err, ErrAccountEndpoint) {
+		t.Fatal(err)
+	}
+}
+
+func TestSearchAccountPageScope(t *testing.T) {
+	const nextPage = firstPage + singleItem
+	s := New(nil, false)
+	defer s.Close()
+	account := s.NewAccountTransport()
+	calls := firstIndex
+	var want string
+	mock := diagnosticTransport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.URL.String() != want || r.Method != http.MethodGet || principal(r.Context()) != testListAccountID ||
+			r.Header.Get(headerAuthorization) != bearerPrefix+testListCredential || r.Context().Value(searchRequest{}) == nil {
+			t.Fatal(r.URL)
+		}
+		res := budgetResponse(r, http.StatusOK)
+		res.Header.Set(headerSelectedVersion, githubAPIVersion)
+		return res, nil
+	})
+	account.readTransport(testListAccountID, nil).(*http.Transport).RegisterProtocol(httpsScheme, mock)
+	for _, n := range []int{nextPage, SearchPageLimit} {
+		var err error
+		want, err = RepositorySearchPageURL(searchTestTerm, n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := WithSearchPage(t.Context(), searchTestTerm, n)
+		res, err := account.API(ctx, testListAccountID, want, testListCredential)
+		if err != nil {
+			t.Fatal(n, err)
+		}
+		res.Body.Close()
+		if res.Request != nil || res.Header.Get(headerAuthorization) != emptyString {
+			t.Fatal(msgCredentialLeaked)
+		}
+	}
+	before := calls
+	ctx := WithSearchPage(t.Context(), searchTestTerm, nextPage)
+	endpoint, err := RepositorySearchPageURL(searchTestTerm, nextPage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reject := func(ctx context.Context, target string) {
+		t.Helper()
+		if _, err := account.API(ctx, testListAccountID, target, testListCredential); !errors.Is(err, ErrAccountEndpoint) || calls != before {
+			t.Fatal(target, err, calls)
+		}
+	}
+	reject(t.Context(), endpoint)
+	reject(WithSearchPage(t.Context(), testListRepo, nextPage), endpoint)
+	reject(WithSearchPage(t.Context(), searchTestTerm, SearchPageLimit+singleItem), endpoint)
+	for _, target := range []string{searchTestURL, want, endpoint + searchTestExtra, endpoint + searchTestDuplicate, endpoint + searchTestFragment,
+		strings.ReplaceAll(endpoint, searchTestPublic, searchTestPrivate),
+		strings.ReplaceAll(endpoint, searchTestSize, searchTestLargePage),
+		strings.ReplaceAll(endpoint, apiHost, githubHost)} {
+		reject(ctx, target)
+	}
+	account.registryOnly = true
+	reject(ctx, endpoint)
+}

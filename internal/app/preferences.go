@@ -11,6 +11,7 @@ import (
 
 	"github.com/lifei6671/github-downloader/internal/library"
 	"github.com/lifei6671/github-downloader/internal/network"
+	"github.com/lifei6671/github-downloader/internal/store"
 )
 
 type Workspace struct {
@@ -54,10 +55,11 @@ func (p Preferences) valid() bool {
 }
 
 type preferences struct {
-	mu           sync.RWMutex
-	value        storedPreferences
-	baseline     bool
-	marketChecks map[context.Context]context.CancelCauseFunc
+	mobileGeneration uint64
+	mu               sync.RWMutex
+	value            storedPreferences
+	baseline         bool
+	marketChecks     map[context.Context]context.CancelCauseFunc
 }
 
 // Keep the channel boundary in the same write as the preference. UI drafts
@@ -111,7 +113,20 @@ func (a *App) load(ctx context.Context) error {
 	return nil
 }
 
-func (a *App) Save(ctx context.Context, p Preferences) error {
+const MobileWiFiKey = "android.wifi"
+
+type MobileSettings struct {
+	WiFi, Fallback bool
+	Policy         store.MobilePolicy
+}
+
+func (a *App) Save(ctx context.Context, p Preferences) error { return a.savePreferences(ctx, p, nil) }
+func (a *App) SaveMobile(ctx context.Context, p Preferences, options MobileSettings) error {
+	p.MaxActive = MinActive
+	return a.savePreferences(ctx, p, &options)
+}
+
+func (a *App) savePreferences(ctx context.Context, p Preferences, mobile *MobileSettings) error {
 	if !p.RestoreWorkspace {
 		p.Workspace = Workspace{}
 	}
@@ -125,9 +140,27 @@ func (a *App) Save(ctx context.Context, p Preferences) error {
 	if p.Library.IncludePrereleases && !a.prefs.value.Library.IncludePrereleases {
 		saved.PreviewEnabledAt = time.Now().UTC()
 	}
-	err := a.Store.Put(ctx, preferencesKey, saved)
+	reset := p.Library.IncludePrereleases != a.prefs.value.Library.IncludePrereleases
+	var err error
+	if reset || mobile != nil {
+		values := map[string]any{preferencesKey: saved}
+		if mobile != nil {
+			values[MobileWiFiKey] = mobile.WiFi
+			values[store.MobilePolicyKey] = mobile.Policy
+			values[fallbackSettingsKey] = mobile.Fallback
+		}
+		err = a.Store.SavePreferences(ctx, values, reset)
+	} else {
+		err = a.Store.Put(ctx, preferencesKey, saved)
+	}
 	if err == nil {
+		if mobile != nil && !mobile.Fallback {
+			a.Network.SetFallbackEnabled(false)
+		}
 		a.apply(saved)
+		if mobile != nil && mobile.Fallback {
+			a.Network.SetFallbackEnabled(!a.prefs.baseline)
+		}
 		if stopMarket {
 			for _, cancel := range a.prefs.marketChecks {
 				cancel(ErrMarketDisabled)
@@ -146,6 +179,9 @@ func (a *App) Save(ctx context.Context, p Preferences) error {
 
 func (a *App) apply(p storedPreferences) {
 	old := a.prefs.value
+	if old.Library != p.Library || old.Recommendations != p.Recommendations {
+		a.prefs.mobileGeneration++
+	}
 	a.Network.SetMappingEnabled(p.Mapping && !a.prefs.baseline)
 	if !slices.Equal(old.Relays, p.Relays) {
 		a.Network.SetRelayChoices(p.Relays)

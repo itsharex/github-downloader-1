@@ -10,6 +10,17 @@
   },
   "main": "./cmd/desktop",
   "icon": "resources/icon.png",
+  "android": {
+    "identifier": "com.lifei6671.githubdownloader.dev",
+    "versionCode": 558,
+    "adaptiveIcon": {
+      "foreground": "assets/brand/android-foreground.png",
+      "background": "#3C82F3"
+    },
+    "minSdk": 29,
+    "abis": ["arm64-v8a", "x86_64"],
+    "receiveSharedText": true
+  },
   "windows": {
     "displayName": "GitTrove"
   },

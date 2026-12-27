@@ -381,3 +381,64 @@ const (
 	text129                             = "129"
 	timeField0                          = 0
 )
+
+func TestSharedMetadataAllowance(t *testing.T) {
+	s := New(nil, false)
+	defer s.Close()
+	calls := sampleCount0
+	s.client.Transport = diagnosticTransport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		res := budgetResponse(r, http.StatusOK)
+		if calls == sampleCount1 {
+			res.StatusCode = http.StatusServiceUnavailable
+			res.Header.Set(headerRetryAfter, zeroText)
+		}
+		return res, nil
+	})
+	ctx, allow := WithMetadataAllowance(Background(t.Context()), sampleCount2)
+	send := func(ctx context.Context) error {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, urlApiGithubComReposAB, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := s.Do(req)
+		if res != nil {
+			res.Body.Close()
+		}
+		return err
+	}
+	if err := send(ctx); err != nil || allow.Remaining() != sampleCount0 {
+		t.Fatal(calls, err, allow.Remaining())
+	}
+	if err := send(ctx); !errors.Is(err, ErrRoundLimit) || calls != sampleCount2 {
+		t.Fatal(calls, err)
+	}
+	if err := send(t.Context()); err != nil || calls != sampleCount2+sampleCount1 {
+		t.Fatal(calls, err)
+	}
+}
+
+func TestCoreAPIRetryAt(t *testing.T) {
+	s := New(nil, false)
+	defer s.Close()
+	now := time.Now()
+	low := budgetResponse(nil, http.StatusOK)
+	low.Header.Set(headerXRateLimitRemaining, test15)
+	s.budget.observe(apiHost, low, now)
+	depleted := budgetResponse(nil, http.StatusForbidden)
+	depleted.Header.Set(headerXRateLimitRemaining, zeroText)
+	s.budget.observeResource(anonymousPrincipal, apiHost, searchResource, depleted, now)
+	if until := s.CoreAPIRetryAt(anonymousPrincipal); !until.IsZero() || s.BackgroundAPIRetryAt(anonymousPrincipal).IsZero() {
+		t.Fatal(until)
+	}
+	s.budget.observe(apiHost, depleted, now)
+	if until := s.CoreAPIRetryAt(anonymousPrincipal); !until.Equal(now.Add(time.Hour)) || !s.CoreAPIRetryAt(sampleCount77).IsZero() {
+		t.Fatal(until)
+	}
+	retry := budgetResponse(nil, http.StatusServiceUnavailable)
+	retry.Header.Set(headerRetryAfter, test120)
+	s.budget.observe(apiHost, retry, now)
+	if until := s.CoreAPIRetryAt(sampleCount77); !until.Equal(now.Add(testMinutes2*time.Minute)) || !s.CoreAPIRetryAt(anonymousPrincipal).Equal(now.Add(time.Hour)) {
+		t.Fatal(until)
+	}
+}

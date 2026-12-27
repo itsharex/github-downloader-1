@@ -170,6 +170,13 @@ func (s *Service) ClearLocal(ctx context.Context, host string) error {
 	return err
 }
 
+func (s *Service) networkIdentity() (string, bool) {
+	if s.boundKey != emptyString {
+		return s.boundKey, true
+	}
+	return localNetwork()
+}
+
 func localNetwork() (string, bool) {
 	interfaces, err := net.Interfaces()
 	if err != nil {
@@ -210,7 +217,7 @@ func (s *Service) CheckLocalNetwork(ctx context.Context) error {
 	l.mu.Lock()
 	gen := l.gen
 	l.mu.Unlock()
-	key, _ := localNetwork()
+	key, _ := s.networkIdentity()
 	l.mu.Lock()
 	if l.gen != gen {
 		l.mu.Unlock()
@@ -258,7 +265,7 @@ func (s *Service) SelectLocal(ctx context.Context, selected DoHSelection, progre
 	if s.Hosts == nil || s.Hosts.store == nil || !s.MappingEnabled() {
 		return errors.New(errMsgIPSelectionDisabled)
 	}
-	key, ipv6 := localNetwork()
+	key, ipv6 := s.networkIdentity()
 	l := &s.local
 	l.mu.Lock()
 	if l.active != nil {
@@ -312,7 +319,7 @@ func (s *Service) SelectLocal(ctx context.Context, selected DoHSelection, progre
 			continue
 		}
 		p := providers[name]
-		client := p.newClient()
+		client := s.dohClient(p)
 		defer client.CloseIdleConnections()
 		doh = append(doh, &dohResolver{p, client})
 	}
@@ -366,7 +373,7 @@ func (s *Service) SelectLocal(ctx context.Context, selected DoHSelection, progre
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if current, _ := localNetwork(); current != key {
+	if current, _ := s.networkIdentity(); current != key {
 		l.mu.Lock()
 		if l.gen == gen {
 			l.reset()

@@ -154,3 +154,45 @@ func TestObservedResponseDurationExcludesRetryWait(t *testing.T) {
 		t.Fatalf(msgResponseDurationIncludes1sRetryWait, items[secondIndex].Duration)
 	}
 }
+
+func TestMobileEndpointSummary(t *testing.T) {
+	for _, host := range DiagnosticHosts() {
+		check := Check{Host: host, Status: http.StatusOK}
+		if !check.Reachable() {
+			t.Fatal(host)
+		}
+		check.Status = http.StatusNotFound
+		if check.Reachable() != (host == releaseAssetsHost || host == objectsHost) {
+			t.Fatal(host)
+		}
+		check.Status = http.StatusTooManyRequests
+		if check.Reachable() {
+			t.Fatal(host)
+		}
+		check.Status = http.StatusOK
+		check.Error = io.ErrClosedPipe.Error()
+		if check.Reachable() {
+			t.Fatal(host)
+		}
+	}
+}
+
+func TestBoundProxyAndDiagnosticChange(t *testing.T) {
+	source, bound := New(nil, false), New(nil, false)
+	defer source.Close()
+	defer bound.Close()
+	ep := ProxyEndpoint{Scheme: ProxyHTTP, Host: proxyLoopback, Port: proxyTestPort}
+	source.recentAPIProbe = Check{Host: apiHost, Status: http.StatusOK, At: time.Now()}
+	source.SetProxy(ep, ProxyLogin{}, true)
+	source.ApplyProxyTo(bound)
+	for _, service := range []*Service{source, bound} {
+		if c := service.CompareEndpoint(t.Context(), apiHost); c.Reachable() || !strings.Contains(c.Error, ErrProxyCredentials.Error()) {
+			t.Fatal(msgProxyLeak, c.Status)
+		}
+	}
+	source.SetProxy(ProxyEndpoint{}, ProxyLogin{}, false)
+	source.ApplyProxyTo(bound)
+	if bound.ProxyEnabled() || !bound.recentAPIProbe.At.IsZero() {
+		t.Fatal(msgProxyRoute)
+	}
+}

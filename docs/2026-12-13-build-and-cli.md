@@ -57,6 +57,26 @@ registry add owner/repo --category development --tags editor,cli --yes
 
 直接使用 Go 或 MyGo 进行开发构建时无需访问商城源，未嵌入快照的开发版沿用首次在线同步。
 
+### Android
+
+配置好 [Android 工具链](2026-12-26-android-m01.md)、`jq` 和 `patch` 后，从仓库根目录执行 [Android 构建脚本](../scripts/build-android.sh)。默认输出在 `build/android/`，可传入其他输出根目录。
+
+```sh
+./scripts/build-android.sh
+```
+
+MyGo beta.16 直接用顶层 `name` 生成 Android 应用名称。脚本只在临时副本中改用桌面显示名 GitTrove，保留桌面更新依赖的文件名。包名、版本和图标仍取自根目录的 `mygo.json`。需要内置商城时，按 [M1 构建步骤](2026-12-26-android-m1.md#构建与证据) 指定快照目录。
+
+MyGo beta.16 的 Android 下拉刷新默认使用悬浮圆盘。构建脚本在临时目录中复制锁定版本的 MyGo，应用[下拉刷新补丁](../scripts/mygo-android-refresh.patch)，并为 Android 注册[列表指示器](../cmd/desktop/refresh_android.go)。列表顶部随下拉距离展开，松手后回弹。桌面构建和全局模块缓存不受影响。直接运行 `mygo build` 会沿用框架默认的下拉样式。升级 MyGo 时需检查补丁和历史版本弹窗内的慢速下拉手势。
+
+Android 导航宿主的 Kotlin 源码内嵌在 MyGo 命令中。脚本在同一临时副本中应用[导航转场补丁](../scripts/mygo-android-navigation.patch)，重新编译构建命令，不替换全局安装。直接用原版 `mygo build` 会跳过此补丁。
+
+页面栈使用 [Material 3 主题的缓动和时长](https://github.com/material-components/material-components-android/blob/master/docs/theming/Motion.md)。[系统关闭动画](https://developer.android.com/reference/android/animation/ValueAnimator#areAnimatorsEnabled())时跳过位移。升级 MyGo 时，在浅色和深色下录屏核对以下路径。
+
+- 冷启动后依次切换三个底部标签，并在关闭系统动画时进入设置。检查新页面首帧就绪前仍显示上一页，避免只剩导航栏或标题栏。
+- 从商城、搜索结果、我的应用和下载列表进入详情再返回。按压反馈仅出现在点击处，筛选项不变灰，底部导航随列表滑出，返回后保留原有搜索词、选项和列表位置。
+- 从设置进入二级页面再返回。检查标题栏在转场结束时不变色，快速连点只进入一层，转场中按系统返回可以恢复上一页。
+
 ### macOS
 
 在安装了 Xcode Command Line Tools 的 Mac 上，从仓库根目录执行以下命令。

@@ -24,7 +24,7 @@ const registryDNSLog = "registry DNS fallback provider=%s %s public_answers=%d\n
 func (s *Service) NewRegistryCIReader(token string, diagnostics io.Writer) *RegistryReader {
 	r := s.NewRegistryReader(token)
 	provider := providers[DoHCloudflare]
-	r.dns = &registryDNS{&dohResolver{provider, provider.newClient()}, diagnostics}
+	r.dns = &registryDNS{&dohResolver{provider, s.dohClient(provider)}, diagnostics}
 	return r
 }
 

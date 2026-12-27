@@ -20,7 +20,7 @@ import (
 // and a single account generation. It never requests web or relay metadata.
 type SubscriptionSource struct {
 	Topics          []string
-	parent          Repository
+	Parent          Repository // Populated only when this scan verified the public parent.
 	client          *Client
 	presenceCache   *Client
 	account         auth.Snapshot
@@ -29,6 +29,8 @@ type SubscriptionSource struct {
 	foreground      bool
 	keepReleaseBody bool
 	preview         *previewRepository
+	compareHead     *Release
+	headMatched     bool
 }
 
 var ErrSubscriptionIdentity = errors.New(errMsgSubscriptionRepository)
@@ -79,7 +81,7 @@ func (c *Client) subscriptionSource(ctx context.Context, owner, repo string, id 
 	if err := c.confirmRepositoryIdentity(ctx, owner, repo, id); err != nil {
 		return nil, err
 	}
-	s.parent = parent.Repository
+	s.Parent = parent.Repository
 	s.Topics = parent.Topics
 	c.verifiedParent(ctx, s.preview)
 	return s, nil
@@ -97,7 +99,7 @@ func (c *Client) CatalogSource(ctx context.Context, owner, repo string, id int64
 	}
 	src.keepReleaseBody = true
 	src.presenceCache = c
-	return src, src.parent, nil
+	return src, src.Parent, nil
 }
 
 func (s *SubscriptionSource) Valid() bool {
@@ -205,9 +207,23 @@ func (s *SubscriptionSource) page(ctx context.Context, path string, size, page i
 	return s.next(links, path, size, page)
 }
 
+// CompareHead checks only the next published summary against an existing
+// complete scan. The result is local to this source, never download proof.
+func (s *SubscriptionSource) CompareHead(previous Release) {
+	s.compareHead = &previous
+	s.headMatched = false
+}
+
+func (s *SubscriptionSource) HeadMatched() bool { return s.headMatched }
+
 func (s *SubscriptionSource) summary(r *Release) error {
+	if old := s.compareHead; old != nil {
+		s.compareHead = nil
+		s.headMatched = old.AssetsScanned && old.RepositoryID == s.id && r.ID == old.ID &&
+			r.Tag == old.Tag && r.Prerelease == old.Prerelease && sameListedAssets(old.Assets, r.Assets)
+	}
 	s.client.confirmAssets(s.preview, r)
-	r.Assets = nil
+	r.summarizeAssets()
 	if r.ID <= unsetID || r.PublishedAt.IsZero() {
 		return ErrSubscriptionPage
 	}
@@ -257,7 +273,7 @@ func (s *SubscriptionSource) FreshReleasePage(ctx context.Context, size, page in
 		result = append(result, r)
 	}
 	if s.preview != nil {
-		s.client.savePreviewPage(s.preview, page, previewPage{size: size, rows: result, more: next, at: time.Now()})
+		s.client.savePreviewPage(s.preview, page, previewPage{historyID: s.id, size: size, rows: result, more: next, at: time.Now()})
 	}
 	if s.presenceCache != nil && s.Valid() {
 		s.presenceCache.observeReleases(ctx, s.owner, s.repo, s.id, rows, page == firstPage && !next, time.Now())

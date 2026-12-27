@@ -438,3 +438,26 @@ func TestMarketWaitsOnlyForBusyRelays(t *testing.T) {
 		})
 	}
 }
+
+func TestMarketOfficialArtworkOnly(t *testing.T) {
+	s := isolatedDNS(t)
+	m := s.MarketRoutes()
+	s.SetFallbackEnabled(true)
+	var calls []string
+	s.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls = append(calls, r.URL.Host)
+		if r.URL.Host != iconHost {
+			t.Fatal(r.URL)
+		}
+		if strings.HasSuffix(r.URL.Path, marketIndex) {
+			return marketResponse(r, marketTestData), nil
+		}
+		return marketResponse(r, marketWrongData), nil
+	})
+	if _, err := m.Index(t.Context(), marketTestCommit); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.IconPart(t.Context(), marketTestCommit, firstIndex, marketDigest()); !errors.Is(err, ErrMarketFile) || len(calls) != sampleCount2 {
+		t.Fatal(err, calls)
+	}
+}

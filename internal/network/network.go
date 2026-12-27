@@ -19,6 +19,11 @@ import (
 	"time"
 )
 
+const bindingFailed = "assigned network unavailable"
+
+// ErrBinding means a socket must not connect until a new network is assigned.
+var ErrBinding = errors.New(bindingFailed)
+
 // ErrSyntheticDNS identifies a failed attempt through a possible system TUN route.
 var ErrSyntheticDNS = errors.New(errMsgTUNFakeIPConnectionFailed)
 
@@ -37,6 +42,7 @@ type Observation struct {
 
 // Service shares official connections and a short-lived failure cache.
 type Service struct {
+	boundKey       string
 	proxy          *proxyExit
 	exitVersion    uint64
 	opening        map[*routeOpen]struct{}
@@ -149,6 +155,9 @@ func ValidateURL(u *url.URL) error {
 }
 
 func (s *Service) Close() {
+	if s.boundKey != emptyString {
+		s.Hosts.client.CloseIdleConnections()
+	}
 	s.dns.close()
 	s.proxyExit().closeIdle()
 	s.flushLocal()
@@ -525,7 +534,7 @@ func (s *Service) Do(req *http.Request) (*http.Response, error) {
 		return s.doMarketWeb(req)
 	}
 	if req.URL.Path == searchPath || strings.EqualFold(req.URL.Hostname(), apiHost) && strings.HasPrefix(req.URL.Path, searchRoot) {
-		if req.Method != http.MethodGet || req.Body != nil || !allowedSearchURL(req.URL) || req.Context().Value(registryValidators{}) != nil {
+		if req.Method != http.MethodGet || req.Body != nil || !allowedSearchURL(req.Context(), req.URL) || req.Context().Value(registryValidators{}) != nil {
 			return nil, ErrAccountEndpoint
 		}
 		req = req.WithContext(context.WithValue(FirstHop(req.Context()), searchRequest{}, true))

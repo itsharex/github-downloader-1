@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -388,6 +389,354 @@ func BenchmarkProjectSearchLocal(b *testing.B) {
 		term := ClassifySearch(testSearchMarketplace)
 		for b.Loop() {
 			local.Match(term, nil, false)
+		}
+	})
+}
+
+func TestMobileSearchPagesAreIsolated(t *testing.T) {
+	s := &testSearchServer{}
+	a := &App{GitHub: &github.Client{HTTP: s}}
+	for _, n := range []int{singleItem, testSearchCount, testSearchCount, singleItem} {
+		got, err := a.SearchProjectPage(t.Context(), testSearchWord, n)
+		mustCatalog(t, err)
+		if len(got.Items) != singleItem {
+			t.Fatal(n, got)
+		}
+	}
+	if s.calls.Load() != testSearchCount {
+		t.Fatal(s.calls.Load())
+	}
+}
+
+func TestMobileSearchExpiryAndFallback(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const lifetime = 12 * time.Hour
+		ctx := t.Context()
+		api := &testSearchServer{}
+		a := &App{mobile: true, GitHub: &github.Client{HTTP: api, Account: api}}
+		read := func() github.SearchPage {
+			t.Helper()
+			page, err := a.SearchProjects(ctx, testSearchWord)
+			mustCatalog(t, err)
+			if len(page.Items) != singleItem || page.Items[firstIndex].ID != testSearchProjectID {
+				t.Fatal(page)
+			}
+			return page
+		}
+		saved := time.Now()
+		read()
+		time.Sleep(lifetime - time.Minute)
+		if page := read(); !page.StaleAt.IsZero() || api.calls.Load() != singleItem {
+			t.Fatal(page, api.calls.Load())
+		}
+		time.Sleep(time.Minute)
+		var attempts int
+		var problem error
+		a.GitHub.HTTP = fakeAPI(func(*http.Request) (*http.Response, error) {
+			attempts++
+			return nil, problem
+		})
+		for _, failure := range []error{context.DeadlineExceeded, network.ErrBudget, io.ErrUnexpectedEOF} {
+			problem = failure
+			before := attempts
+			page := read()
+			if !page.StaleAt.Equal(saved) || attempts != before+singleItem {
+				t.Fatal(page, attempts)
+			}
+			page.Items[firstIndex].ID = unsetID
+		}
+		if _, err := a.SearchProjectPage(ctx, testSearchWord, testSearchCount); !errors.Is(err, problem) {
+			t.Fatal(err)
+		}
+		api.generation.Add(singleItem)
+		if _, err := a.SearchProjects(ctx, testSearchWord); !errors.Is(err, problem) {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestMobileSearchReplacement(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		api := &testSearchServer{}
+		a := &App{mobile: true, GitHub: &github.Client{HTTP: api}}
+		_, err := a.SearchProjects(ctx, testSearchWord)
+		mustCatalog(t, err)
+		time.Sleep(mobileSearchLifetime)
+		for _, status := range []int{http.StatusForbidden, http.StatusTooManyRequests, http.StatusOK} {
+			a.GitHub.HTTP = fakeAPI(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(testSearchPartial))}, nil
+			})
+			page, err := a.SearchProjects(ctx, testSearchWord)
+			if status == http.StatusForbidden {
+				if !github.ReleaseAccessDenied(err) || len(page.Items) != emptyCount {
+					t.Fatal(page, err)
+				}
+			} else if err != nil || page.StaleAt.IsZero() || len(page.Items) != singleItem {
+				t.Fatal(status, page, err)
+			}
+		}
+		a.GitHub.HTTP = api
+		for range testSearchCount {
+			page, err := a.SearchProjects(ctx, testSearchWord)
+			if err != nil || !page.StaleAt.IsZero() || api.calls.Load() != testSearchCount {
+				t.Fatal(page, err, api.calls.Load())
+			}
+		}
+		time.Sleep(mobileSearchLifetime)
+		a.GitHub.HTTP = fakeAPI(func(*http.Request) (*http.Response, error) {
+			a.InvalidateProjectSearch(testSearchProjectID)
+			return nil, context.DeadlineExceeded
+		})
+		if page, err := a.SearchProjects(ctx, testSearchWord); !errors.Is(err, context.DeadlineExceeded) || len(page.Items) != emptyCount {
+			t.Fatal(page, err)
+		}
+	})
+}
+
+func TestMobileSearchRestart(t *testing.T) {
+	const (
+		emptyResponse = `{"total_count":0,"incomplete_results":false,"items":[]}`
+		searchTTL     = 12 * time.Hour
+	)
+	ctx, dir := t.Context(), t.TempDir()
+	calls := emptyCount
+	var failure error
+	body := testSearchResult
+	open := func() *App {
+		t.Helper()
+		a, err := OpenMobile(ctx, dir, mobileDB)
+		mustCatalog(t, err)
+		a.GitHub.HTTP = fakeAPI(func(*http.Request) (*http.Response, error) {
+			calls++
+			if failure != nil {
+				return nil, failure
+			}
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
+		})
+		return a
+	}
+	a := open()
+	read := func(n int) github.SearchPage {
+		t.Helper()
+		page, err := a.SearchProjectPage(ctx, testSearchPlayer, n)
+		mustCatalog(t, err)
+		return page
+	}
+	read(firstSearchPage)
+	body = emptyResponse
+	read(testSearchCount)
+	before := calls
+	// Change only the stored timestamps, never the application's clock.
+	backdate := func(n int, age time.Duration) time.Time {
+		t.Helper()
+		key := searchPageKey{a.projectAccount(), testSearchPlayer, n}
+		digest := key.digest()
+		var saved storedSearchPage
+		mustCatalog(t, a.Store.Get(ctx, store.SearchPagePrefix+digest, &saved))
+		saved.Saved = time.Now().UTC().Add(-age)
+		mustCatalog(t, a.Store.SaveSearchPage(ctx, digest, saved, searchCacheLimit))
+		return saved.Saved
+	}
+	backdate(firstSearchPage, searchTTL-time.Minute)
+	backdate(testSearchCount, searchTTL-time.Minute)
+	mustCatalog(t, a.Close())
+	failure = context.DeadlineExceeded
+	a = open()
+	if page := read(firstSearchPage); !page.StaleAt.IsZero() || len(page.Items) != singleItem || page.Items[firstIndex].ID != testSearchProjectID {
+		t.Fatal(page)
+	}
+	if page := read(testSearchCount); !page.StaleAt.IsZero() || len(page.Items) != emptyCount || calls != before {
+		t.Fatal(page, calls)
+	}
+	at := backdate(firstSearchPage, searchTTL+time.Minute)
+	mustCatalog(t, a.Close())
+	for _, err := range []error{network.ErrBudget, context.DeadlineExceeded} {
+		failure = err
+		a = open()
+		before = calls
+		if page := read(firstSearchPage); !page.StaleAt.Equal(at) || len(page.Items) != singleItem || calls != before+singleItem {
+			t.Fatal(page, calls)
+		}
+		mustCatalog(t, a.Close())
+	}
+	a = open()
+	failure = nil
+	body = strings.ReplaceAll(testSearchResult, testSearchWord, testSearchRepo)
+	if page := read(firstSearchPage); !page.StaleAt.IsZero() || page.Items[firstIndex].Repo != testSearchRepo {
+		t.Fatal(page)
+	}
+	mustCatalog(t, a.Close())
+	a = open()
+	defer a.Close()
+	failure = context.DeadlineExceeded
+	before = calls
+	if page := read(firstSearchPage); calls != before || page.Items[firstIndex].Repo != testSearchRepo {
+		t.Fatal(page, calls)
+	}
+	a.InvalidateProjectSearch(testSearchProjectID)
+	if _, err := a.SearchProjects(ctx, testSearchPlayer); !errors.Is(err, failure) {
+		t.Fatal(err)
+	}
+	before = calls
+	if page := read(testSearchCount); calls != before || len(page.Items) != emptyCount {
+		t.Fatal(page, calls)
+	}
+	a.ClearProjectSearch()
+	if _, err := a.SearchProjectPage(ctx, testSearchPlayer, testSearchCount); !errors.Is(err, failure) {
+		t.Fatal(err)
+	}
+}
+
+func TestMobileSearchDiskIsolation(t *testing.T) {
+	ctx, dir := t.Context(), t.TempDir()
+	a, err := OpenMobile(ctx, dir, mobileDB)
+	mustCatalog(t, err)
+	api := &testSearchServer{}
+	a.GitHub.HTTP, a.GitHub.Account = api, api
+	_, err = a.SearchProjects(ctx, testSearchWord)
+	mustCatalog(t, err)
+	api.generation.Add(singleItem)
+	_, err = a.SearchProjects(ctx, testSearchWord)
+	mustCatalog(t, err)
+	if api.calls.Load() != testSearchCount {
+		t.Fatal(api.calls.Load())
+	}
+	mustCatalog(t, a.Close())
+	a, err = OpenMobile(ctx, dir, mobileDB)
+	mustCatalog(t, err)
+	defer a.Close()
+	a.GitHub.HTTP = api
+	for i := firstIndex; i < searchCacheLimit; i++ {
+		_, err = a.SearchProjects(ctx, fmt.Sprintf(testSearchMarketRepo, i))
+		mustCatalog(t, err)
+	}
+	var saved storedSearchPage
+	old := searchPageKey{a.projectAccount(), testSearchWord, firstSearchPage}
+	if err = a.Store.Get(ctx, store.SearchPagePrefix+old.digest(), &saved); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal(err)
+	}
+}
+
+func TestMobileSearchInvalidPage(t *testing.T) {
+	ctx := t.Context()
+	a, err := OpenMobile(ctx, t.TempDir(), mobileDB)
+	mustCatalog(t, err)
+	defer a.Close()
+	key := searchPageKey{a.projectAccount(), testSearchWord, firstSearchPage}
+	result := github.SearchPage{Total: singleItem, Items: []github.SearchResult{{ID: testSearchProjectID, Owner: testSearchOwner, Repo: testSearchBroken}}}
+	mustCatalog(t, a.Store.SaveSearchPage(ctx, key.digest(), storedSearchPage{SearchPage: result, Saved: time.Now().UTC()}, searchCacheLimit))
+	api := &testSearchServer{}
+	a.GitHub.HTTP = api
+	page, err := a.SearchProjects(ctx, testSearchWord)
+	mustCatalog(t, err)
+	if api.calls.Load() != singleItem || len(page.Items) != singleItem || page.Items[firstIndex].Repo != testSearchWord {
+		t.Fatal(page, api.calls.Load())
+	}
+}
+
+func TestMobileSearchManualRefresh(t *testing.T) {
+	ctx, dir := t.Context(), t.TempDir()
+	a, err := OpenMobile(ctx, dir, mobileDB)
+	mustCatalog(t, err)
+	defer func() { a.Close() }()
+	calls := emptyCount
+	body := testSearchResult
+	var failure error
+	api := fakeAPI(func(*http.Request) (*http.Response, error) {
+		calls++
+		if failure != nil {
+			return nil, failure
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	a.GitHub.HTTP = api
+	read := func(term string, n int, repo string) {
+		t.Helper()
+		page, err := a.SearchProjectPage(ctx, term, n)
+		mustCatalog(t, err)
+		if len(page.Items) != singleItem || page.Items[firstIndex].Repo != repo || !page.StaleAt.IsZero() {
+			t.Fatal(page)
+		}
+	}
+	read(testSearchWord, firstSearchPage, testSearchWord)
+	read(testSearchWord, testSearchCount, testSearchWord)
+	read(testSearchPlayer, testSearchCount, testSearchWord)
+	key := searchPageKey{a.projectAccount(), testSearchWord, firstSearchPage}
+	savedAt := func() time.Time {
+		t.Helper()
+		var saved storedSearchPage
+		mustCatalog(t, a.Store.Get(ctx, store.SearchPagePrefix+key.digest(), &saved))
+		return saved.Saved
+	}
+	before := savedAt()
+	body = testSearchPartial
+	for _, problem := range []error{context.DeadlineExceeded, nil} {
+		failure = problem
+		want := calls + singleItem
+		_, err = a.RefreshProjectSearch(ctx, testSearchWord)
+		if err == nil || !savedAt().Equal(before) {
+			t.Fatal(err, savedAt(), before)
+		}
+		read(testSearchWord, firstSearchPage, testSearchWord)
+		read(testSearchWord, testSearchCount, testSearchWord)
+		if calls != want {
+			t.Fatal(calls, want)
+		}
+	}
+	body = strings.ReplaceAll(testSearchResult, testSearchWord, testSearchRepo)
+	want := calls + singleItem
+	page, err := a.RefreshProjectSearch(ctx, testSearchWord)
+	mustCatalog(t, err)
+	if len(page.Items) != singleItem || page.Items[firstIndex].Repo != testSearchRepo || calls != want {
+		t.Fatal(page, calls, want)
+	}
+	failure = context.DeadlineExceeded
+	check := func() {
+		t.Helper()
+		read(testSearchWord, firstSearchPage, testSearchRepo)
+		read(testSearchPlayer, testSearchCount, testSearchWord)
+		if calls != want {
+			t.Fatal(calls, want)
+		}
+		if _, err := a.SearchProjectPage(ctx, testSearchWord, testSearchCount); !errors.Is(err, failure) {
+			t.Fatal(err)
+		}
+		want++
+	}
+	check()
+	a.Close()
+	a, err = OpenMobile(ctx, dir, mobileDB)
+	mustCatalog(t, err)
+	a.GitHub.HTTP = api
+	check()
+}
+
+func TestMobileSearchSharedRefreshFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		a := &App{mobile: true, GitHub: &github.Client{HTTP: &testSearchServer{}}}
+		_, err := a.SearchProjects(ctx, testSearchWord)
+		mustCatalog(t, err)
+		time.Sleep(mobileSearchLifetime)
+		release := make(chan struct{})
+		var calls atomic.Int32
+		a.GitHub.HTTP = fakeAPI(func(*http.Request) (*http.Response, error) {
+			calls.Add(singleItem)
+			<-release
+			return nil, context.DeadlineExceeded
+		})
+		var ordinary github.SearchPage
+		var readErr, refreshErr error
+		go func() { ordinary, readErr = a.SearchProjects(ctx, testSearchWord) }()
+		synctest.Wait()
+		go func() { _, refreshErr = a.RefreshProjectSearch(ctx, testSearchWord) }()
+		synctest.Wait()
+		close(release)
+		synctest.Wait()
+		mustCatalog(t, readErr)
+		if calls.Load() != singleItem || ordinary.StaleAt.IsZero() || !errors.Is(refreshErr, context.DeadlineExceeded) {
+			t.Fatal(calls.Load(), ordinary, refreshErr)
 		}
 	})
 }

@@ -45,6 +45,16 @@ type dohResolver struct {
 
 // No resolver recursion, proxy, cookies or requests to addresses from a
 // response. Use the provider's public bootstrap, keeping the original SNI.
+func (s *Service) dohClient(p dohProvider) *http.Client {
+	client := p.newClient()
+	if s.boundKey != emptyString {
+		client.Transport.(*http.Transport).DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return s.dialSocket(ctx, network, p.endpoint)
+		}
+	}
+	return client
+}
+
 func (p dohProvider) newClient() *http.Client {
 	d := net.Dialer{Timeout: dohTimeout}
 	return &http.Client{

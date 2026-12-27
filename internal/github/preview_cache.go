@@ -49,11 +49,12 @@ type previewRepository struct {
 }
 
 type previewPage struct {
-	reduced bool // only a size-limit retry may shrink the menu's first page
-	size    int
-	rows    []Release
-	more    bool
-	at      time.Time
+	historyID int64 // Only a verified repository history may supply an Android picker.
+	reduced   bool  // only a size-limit retry may shrink the menu's first page
+	size      int
+	rows      []Release
+	more      bool
+	at        time.Time
 	// Anonymous picker responses may use a numeric repository link before
 	// the subscription source has confirmed that ID. Validate it on use.
 	pickerLinks []string
@@ -237,6 +238,19 @@ func (c *Client) previewFor(owner, repo string, id int64, a auth.Snapshot) *prev
 	return p
 }
 
+// PreviewRepositoryID resolves a pasted path only within a live, verified
+// preview for the same account. The caller must still validate cached data.
+func (c *Client) PreviewRepositoryID(owner, repo string) int64 {
+	a := c.account()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	p := c.previews[previewPath(owner, repo)]
+	if p != nil && p.verified && p.accountID == a.ID && p.generation == a.Generation && p.active == a.Active && freshPreview(p.started, ReleasePreviewTTL) {
+		return p.repositoryID
+	}
+	return previewUnknownID
+}
+
 func (c *Client) discardPreview(owner, repo string) {
 	c.mu.Lock()
 	delete(c.previews, previewPath(owner, repo))
@@ -254,7 +268,17 @@ func (c *Client) InvalidateReleasePreview(ctx context.Context, owner, repo strin
 }
 
 func (c *Client) PreviewFresh(ctx context.Context, owner, repo string, at time.Time) bool {
-	if !freshPreview(at, ReleaseCacheTTL) {
+	return c.previewFresh(ctx, owner, repo, at, ReleaseCacheTTL)
+}
+
+// MobilePreviewFresh uses the Android history lifetime. Refreshing the
+// history list alone does not invalidate independently verified details.
+func (c *Client) MobilePreviewFresh(ctx context.Context, owner, repo string, at time.Time) bool {
+	return c.previewFresh(ctx, owner, repo, at, mobilePreviewTTL)
+}
+
+func (c *Client) previewFresh(ctx context.Context, owner, repo string, at time.Time, ttl time.Duration) bool {
+	if !freshPreview(at, ttl) {
 		return false
 	}
 	var refresh time.Time
@@ -295,12 +319,16 @@ func (c *Client) confirmAssets(p *previewRepository, r *Release) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	v, ok := p.assets[r.ID]
-	// Embedded JSON decodes an omitted size as zero. Recheck zero-byte
-	// files through the paginated endpoint, which checks field presence.
-	if ok && v.tag == r.Tag && freshPreview(v.at, ReleasePreviewTTL) && slices.Equal(v.rows, r.Assets) &&
-		!slices.ContainsFunc(v.rows, func(a Asset) bool { return a.Size == emptyAssetBytes }) {
+	if ok && v.tag == r.Tag && freshPreview(v.at, ReleasePreviewTTL) && sameListedAssets(v.rows, r.Assets) {
 		r.confirmedAssetsAt = v.at
 	}
+}
+
+// The embedded list may corroborate a complete scan, never replace it.
+// A missing size decodes as zero, so recheck zero-byte files separately.
+func sameListedAssets(complete, listed []Asset) bool {
+	return len(complete) != previewNoRows && slices.Equal(complete, listed) &&
+		!slices.ContainsFunc(complete, func(a Asset) bool { return a.Size == emptyAssetBytes })
 }
 
 // CheckedAssets is restricted to the exact scan verified by this live

@@ -44,3 +44,31 @@ func directoryBudget(dir string, remaining int64) (int64, error) {
 const (
 	freeSpaceReserveMiB = 16
 )
+
+// volumeReady runs under the queue lock. Only admitted writers reserve
+// unwritten bytes. A task alone gets the normal transfer-time space error.
+func (e *Engine) volumeReady(id string) bool {
+	next := e.tasks[id]
+	dir := filepath.Dir(next.Path)
+	needed := max(next.Resource.Size-next.Committed, emptyBytes)
+	var shared bool
+	for key, run := range e.running {
+		select {
+		case <-run.ready:
+			other := e.tasks[key]
+			if sameVolume(dir, filepath.Dir(other.Path)) {
+				shared = true
+				needed += max(other.Resource.Size-other.Committed, emptyBytes)
+				if run.emulated {
+					needed += run.publicRemaining
+				}
+			}
+		default:
+		}
+	}
+	if !shared {
+		return true
+	}
+	_, err := directoryBudget(dir, needed)
+	return err == nil
+}

@@ -1,0 +1,125 @@
+--- a/internal/mobile/android/mygo/src/main/java/dev/mygo/Navigation.kt
++++ b/internal/mobile/android/mygo/src/main/java/dev/mygo/Navigation.kt
+@@ -10,4 +10,5 @@
+ package dev.mygo
+
++import android.animation.ValueAnimator
+ import android.app.Activity
+ import android.content.Context
+@@ -36,4 +37,5 @@
+ import com.google.android.material.appbar.MaterialToolbar
+ import com.google.android.material.color.DynamicColors
++import com.google.android.material.motion.MotionUtils
+ import com.google.android.material.shape.CornerFamily
+ import com.google.android.material.shape.MaterialShapeDrawable
+@@ -67,4 +69,21 @@
+         var tabs: Tabs? = null
+         var barAtRoot = ""
++
++        // Drive both surfaces with the same Material 3 curve and system duration scale.
++        private val theme = material(context)
++        private val easing = MotionUtils.resolveThemeInterpolator(theme,
++            com.google.android.material.R.attr.motionEasingStandardInterpolator,
++            androidx.interpolator.view.animation.FastOutSlowInInterpolator())
++        val enterDuration = MotionUtils.resolveThemeDuration(theme, com.google.android.material.R.attr.motionDurationMedium1, 250).toLong()
++        val exitDuration = MotionUtils.resolveThemeDuration(theme, com.google.android.material.R.attr.motionDurationShort4, 200).toLong()
++
++        fun slide(view: View, x: Float, duration: Long) =
++            view.animate().translationX(x).setDuration(duration).setInterpolator(easing)
++
++        override fun dispatchTouchEvent(event: MotionEvent): Boolean {
++            // Ignore new taps during the slide without disabling or repainting the old page.
++            if (event.actionMasked == MotionEvent.ACTION_DOWN && pages.lastOrNull()?.view?.translationX != 0f) return true
++            return super.dispatchTouchEvent(event)
++        }
+     }
+
+@@ -79,5 +98,4 @@
+             orientation = VERTICAL
+             addView(content, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+-            addView(bar, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+             bar.labelVisibilityMode = BottomNavigationView.LABEL_VISIBILITY_LABELED
+             bar.setOnItemSelectedListener { item ->
+@@ -99,4 +117,5 @@
+             for (p in stacks[i].pages) p.window.reportSize()
+             updateTabsVisibility(this)
++            (stacks[i].pages.lastOrNull()?.window as? SurfaceWindow)?.awaitFirstFrame()
+             HostImpl.updateBack() // the stack in front changed
+         }
+@@ -118,5 +137,14 @@
+      */
+     private fun updateTabsVisibility(t: Tabs) {
+-        val hide = t.stacks.getOrNull(t.selected)?.pages?.any { hidesTabs(it) } == true
++        // Keep the bar in the last tab-bearing page. A full-screen push
++        // then slides over the bar without resizing either SurfaceView.
++        val pages = t.stacks.getOrNull(t.selected)?.pages ?: return
++        val visible = pages.takeWhile { !it.hideTabsWhenPushed }
++        val owner = visible.lastOrNull()?.view ?: return
++        if (t.bar.parent !== owner) {
++            (t.bar.parent as? ViewGroup)?.removeView(t.bar)
++            owner.addView(t.bar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
++        }
++        val hide = visible.any { hidesTabs(it) }
+         val visibility = if (hide) View.GONE else View.VISIBLE
+         if (t.bar.visibility != visibility) {
+@@ -261,9 +289,10 @@
+         insetsChanged()
+         tint(w)
+-        if (animated && s.width > 0) {
++        if (animated && s.width > 0 && ValueAnimator.areAnimatorsEnabled()) {
+             p.view.translationX = s.width.toFloat()
+-            p.view.animate().translationX(0f).setDuration(250).withEndAction { below?.view?.visibility = View.INVISIBLE }.start()
+-            below?.view?.animate()?.translationX(-s.width * 0.25f)?.setDuration(250)?.start()
++            s.slide(p.view, 0f, s.enterDuration).withEndAction { below?.view?.visibility = View.INVISIBLE }.start()
++            below?.view?.let { s.slide(it, -s.width * 0.25f, s.enterDuration).start() }
+         } else {
++            (w as? SurfaceWindow)?.awaitFirstFrame()
+             below?.view?.visibility = View.INVISIBLE
+         }
+@@ -279,6 +308,9 @@
+     private fun truncate(s: Stack, i: Int, animated: Boolean) {
+         val gone = s.pages.subList(i, s.pages.size).toList()
++        // A quick system Back must cancel the push's pending hide action.
++        for (page in gone) page.view.animate().cancel()
+         s.pages.subList(i, s.pages.size).clear()
+         val below = s.pages.lastOrNull()
++        below?.view?.animate()?.cancel()
+         below?.view?.visibility = View.VISIBLE
+         below?.view?.translationX = 0f
+@@ -288,9 +320,10 @@
+             stacks.remove(p.window.id)
+             val last = k == gone.size - 1
+-            if (animated && last && s.width > 0) {
++            if (animated && last && s.width > 0 && ValueAnimator.areAnimatorsEnabled()) {
+                 below?.view?.translationX = -s.width * 0.25f
+-                below?.view?.animate()?.translationX(0f)?.setDuration(220)?.start()
+-                p.view.animate().translationX(s.width.toFloat()).setDuration(220).withEndAction { s.removeView(p.view) }.start()
++                below?.view?.let { s.slide(it, 0f, s.exitDuration).start() }
++                s.slide(p.view, s.width.toFloat(), s.exitDuration).withEndAction { s.removeView(p.view) }.start()
+             } else {
++                if (last) (below?.window as? SurfaceWindow)?.awaitFirstFrame()
+                 s.removeView(p.view)
+             }
+--- a/internal/mobile/android/mygo/src/main/java/dev/mygo/SurfaceWindow.kt
++++ b/internal/mobile/android/mygo/src/main/java/dev/mygo/SurfaceWindow.kt
+@@ -96,4 +96,20 @@
+     /** Whether Go presented a frame on the surface since it was made or resized (FirstFrame). */
+     private var drawnOnSurface = false
++
++    // Like the Activity splash, hold an instant navigation until the new
++    // surface presents its first buffer. Never wait on a hidden destination.
++    fun awaitFirstFrame() {
++        if (!box.isAttachedToWindow) return
++        val until = android.os.SystemClock.uptimeMillis() + FIRST_FRAME_WAIT_MS
++        val observer = box.viewTreeObserver
++        observer.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
++            override fun onPreDraw(): Boolean {
++                if (box.isShown && !drawnOnSurface && android.os.SystemClock.uptimeMillis() < until) return false
++                if (observer.isAlive) observer.removeOnPreDrawListener(this)
++                return true
++            }
++        })
++    }
++
+     /**
+      * What the SurfaceView waits for to show the window's draw with the

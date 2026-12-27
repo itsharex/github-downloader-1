@@ -26,6 +26,13 @@ type principalKey struct{}
 func principal(ctx context.Context) int64   { id, _ := ctx.Value(principalKey{}).(int64); return id }
 func IsBackground(ctx context.Context) bool { return ctx.Value(backgroundKey{}) != nil }
 
+// CoreAPIRetryAt checks foreground REST availability without taking a slot.
+// Search has a separate allowance. A background reserve must not block a pull.
+func (s *Service) CoreAPIRetryAt(id int64) time.Time {
+	ctx := context.WithValue(context.Background(), principalKey{}, id)
+	return RetryAt(s.budget.take(ctx, apiHost, time.Now()))
+}
+
 // BackgroundAPIRetryAt consults the same reservations and shared cooldowns as
 // a library request. It neither takes a connection slot nor sends a request.
 func (s *Service) BackgroundAPIRetryAt(id int64) time.Time {
@@ -184,8 +191,6 @@ func allowedAccountURL(u *url.URL) bool {
 	}
 	path := u.EscapedPath()
 	switch path {
-	case searchPath:
-		return allowedSearchURL(u)
 	case userPath, rateLimitPath:
 		return u.RawQuery == emptyString
 	case starredAPIPath:
@@ -231,16 +236,18 @@ func (p *AccountTransport) API(ctx context.Context, id int64, endpoint, token st
 		return p.readAPI(context.WithValue(ctx, graphRequest{}, true), id, endpoint, token, jsonMediaType, MetadataResponseLimit)
 	}
 	u, err := url.Parse(endpoint)
-	if err != nil || id <= unsetID || token == emptyString || (!allowedAccountURL(u) && !allowedSubscriptionURL(ctx, u) && (p.registryOnly || !allowedReadme(ctx, u))) || strings.Contains(endpoint, fragmentMarker) {
+	if err != nil || id <= unsetID || token == emptyString || strings.Contains(endpoint, fragmentMarker) {
 		return nil, ErrAccountEndpoint
 	}
-	accept, limit := accountJSON, RepositoryResponseLimit(u)
 	if u.Path == searchPath {
-		if p.registryOnly {
+		if p.registryOnly || !allowedSearchURL(ctx, u) {
 			return nil, ErrAccountEndpoint
 		}
 		ctx = context.WithValue(ctx, searchRequest{}, true)
+	} else if !allowedAccountURL(u) && !allowedSubscriptionURL(ctx, u) && (p.registryOnly || !allowedReadme(ctx, u)) {
+		return nil, ErrAccountEndpoint
 	}
+	accept, limit := accountJSON, RepositoryResponseLimit(u)
 	if u.Path == starredAPIPath {
 		accept, limit = starredJSON, starredResponseLimit
 	}

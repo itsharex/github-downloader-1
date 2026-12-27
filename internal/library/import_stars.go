@@ -39,6 +39,36 @@ func (l *Library) PreviewStars(ctx context.Context, source *github.StarSource) (
 
 func (p *StarPreview) Valid() bool { return p.source.Valid() }
 
+// Refresh uses a separate cursor bound to the same account. Only fetch
+// beyond the first page to recover selections on previously loaded pages.
+func (p *StarPreview) Refresh(ctx context.Context, selected map[int64]bool) (*StarPreview, []StarRow, bool, error) {
+	if !p.mu.TryLock() {
+		return nil, nil, false, auth.ErrActive
+	}
+	defer p.mu.Unlock()
+	fresh, err := p.library.PreviewStars(ctx, p.source)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	var rows []StarRow
+	found := emptyCount
+	for {
+		items, more, err := fresh.Next(ctx)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		rows = append(rows, items...)
+		for _, r := range items {
+			if selected[r.ID] {
+				found++
+			}
+		}
+		if !more || fresh.page >= p.page || found == len(selected) {
+			return fresh, rows, more, nil
+		}
+	}
+}
+
 // Next returns only the new rows, preserving earlier pages on cancellation
 // or limits. Retry the failed page and deduplicate before presenting it.
 func (p *StarPreview) Next(ctx context.Context) ([]StarRow, bool, error) {
