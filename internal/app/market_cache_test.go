@@ -1029,6 +1029,63 @@ func TestLibrarySnapshotChecksOfficialTag(t *testing.T) {
 	check(official, file, false)
 }
 
+func TestMarketBookmarkShowsReleaseAcrossTrackingScopes(t *testing.T) {
+	ctx := t.Context()
+	a, p, choice := openMarketCase(t, marketReader(t))
+	mustCatalog(t, a.AddMarketApp(ctx, choice))
+	view, err := a.MarketView(ctx, MarketCached)
+	mustCatalog(t, err)
+	item := &view.Items[firstIndex]
+	read := func(mixed bool) library.Card {
+		t.Helper()
+		policy := a.Preferences().Library
+		policy.IncludePrereleases = mixed
+		cards, err := a.Library.Cards(ctx, policy)
+		mustCatalog(t, err)
+		if len(cards) != singleItem {
+			t.Fatal(cards)
+		}
+		before := cards[firstIndex]
+		mustCatalog(t, a.ShareMarketSnapshots(ctx, &view, cards, mixed))
+		c := cards[firstIndex]
+		if c.State != before.State || !c.Checked.IsZero() || c.Latest.Tag != emptyString {
+			t.Fatal(c)
+		}
+		return c
+	}
+	h := item.Display.Release
+	if r := read(true).DisplayRelease(); r.Tag != h.Tag || r.Provider != MarketSnapshotProvider || len(r.Assets) == emptyCount {
+		t.Fatal(r)
+	}
+	item.Package.Policy.Channel = catalog.Mixed
+	h.Prerelease = true
+	if r := read(false).DisplayRelease(); r.Tag != h.Tag || !r.Prerelease {
+		t.Fatal(r)
+	}
+	h.Prerelease = false
+	item.Package.Policy = p.Policy
+	repo := p.Repository
+	mustCatalog(t, a.GitHub.WithdrawRelease(ctx, repo.Owner, repo.Name, repo.NumericID(), emptyString))
+	if c := read(true); c.Snapshot != nil || a.GitHub.HTTP.(*marketTransport).calls != emptyCount {
+		t.Fatal(c)
+	}
+	// A later market refresh can supply a new official release even when
+	// the downloaded catalog no longer has a release entry.
+	live, err := a.PreviewCatalogDownload(ctx, choice)
+	mustCatalog(t, err)
+	item.Display.Release = nil
+	api := a.GitHub.HTTP.(*marketTransport)
+	before := api.calls
+	if r := read(true).DisplayRelease(); r.ID != live.ReleaseID || r.Provider != sourceOfficialAPI || !r.Cached ||
+		len(r.Assets) != len(live.Files) || api.calls != before {
+		t.Fatal(r)
+	}
+	mustCatalog(t, a.GitHub.WithdrawRelease(ctx, repo.Owner, repo.Name, repo.NumericID(), live.Tag))
+	if c := read(true); c.Snapshot != nil {
+		t.Fatal(c)
+	}
+}
+
 func TestDownloadSharesMarketSnapshotWithoutConfirmingLatest(t *testing.T) {
 	ctx := t.Context()
 	reader, _, sum := marketChecksumReader(t)
@@ -1061,9 +1118,11 @@ func TestDownloadSharesMarketSnapshotWithoutConfirmingLatest(t *testing.T) {
 	if r.Provider != MarketSnapshotProvider || r.Tag != plan.Tag || r.ID != plan.ReleaseID || !r.PublishedAt.Equal(plan.PublishedAt) ||
 		len(r.Assets) != len(plan.Files) || r.Assets[firstIndex].Name != file.Name || r.Assets[firstIndex].Digest != emptyString ||
 		r.Assets[firstIndex].CatalogSHA256 != sum || plan.Files[firstIndex].Expected != sum ||
-		card.State != menuDownloadedState || card.Latest.Tag != emptyString || !card.Checked.IsZero() || card.Last().Tag != plan.Tag ||
-		read(true).Snapshot != nil {
+		card.State != menuDownloadedState || card.Latest.Tag != emptyString || !card.Checked.IsZero() || card.Last().Tag != plan.Tag {
 		t.Fatal(card, r)
+	}
+	if mixed := read(true); mixed.DisplayRelease().ID != r.ID || mixed.State == menuDownloadedState || !mixed.Checked.IsZero() {
+		t.Fatal(mixed)
 	}
 	// Sharing only changes the observed cards, never the scheduler's input.
 	policy := a.Preferences().Library
@@ -1105,6 +1164,11 @@ func TestDownloadSharesMarketSnapshotWithoutConfirmingLatest(t *testing.T) {
 	item.Package.Policy.Mode = catalog.Pinned
 	if read(false).Snapshot != nil {
 		t.Fatal(item.Package.ID)
+	}
+	h := item.Display.Release
+	item.Package.Policy = catalog.Policy{Mode: catalog.Pinned, ID: h.ID, Tag: h.Tag, Locked: assets}
+	if pinned := read(false); pinned.DisplayRelease().ID != r.ID || pinned.State == menuDownloadedState {
+		t.Fatal(pinned)
 	}
 	item.Package = p
 	live, err := a.PreviewCatalogDownload(ctx, choice)

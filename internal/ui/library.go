@@ -697,9 +697,11 @@ func categoryTerms(name string) string {
 func (v *desktopShell) libraryCard(c library.Card) library.Card {
 	i := v.market.published()[c.RepositoryID]
 	matched := i != nil && i.MatchesCard(c)
-	if c.Snapshot != nil && (!matched || v.cardView != v.market.view.Get() || !i.MatchesTracking(v.prefs.Get().Library.IncludePrereleases)) {
-		c.Snapshot = nil
-		if len(c.History) != emptyCount {
+	if c.Snapshot != nil {
+		if !matched || v.cardView != v.market.view.Get() {
+			c.Snapshot = nil
+		}
+		if len(c.History) != emptyCount && (c.Snapshot == nil || !i.MatchesTracking(v.prefs.Get().Library.IncludePrereleases)) {
 			c.State = keyUnknownVersion
 		}
 	}

@@ -1908,13 +1908,14 @@ func TestLibraryBatchRetryKeepsDisplayedRevision(t *testing.T) {
 	}
 }
 
-func TestLibraryUsesMarketSnapshot(t *testing.T) {
+func libraryMarketFixture(t *testing.T) (*app.App, *app.CatalogView) {
+	t.Helper()
 	ctx := t.Context()
 	a, err := app.Open(ctx, t.TempDir(), true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer a.Close()
+	t.Cleanup(func() { a.Close() })
 	raw, err := os.ReadFile(catalogSample)
 	if err != nil {
 		t.Fatal(err)
@@ -1929,6 +1930,48 @@ func TestLibraryUsesMarketSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return a, &view
+}
+
+func TestLibraryBookmarkDisplaysMarketVersionWithPreviewsEnabled(t *testing.T) {
+	ctx := t.Context()
+	a, view := libraryMarketFixture(t)
+	item := &view.Items[firstIndex]
+	tt, v := shellWithTheme(t, false)
+	tt.SetReduceMotion(true)
+	prefs := v.prefs.Peek()
+	prefs.Library.IncludePrereleases = true
+	v.prefs.Set(prefs)
+	v.market.view.Set(view)
+	if err := a.AddMarketApp(ctx, v.market.choice(item)); err != nil {
+		t.Fatal(err)
+	}
+	cards, err := a.Library.Cards(ctx, prefs.Library)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.ShareMarketSnapshots(ctx, view, cards, prefs.Library.IncludePrereleases); err != nil {
+		t.Fatal(err)
+	}
+	v.cardView = view
+	library.IndexTargets(cards, nil)
+	v.cards.Set(cards)
+	v.page.Set(pageLibrary)
+	tt.Frame()
+	if !tt.HasExactText(item.Display.Release.Tag) || !tt.HasExactText(v.tr(keyTaskVersion)()) {
+		t.Fatal(tt.Texts())
+	}
+	click(t, tt, v.tr(keySeeVersions)())
+	if !slices.ContainsFunc(cards[firstIndex].DisplayRelease().Assets, func(file github.Asset) bool {
+		return tt.HasText(file.Name)
+	}) {
+		t.Fatal(tt.Texts())
+	}
+}
+
+func TestLibraryUsesMarketSnapshot(t *testing.T) {
+	ctx := t.Context()
+	a, view := libraryMarketFixture(t)
 	item := &view.Items[firstIndex]
 	p, h := item.Package, item.Display.Release
 	repo := marketRepo(p)
@@ -1938,12 +1981,12 @@ func TestLibraryUsesMarketSnapshot(t *testing.T) {
 	tt, v := shellWithTheme(t, false)
 	tt.SetReduceMotion(true)
 	v.page.Set(pageLibrary)
-	v.market.view.Set(&view)
+	v.market.view.Set(view)
 	cards := []library.Card{card}
-	if err := a.ShareMarketSnapshots(ctx, &view, cards, false); err != nil {
+	if err := a.ShareMarketSnapshots(ctx, view, cards, false); err != nil {
 		t.Fatal(err)
 	}
-	v.cardView = &view
+	v.cardView = view
 	library.IndexTargets(cards, nil)
 	v.cards.Set(cards)
 	tt.Frame()
@@ -1958,7 +2001,7 @@ func TestLibraryUsesMarketSnapshot(t *testing.T) {
 	if !tt.HasExactText(v.tr(keyUnknownVersion)()) || tt.HasExactText(v.tr(keyDownloadedLatest)()) {
 		t.Fatal(tt.Texts())
 	}
-	v.market.view.Set(&view)
+	v.market.view.Set(view)
 	tt.Frame()
 	click(t, tt, v.tr(keySeeVersions)())
 	if !tt.HasText(item.Display.Profiles[firstIndex].Assets[firstIndex].Name) || tt.HasText(v.tr(keyMarketSnapshot)()) ||
@@ -1990,6 +2033,7 @@ func TestLibraryUsesMarketSnapshot(t *testing.T) {
 	}
 	// Reopening the queue restores the unstarted task as paused.
 	a.Downloads.Shutdown()
+	var err error
 	a.Downloads, err = downloader.New(ctx, a.Store, a.Network)
 	if err != nil {
 		t.Fatal(err)

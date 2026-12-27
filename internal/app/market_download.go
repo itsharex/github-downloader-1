@@ -533,6 +533,21 @@ func (a *App) checkSnapshotAssets(ctx context.Context, r github.Release) error {
 	return a.checkMarketSelection(ctx, plan, items)
 }
 
+// An official detail fetched from the market may belong to another channel.
+// Reuse it for display only, without changing the library's tracked head.
+func (a *App) cachedMarketPreview(ctx context.Context, i *CatalogItem, tag string, mixed bool) *github.Release {
+	repo := i.Package.Repository
+	r, ok := a.GitHub.CachedRepositoryRelease(ctx, repo.Owner, repo.Name, repo.NumericID(), tag, mixed)
+	if !ok || r.FetchedAt.Before(i.MarketChecked()) || validatedMarketAssets(r) == nil {
+		return nil
+	}
+	r, err := i.Package.Policy.Restrict(r)
+	if err != nil {
+		return nil
+	}
+	return &r
+}
+
 // ShareMarketSnapshots runs on the library observer, never the scheduler. It
 // reads local cache and revocations without fetching or writing a GitHub release.
 func (a *App) ShareMarketSnapshots(ctx context.Context, view *CatalogView, cards []library.Card, mixed bool) error {
@@ -548,19 +563,33 @@ func (a *App) ShareMarketSnapshots(ctx context.Context, view *CatalogView, cards
 	}
 	for n := range view.Items {
 		i := &view.Items[n]
-		c := byID[i.Package.Repository.NumericID()]
-		if c == nil || !i.MatchesCard(*c) || !i.MatchesTracking(mixed) || i.Display.Release == nil {
+		repo := i.Package.Repository
+		c := byID[repo.NumericID()]
+		if c == nil || !i.MatchesCard(*c) || i.assetConflict {
 			continue
+		}
+		if err := a.GitHub.CheckRepositoryIdentity(ctx, repo.Owner, repo.Name, c.RepositoryID); err != nil {
+			if errors.Is(err, github.ErrSubscriptionIdentity) {
+				continue
+			}
+			return err
+		}
+		// A market release can be previewed even when it cannot establish
+		// the head of the user's tracking channel. Check its own revocations.
+		tag, marketMixed := marketReleaseKey(i.Package.Policy, CatalogChoice{})
+		sameScope := i.MatchesTracking(mixed)
+		if !sameScope {
+			if cached := a.cachedMarketPreview(ctx, i, tag, marketMixed); cached != nil {
+				c.Snapshot = cached
+				continue
+			}
 		}
 		r, err := marketSnapshotRelease(*i)
 		if err != nil {
 			continue
 		}
 		r.RepositoryID = c.RepositoryID
-		err = a.GitHub.CheckRepositoryIdentity(ctx, r.Owner, r.Repo, r.RepositoryID)
-		if err == nil {
-			err = a.GitHub.CheckRepositoryRelease(ctx, r, emptyString, mixed)
-		}
+		err = a.GitHub.CheckRepositoryRelease(ctx, r, tag, marketMixed)
 		if err == nil {
 			err = a.checkSnapshotAssets(ctx, r)
 		}
@@ -571,7 +600,7 @@ func (a *App) ShareMarketSnapshots(ctx context.Context, view *CatalogView, cards
 			return err
 		}
 		c.Snapshot = &r
-		if len(c.History) != emptyCount {
+		if sameScope && len(c.History) != emptyCount {
 			comparison := r
 			if len(i.MarketAssets()) == emptyCount {
 				// A sample cannot prove that a previously downloaded asset was removed.
