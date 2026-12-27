@@ -21,7 +21,49 @@ const (
 	searchTestEnd      = 60
 	searchTestFrame    = 30 * time.Millisecond
 	searchTestSettle   = time.Second
+	searchTestTerm     = "ai"
+	searchTestNextTerm = "app"
+	searchTestRow      = 30
 )
+
+func TestLocalSearchPagesAndResets(t *testing.T) {
+	query := ui.NewSignal(searchTestTerm)
+	total := ui.NewSignal(marketPage + marketPage + one)
+	var visible func() int
+	view := ui.NewTester(func() {
+		scroll := ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill))
+		scroll.Children(func() {
+			list := ui.Column().Style(s.Width(s.Fill), s.NoShrink(true))
+			visible = localSearchLimit(scroll, list, query, total.Get)
+			list.Style(s.Height(func() float32 { return float32(visible() * searchTestRow) }))
+			list.Children(func() { ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)) })
+		})
+	}, searchTestWidth, searchTestHeight)
+	defer view.Close()
+	check := func(want int) {
+		t.Helper()
+		view.Frame()
+		if got := visible(); got != want {
+			t.Fatal(got, want)
+		}
+	}
+	check(marketPage)
+	page := func() {
+		view.SendScroll(ui.Point{X: searchTestX, Y: searchTestMiddle}, ui.ScrollEvent{DY: marketPage * searchTestRow})
+		view.Advance(searchTestSettle)
+	}
+	page()
+	check(marketPage + marketPage)
+	page()
+	check(total.Get())
+	query.Set(searchTestNextTerm)
+	check(marketPage)
+	total.Set(one)
+	check(one)
+	query.Set(emptyString)
+	total.Set(first)
+	check(first)
+}
 
 func TestSearchPagingSwipeAndRetry(t *testing.T) {
 	calls := first

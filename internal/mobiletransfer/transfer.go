@@ -44,15 +44,18 @@ const (
 )
 
 type Ticket struct {
-	Automatic  bool
-	ID         string
-	Job        int
-	Generation int
-	Issued     int64
-	Restart    bool
-	WiFi       bool
-	Size       int64
-	Name       string
+	Automatic bool
+	ID        string
+	Job       int
+	// Generation is immutable in Android's job extras and notification intents.
+	// FileGeneration records a later checkpoint owned by this same job.
+	Generation     int
+	FileGeneration int `json:",omitempty"`
+	Issued         int64
+	Restart        bool
+	WiFi           bool
+	Size           int64
+	Name           string
 }
 type Event struct {
 	Ticket
@@ -168,8 +171,15 @@ func Open(ctx context.Context, db *store.Store, engine *downloader.Engine, dir s
 	return c, nil
 }
 
+func (t Ticket) fileGeneration() int {
+	if t.FileGeneration != unset {
+		return t.FileGeneration
+	}
+	return t.Generation
+}
+
 func retain(t Ticket, task downloader.Task, stoppedAt int64) bool {
-	return t.Issued > stoppedAt && task.ID == t.ID && task.Generation == t.Generation &&
+	return t.Issued > stoppedAt && task.ID == t.ID && task.Generation == t.fileGeneration() &&
 		!terminal(task) && task.State != downloader.StateFailed && task.State != downloader.StateFinalizing
 }
 
@@ -372,7 +382,7 @@ func (c *Controller) Handle(e Event) error {
 
 func (c *Controller) admit(e Event) error {
 	task := c.task(e.ID)
-	if task.Generation != e.Generation || terminal(task) {
+	if task.Generation != e.fileGeneration() || terminal(task) {
 		return c.end(e.Ticket, Finish)
 	}
 	if !e.allowed() {
@@ -433,12 +443,27 @@ func (c *Controller) complete(w *worker, runErr error) error {
 		c.update(task, Ticket{}, Finish)
 		return nil
 	}
-	if w.revoked && (task.State == downloader.StatePaused && errors.Is(runErr, context.Canceled) ||
-		task.State == downloader.StateFailed && (task.Error == downloader.ReasonNetwork || task.Error == downloader.ReasonDNS)) {
+	rebind := w.revoked && (task.State == downloader.StatePaused && errors.Is(runErr, context.Canceled) ||
+		task.State == downloader.StateFailed && (task.Error == downloader.ReasonNetwork || task.Error == downloader.ReasonDNS))
+	wait := errors.Is(runErr, network.ErrBinding)
+	ticket := c.saved.Jobs[id]
+	// Only the retiring writer can advance the checkpoint for a live grant.
+	if (rebind || wait) && task.Generation > ticket.fileGeneration() {
+		ticket.FileGeneration = task.Generation
+		ticket.Restart = false
+		c.saved.Jobs[id] = ticket
+		if err := c.db.Put(context.Background(), stateKey, c.saved); err != nil {
+			return errors.Join(err, c.end(ticket, Finish))
+		}
+		grant := c.granted[id]
+		grant.Ticket = ticket
+		c.granted[id] = grant
+	}
+	if rebind {
 		return c.admit(c.granted[id])
 	}
-	if errors.Is(runErr, network.ErrBinding) {
-		c.update(task, w.ticket, NetworkWait)
+	if wait {
+		c.update(task, ticket, NetworkWait)
 		return nil
 	}
 	return c.end(w.ticket, Finish)

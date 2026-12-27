@@ -505,6 +505,41 @@ func TestMobileMarketHistory(t *testing.T) {
 		t.Fatal(selected)
 	}
 }
+
+func TestMobileMarketHistoryResume(t *testing.T) {
+	ctx := t.Context()
+	origin, pkg, _ := openMarketCase(t, marketReader(t))
+	origin.GitHub.HTTP = &mobileFixture{}
+	q := github.Query{Owner: pkg.Repository.Owner, Repo: pkg.Repository.Name}
+	live, err := origin.MobileRepository(ctx, q, checkTestID, false)
+	mustCatalog(t, err)
+	a, _, choice := openMarketCase(t, marketReader(t))
+	r := live.Release
+	r.FetchedAt = time.Now().Add(-github.ReleaseCacheTTL - time.Minute)
+	mustCatalog(t, a.GitHub.SaveRepositoryRelease(ctx, checkTestID, r, r.Tag, false))
+	choice.History, choice.HistoryTag = r.ID, r.Tag
+	v, err := a.MobileMarketPreview(ctx, choice, false)
+	mustCatalog(t, err)
+	var selected downloader.Selection
+	mustCatalog(t, a.AdmitMobile(ctx, v, r.Assets[firstIndex].ID, func(s downloader.Selection) error {
+		selected = s
+		return nil
+	}))
+	task, err := a.Downloads.EnqueueForGrant(ctx, selected, t.TempDir(), downloader.Publication{})
+	mustCatalog(t, err)
+	task.State = downloader.StatePaused
+	mustCatalog(t, a.CheckMobileTransfer(ctx, task))
+	changed := task
+	changed.Resource.AssetID++
+	if err := a.CheckMobileTransfer(ctx, changed); err == nil {
+		t.Fatal(changed.Resource)
+	}
+	mustCatalog(t, a.GitHub.InvalidateRepositoryRelease(ctx, r.Owner, r.Repo, checkTestID))
+	if err := a.CheckMobileTransfer(ctx, task); err == nil {
+		t.Fatal(task.Resource)
+	}
+}
+
 func TestMobileProofUsesOfficialDigest(t *testing.T) {
 	ctx := t.Context()
 	a, err := OpenMobile(ctx, t.TempDir(), mobileDB)
@@ -731,12 +766,23 @@ func TestMobileDetailCache(t *testing.T) {
 					!v.Release.FetchedAt.Equal(r.FetchedAt) || !sameMobileFiles(v.Release.Assets, r.Assets) {
 					t.Fatal(i, age, force, v, calls, before)
 				}
+				var selected downloader.Selection
 				mustCatalog(t, a.AdmitMobile(ctx, v, e.AssetID, func(s downloader.Selection) error {
 					if s.Resource.AssetID != e.AssetID || s.Resource.ReleaseID != e.ReleaseID {
 						t.Fatal(s.Resource)
 					}
+					selected = s
 					return nil
 				}))
+				if !force && v.plan != nil && v.plan.Choice.History != unsetID {
+					task, err := a.Downloads.EnqueueForGrant(ctx, selected, t.TempDir(), downloader.Publication{})
+					mustCatalog(t, err)
+					task.State = downloader.StatePaused
+					err = a.CheckMobileTransfer(ctx, task)
+					if stale && !errors.Is(err, catalog.ErrChanged) || !stale && err != nil {
+						t.Fatal(age, err)
+					}
+				}
 			}
 		}
 		history.History++

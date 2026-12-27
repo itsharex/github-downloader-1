@@ -82,8 +82,7 @@ func (p *phone) searchHeader(query *ui.Signal[string], remote bool, back func())
 }
 
 func (p *phone) find() {
-	p.pushSearch(emptyString, func(_ context.Context, input *ui.Signal[string], _ func(), _, _ ui.Element) {
-
+	p.pushSearch(emptyString, func(_ context.Context, input *ui.Signal[string], _ func(), scroll, list ui.Element) {
 		ui.Show(p.market.Get, func() {
 			rows := ui.NewMemoFunc(func() []*marketEntry {
 				var out []*marketEntry
@@ -92,14 +91,12 @@ func (p *phone) find() {
 					for _, e := range p.catalog.Get().entries {
 						if e.matches(q, catalog.AnyOS) {
 							out = append(out, e)
-							if len(out) == marketPage {
-								break
-							}
 						}
 					}
 				}
 				return out
 			}, slices.Equal[[]*marketEntry])
+			visible := localSearchLimit(scroll, list, input, func() int { return len(rows.Get()) })
 			ui.Row().Style(line).Children(func() {
 				ui.Text(p.tr(labelResults)).Style(detailBody, flex, s.TextColor(settingInk), s.FontWeight(s.Semibold))
 				ui.Text(func() string { return fmt.Sprintf(p.tr(labelSearchCount), len(rows.Get())) }).Style(settingHint, s.LineHeight(apkMonoLine), s.FontWeight(s.Medium))
@@ -114,7 +111,7 @@ func (p *phone) find() {
 						ui.Text(p.tr(labelSearchMissingHint)).Style(settingHint, s.TextAlign(s.Center))
 					})
 				})
-				ui.For(rows.Get, func(e *marketEntry) *marketEntry { return e }, func(e *marketEntry) {
+				ui.For(func() []*marketEntry { return rows.Get()[:visible()] }, func(e *marketEntry) *marketEntry { return e }, func(e *marketEntry) {
 					ui.Show(func() bool { items := rows.Get(); return len(items) > first && items[first] != e }, divider)
 					p.searchResult(e.project, false)
 				})

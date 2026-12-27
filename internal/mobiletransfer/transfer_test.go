@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/lifei6671/github-downloader/internal/downloader"
+	"github.com/lifei6671/github-downloader/internal/network"
 	"github.com/lifei6671/github-downloader/internal/store"
 )
 
@@ -19,6 +20,7 @@ const (
 	firstEpoch   = 1
 	oneTicket    = 1
 	testSize     = 4096
+	testPrefix   = 1024
 )
 
 func TestAssignedPath(t *testing.T) {
@@ -46,6 +48,94 @@ func TestAssignedPath(t *testing.T) {
 		if e.allowed() != tc.allowed {
 			t.Fatal(tc)
 		}
+	}
+}
+
+func TestRestartRebindsAfterNetworkLoss(t *testing.T) {
+	ctx, dir := t.Context(), t.TempDir()
+	db, err := store.Open(filepath.Join(dir, testDB))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	engine, err := downloader.New(ctx, db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selection := downloader.Selection{Name: assetName, Resource: downloader.Resource{URL: assetURL, Size: testSize}}
+	task, err := engine.EnqueueForGrant(ctx, selection, dir, downloader.Publication{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task.State, task.Error, task.Committed = downloader.StateFailed, network.ErrNoRange.Error(), testPrefix
+	if err := db.SaveTask(ctx, task.ID, task); err != nil {
+		t.Fatal(err)
+	}
+	engine, err = downloader.New(ctx, db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Stop at the resolving callback before the worker can contact GitHub.
+	posted, ack := make(chan func()), make(chan struct{})
+	post := func(f func()) { posted <- f; <-ack }
+	var sent []Event
+	var state Action
+	var current downloader.Task
+	c, err := Open(ctx, db, engine, dir, Startup{}, nil, func(e Event) error {
+		sent = append(sent, e)
+		return nil
+	}, post, func(t downloader.Task, _ Ticket, a Action) { current, state = t, a })
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Configure(func(context.Context, *store.Store, int64, int64) (*network.Service, error) {
+		return network.New(nil, true), nil
+	}, nil)
+	if err := c.Resume(ctx, task, true, true); err != nil {
+		t.Fatal(err)
+	}
+	ticket := sent[unset].Ticket
+	wifi := Link{Handle: firstNetwork, WiFi: true, Usable: true}
+	grant := Event{Ticket: ticket, Action: Grant, Epoch: firstEpoch, Default: wifi, Assigned: wifi}
+	handle := func(event Event) {
+		t.Helper()
+		if err := c.Handle(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	finishWorker := func() {
+		ack <- struct{}{}
+		(<-posted)()
+		ack <- struct{}{}
+	}
+	handle(grant)
+	(<-posted)()
+	next := current.Generation
+	grant.Epoch++
+	handle(Event{Ticket: ticket, Action: Grant, Epoch: grant.Epoch})
+	finishWorker()
+	if next <= task.Generation || state != NetworkWait || current.State != downloader.StatePaused || len(sent) != oneTicket {
+		t.Fatal(next, state, current, sent)
+	}
+	var saved ledger
+	if err := db.Get(ctx, stateKey, &saved); err != nil || !retain(saved.Jobs[task.ID], current, unset) {
+		t.Fatal(err, saved)
+	}
+	// Android still uses the original ticket for network and notification events.
+	grant.Epoch++
+	handle(grant)
+	if c.workers[task.ID] == nil {
+		t.Fatal(state, sent)
+	}
+	(<-posted)()
+	if state != Progress || current.Generation != next {
+		t.Fatal(state, current)
+	}
+	handle(Event{Ticket: ticket, Action: Pause})
+	finishWorker()
+	if state != Finish || current.State != downloader.StatePaused || len(c.saved.Jobs) != unset {
+		t.Fatal(state, current, sent)
 	}
 }
 

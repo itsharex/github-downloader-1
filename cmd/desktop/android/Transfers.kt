@@ -355,7 +355,9 @@ class TransferJob : JobService() {
 
     override fun onNetworkChanged(params: JobParameters) = Transfers.changed(params)
     override fun onStopJob(params: JobParameters): Boolean {
-        Log.i(TAG, "stop job=${params.jobId} reason=${params.stopReason}")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            Log.i(TAG, "stop job=${params.jobId} reason=${params.stopReason}")
+        }
         Transfers.stop(params.jobId, true)
         return false
     }

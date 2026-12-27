@@ -2,8 +2,26 @@ package main
 
 import "github.com/egoist/mygo/ui"
 
-// Begin fetching about one result before the bottom of the list.
-const pageLoadLead = 96
+const (
+	marketPage = 24
+	// Begin fetching about one result before the bottom of the list.
+	pageLoadLead = 96
+)
+
+// Count all local matches, but only mount rows as the user approaches them.
+func localSearchLimit(scroll, list ui.Element, input *ui.Signal[string], count func() int) func() int {
+	limit := ui.NewSignal(marketPage)
+	ui.Watch(input.Get, func(string, string) {
+		limit.Set(marketPage)
+		scroll.ScrollTo(first, first)
+	})
+	watchPageEnd(scroll, list, func() {
+		if limit.Get() < count() {
+			limit.Set(limit.Get() + marketPage)
+		}
+	})
+	return func() int { return min(limit.Get(), count()) }
+}
 
 func watchPageEnd(scroll, list ui.Element, next func()) {
 	position := ui.NewScrollState()

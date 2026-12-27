@@ -29,10 +29,7 @@ import (
 	_ "golang.org/x/image/webp"
 )
 
-const (
-	marketPage  = 24
-	offlineIcon = "cloud-off"
-)
+const offlineIcon = "cloud-off"
 
 type project struct {
 	customSource      string

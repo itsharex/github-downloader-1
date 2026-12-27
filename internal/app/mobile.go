@@ -582,7 +582,9 @@ func (a *App) CheckMobileTransfer(ctx context.Context, t downloader.Task) error 
 			}
 			return a.checkMobileResource(ctx, t)
 		}
-		v, err := a.localMarketDownload(ctx, c, o.History == unsetID)
+		// Rebuild the exact selection without the desktop preview TTL. AdmitMobile
+		// checks the Android lifetime, identity and scan for historical releases.
+		v, err := a.localMarketDownload(ctx, c, true)
 		preview := MobilePreview{plan: &v, Complete: !v.MarketSnapshot() && v.ReleaseID != unsetID}
 		if err != nil {
 			return err
