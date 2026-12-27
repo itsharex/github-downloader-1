@@ -14,7 +14,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func TestDownloadedExeIconBeforeNetwork(t *testing.T) {
+func iconExeFixture(t *testing.T) (string, []byte) {
+	t.Helper()
 	dir := t.TempDir()
 	file := filepath.Join(dir, testExe)
 	exe, err := os.Executable()
@@ -48,6 +49,63 @@ func TestDownloadedExeIconBeforeNetwork(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	return file, frame
+}
+
+func TestProjectIconPreventsPackageExtraction(t *testing.T) {
+	file, _ := iconExeFixture(t)
+	project := iconFixture(t, sampleCount48, sampleCount48)
+	var calls int
+	i := iconsForTest(t, func(r *http.Request) (*http.Response, error) {
+		calls++
+		switch calls {
+		case sampleCount1:
+			return iconResponse(http.StatusOK, testReadme, []byte(testLogoAppIconPng)), nil
+		case sampleCount2:
+			return iconResponse(http.StatusOK, testFirst, project), nil
+		default:
+			t.Fatal(msgUnexpectedRequest, calls)
+			return nil, nil
+		}
+	})
+	var card Card
+	card.ID, card.Repo, card.Metadata.DefaultBranch = sampleCount1, testOwnerRepo, testDev
+	card.History = []store.History{{Path: file, TaskID: testDownload1}}
+	for _, task := range []string{testDownload1, testSecond} {
+		card.History[firstIndex].TaskID = task
+		data, err := i.RefreshVisible(t.Context(), card, nil)
+		rec, _, loadErr := i.cached(t.Context(), card.ID, card.Repo)
+		if err != nil || loadErr != nil || rec.Embedded || rec.FileKey != emptyString || !bytes.Equal(data, project) || calls != sampleCount2 {
+			t.Fatal(err, loadErr, rec, calls)
+		}
+	}
+}
+
+func TestDownloadedIconAfterProjectMiss(t *testing.T) {
+	file, frame := iconExeFixture(t)
+	for _, downloaded := range []bool{false, true} {
+		calls := emptyCount
+		i := iconsForTest(t, func(*http.Request) (*http.Response, error) {
+			calls++
+			return iconResponse(http.StatusNotFound, emptyString, nil), nil
+		})
+		var card Card
+		card.ID, card.Repo, card.Metadata.DefaultBranch = sampleCount1, testOwnerRepo, testDev
+		if !downloaded {
+			if data, err := i.RefreshVisible(t.Context(), card, nil); err != nil || len(data) != emptyCount {
+				t.Fatal(err, len(data))
+			}
+		}
+		card.History = []store.History{{Path: file, TaskID: testDownload1}}
+		data, err := i.RefreshVisible(t.Context(), card, nil)
+		if err != nil || !bytes.Equal(data, frame) || calls != sampleCount1 {
+			t.Fatal(err, len(data), calls)
+		}
+	}
+}
+
+func TestDownloadedExeIconBeforeNetwork(t *testing.T) {
+	file, frame := iconExeFixture(t)
 	i := iconsForTest(t, func(*http.Request) (*http.Response, error) { t.Fatal(msgUnexpectedNetworkRequest); return nil, nil })
 	var card Card
 	card.ID, card.Repo = sampleCount1, testOwnerApp

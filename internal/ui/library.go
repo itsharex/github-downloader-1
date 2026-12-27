@@ -262,6 +262,7 @@ func (v *desktopShell) chooseArt(c library.Card, reset bool) {
 		return
 	}
 	title := v.tr(keyChangeIcon)()
+	art := v.catalogArt(c.RepositoryID)
 	v.work(func() {
 		var data []byte
 		if !reset {
@@ -288,6 +289,15 @@ func (v *desktopShell) chooseArt(c library.Card, reset bool) {
 		image, err := v.app.Library.Icons.SetLocal(v.ctx, c.ID, c.Repo, data)
 		if err != nil {
 			v.report(err)
+			return
+		}
+		if reset && art.Data != emptyString {
+			pic, err := v.loadArt(v.ctx, c.ID, c.Repo, art)
+			if err != nil {
+				v.report(err)
+				return
+			}
+			v.setArt(v.ctx, c.ID, pic, nil)
 			return
 		}
 		v.putArt(v.ctx, c.ID, image, nil)
@@ -323,6 +333,43 @@ func renderProjectSVG(data []byte) (image.Image, error) {
 	return nil, library.ErrInvalidIcon
 }
 
+func (v *desktopShell) catalogArt(repositoryID int64) catalog.ProjectIcon {
+	if v.market != nil {
+		if view := v.market.view.Get(); view != nil {
+			return view.Icons[repositoryID]
+		}
+	}
+	return catalog.ProjectIcon{}
+}
+
+// Resolve the same artwork for cards, details and a reset to automatic mode.
+func (v *desktopShell) loadArt(ctx context.Context, id int64, repo string, art catalog.ProjectIcon) (*ui.Bitmap, error) {
+	icons := v.app.Library.Icons
+	var data []byte
+	var err error
+	if id != unsetID {
+		if art.Data != emptyString {
+			data, err = icons.LoadProject(ctx, id, repo)
+		} else {
+			data, err = icons.Load(ctx, id, repo)
+		}
+	}
+	if len(data) == emptyCount && art.Data != emptyString && ctx.Err() == nil {
+		data, err = art.Bytes()
+		if err == nil && art.SVG {
+			img, err := renderProjectSVG(data)
+			if err != nil {
+				return nil, err
+			}
+			return ui.NewBitmap(img), nil
+		}
+	}
+	if err != nil || len(data) == emptyCount {
+		return nil, err
+	}
+	return ui.DecodeBitmap(data)
+}
+
 // Only mounted cells request art. Hidden pages and recycled cells stop
 // their own requests without disturbing the shared metadata refresh.
 func (v *desktopShell) watchArt(c library.Card, visible func() bool) func() *ui.Bitmap {
@@ -340,10 +387,8 @@ func (v *desktopShell) watchArt(c library.Card, visible func() bool) func() *ui.
 	}
 	ui.Watch(func() artwork {
 		a := artwork{show: visible()}
-		if a.show && v.market != nil {
-			if view := v.market.view.Get(); view != nil {
-				a.icon = view.Icons[c.RepositoryID]
-			}
+		if a.show {
+			a.icon = v.catalogArt(c.RepositoryID)
 		}
 		return a
 	}, func(a, _ artwork) {
@@ -393,32 +438,11 @@ func (v *desktopShell) watchArt(c library.Card, visible func() bool) func() *ui.
 		art := a.icon
 		v.background(func() {
 			icons := v.app.Library.Icons
-			var data []byte
-			var err error
-			if !cacheOnly && art.Data != emptyString && c.Problem != keyIdentityChanged && len(c.History) != emptyCount {
-				// Check the downloaded package before falling back to the store.
-				// An empty branch keeps this lookup local, even on a cache miss.
-				local := c
-				local.Metadata.DefaultBranch = emptyString
-				data, err = icons.RefreshVisible(ctx, local, renderProjectSVG)
-			} else if entryID != unsetID {
-				data, err = icons.Load(ctx, entryID, repo)
-			}
-			if len(data) == emptyCount && art.Data != emptyString && ctx.Err() == nil {
-				data, err = art.Bytes()
-				if err == nil && art.SVG {
-					var img image.Image
-					img, err = renderProjectSVG(data)
-					if err == nil {
-						v.setArt(ctx, key, ui.NewBitmap(img), lease)
-						return
-					}
-				}
-			}
+			pic, err := v.loadArt(ctx, entryID, repo, art)
 			if err != nil && ctx.Err() == nil {
 				v.app.RecordEvent(eventLoadIcon, err)
-			} else if len(data) > emptyCount && ctx.Err() == nil {
-				v.putArt(ctx, key, data, lease)
+			} else if pic != nil && ctx.Err() == nil {
+				v.setArt(ctx, key, pic, lease)
 			}
 			if cacheOnly || art.Data != emptyString || c.Problem == keyIdentityChanged || ctx.Err() != nil {
 				return
@@ -428,7 +452,7 @@ func (v *desktopShell) watchArt(c library.Card, visible func() bool) func() *ui.
 				return
 			case <-time.After(delayMillis400 * time.Millisecond):
 			}
-			data, err = icons.RefreshVisible(ctx, c, renderProjectSVG)
+			data, err := icons.RefreshVisible(ctx, c, renderProjectSVG)
 			if err != nil && ctx.Err() == nil {
 				v.app.RecordEvent(eventRefreshIcon, err)
 			} else if len(data) > emptyCount && ctx.Err() == nil {

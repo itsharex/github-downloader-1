@@ -115,10 +115,23 @@ func (i *Icons) SetLocal(ctx context.Context, id int64, repo string, data []byte
 
 // Load returns the cached PNG for a card without making a network request.
 func (i *Icons) Load(ctx context.Context, id int64, repo string) ([]byte, error) {
+	return i.load(ctx, id, repo, false)
+}
+
+// LoadProject excludes package artwork when a catalog icon is available.
+// This also lets existing installations use the catalog without deleting their cache.
+func (i *Icons) LoadProject(ctx context.Context, id int64, repo string) ([]byte, error) {
+	return i.load(ctx, id, repo, true)
+}
+
+func (i *Icons) load(ctx context.Context, id int64, repo string, projectOnly bool) ([]byte, error) {
 	if local, err := i.local(ctx, id, repo); local != nil || err != nil {
 		return local, err
 	}
-	_, data, err := i.cached(ctx, id, repo)
+	rec, data, err := i.cached(ctx, id, repo)
+	if projectOnly && rec.Embedded {
+		return nil, err
+	}
 	return data, err
 }
 
@@ -239,29 +252,12 @@ func (i *Icons) refresh(ctx context.Context, card Card, renderSVG SVGRenderer) (
 	if err != nil {
 		return old, retry, err
 	}
-	// Local resources do not require repository metadata or network budget.
-	if file, key := iconFile(card.History); key != emptyString && (key != rec.FileKey || rec.Embedded && old == nil) {
-		img := packageIcon(file)
-		if ctx.Err() != nil {
-			return old, retry, ctx.Err()
-		}
-		if len(img) > emptyCount {
-			if err := i.savePNG(id, img); err != nil {
-				return old, retry, err
-			}
-			rec = iconRecord{Repo: repo, Embedded: true, Hash: fmt.Sprintf(hexFormat, sha256.Sum256(img))}
-		}
-		rec.Repo, rec.FileKey = repo, key
-		if err := i.db.Put(ctx, fmt.Sprintf(iconKeyFormat, id), rec); err != nil {
-			return old, retry, err
-		}
-		if len(img) > emptyCount {
-			data, err := i.Load(ctx, id, repo)
-			return data, retry, err
-		}
-	}
-	if branch == emptyString || rec.Embedded && old != nil {
+	if old != nil && (rec.Embedded || branch == emptyString) {
 		return old, retry, nil
+	}
+	if branch == emptyString {
+		data, err := i.packageFallback(ctx, card, rec)
+		return data, retry, err
 	}
 	if !iconRepo.MatchString(repo) || !validIconPath(repo) || path.Clean(repo) != repo ||
 		!validIconPath(branch) || path.Clean(branch) != branch || branch == dot || strings.ContainsAny(branch, queryOrFragment) {
@@ -280,13 +276,17 @@ func (i *Icons) refresh(ctx context.Context, card Card, renderSVG SVGRenderer) (
 	// Keep request failures and server cooldowns on their original schedules.
 	miss := rec.Reason == codeNoCandidate || rec.Reason == codeImageMissing || rec.Reason == codeUnsupportedImage
 	if miss && (rec.ScanVersion < iconScanVersion || renderSVG != nil && !rec.ScannedSVG) {
-		rec = iconRecord{Repo: repo, Ref: branch, FileKey: rec.FileKey}
+		rec = iconRecord{Repo: repo, Ref: branch, Hash: rec.Hash, FileKey: rec.FileKey}
 	} else if rec.Reason == codeNoCandidate && !rec.Probed && card.Metadata.Language != emptyString {
 		// Upgrade an existing README miss without fetching it a second time.
 		rec.startFallback(card.Metadata.Language)
 		rec.Next = time.Time{}
 	}
 	if time.Now().Before(rec.Next) {
+		if old == nil && miss {
+			data, err := i.packageFallback(ctx, card, rec)
+			return data, retry, err
+		}
 		return old, rec.visibleRetry(), nil
 	}
 	img, err := i.discover(ctx, &rec, old, card.Metadata.Language, renderSVG)
@@ -317,7 +317,8 @@ func (i *Icons) refresh(ctx context.Context, card Card, renderSVG SVGRenderer) (
 			rec.Next = now.Add(iconTransportRetryDelay)
 		}
 	case img == nil:
-		rec.Hash = emptyString
+		// A missing upstream image should not displace an existing thumbnail.
+		img = old
 		rec.Image = iconValidators{}
 		rec.Failures = emptyCount
 		rec.Next = now.Add(iconRetryDays * hoursPerDay * time.Hour)
@@ -339,7 +340,36 @@ func (i *Icons) refresh(ctx context.Context, card Card, renderSVG SVGRenderer) (
 	if local, loadErr := i.local(ctx, id, repo); loadErr != nil || local != nil {
 		return local, retry, loadErr
 	}
+	if err == nil && img == nil {
+		img, err = i.packageFallback(ctx, card, rec)
+	}
 	return img, rec.visibleRetry(), err
+}
+
+// Only inspect a downloaded file after both local and project artwork miss.
+func (i *Icons) packageFallback(ctx context.Context, card Card, rec iconRecord) ([]byte, error) {
+	file, key := iconFile(card.History)
+	if key == emptyString || key == rec.FileKey && !rec.Embedded {
+		return nil, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	img := packageIcon(file)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(img) > emptyCount {
+		if err := i.savePNG(card.ID, img); err != nil {
+			return nil, err
+		}
+		rec = iconRecord{Embedded: true, Hash: fmt.Sprintf(hexFormat, sha256.Sum256(img))}
+	}
+	rec.Repo, rec.FileKey = card.Repo, key
+	if err := i.db.Put(ctx, fmt.Sprintf(iconKeyFormat, card.ID), rec); err != nil {
+		return nil, err
+	}
+	return i.Load(ctx, card.ID, card.Repo)
 }
 
 func (i *Icons) discover(ctx context.Context, rec *iconRecord, old []byte, language string, renderSVG SVGRenderer) ([]byte, error) {
