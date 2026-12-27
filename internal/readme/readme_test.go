@@ -46,6 +46,20 @@ func result(status int, text string) *http.Response {
 
 func inspect(text string) ([]Link, string) { return nil, text }
 func target() Request                      { return Request{Target: Target{ID: fixtureID, Repo: fixtureRepo}} }
+func TestReadmeQueuedBeforeClear(t *testing.T) {
+	svc := New(t.TempDir(), &github.Client{HTTP: fakeHTTP(func(r *http.Request) (*http.Response, error) {
+		t.Error(fixtureBad, r.URL.Path)
+		return nil, errors.New(fixtureBad)
+	})}, nil)
+	read := svc.Prepare(target(), inspect)
+	if err := svc.Clear(); err != nil {
+		t.Fatal(err)
+	}
+	if err := read(t.Context(), func(b Book, _ bool) { t.Error(b.Path) }); !errors.Is(err, ErrRevoked) {
+		t.Fatal(err)
+	}
+}
+
 func TestReadmeBudget(t *testing.T) {
 	for _, delay := range []string{empty, noWait, waitTime} {
 		calls := map[string]int{}
@@ -76,6 +90,46 @@ func TestReadmeBudget(t *testing.T) {
 		if calls[fixtureParentURL] != one || calls[fixtureDefault] != one {
 			t.Fatal(calls)
 		}
+	}
+}
+
+func TestReadmeCachedEnglishVariant(t *testing.T) {
+	const (
+		file    = "README_en.md"
+		urlPath = "/org/app/main/README_en.md"
+	)
+	req := target()
+	ctx := t.Context()
+	calls := map[string]int{}
+	svc := New(t.TempDir(), &github.Client{HTTP: fakeHTTP(func(r *http.Request) (*http.Response, error) {
+		calls[r.URL.Path]++
+		switch r.URL.Path {
+		case fixtureParentURL:
+			return result(http.StatusOK, fixtureParent), nil
+		case fixtureDefault:
+			return result(http.StatusOK, fixtureTranslation), nil
+		case urlPath:
+			return result(http.StatusOK, fixtureTitle), nil
+		}
+		return nil, errors.New(fixtureBad)
+	})}, nil)
+	scan := func(body string) ([]Link, string) { return []Link{{Href: file}}, body }
+	b, err := svc.Load(ctx, req, scan)
+	if err != nil || len(b.Options) != pair || b.Options[one].Lang != English || calls[urlPath] != first {
+		t.Fatal(b, err, calls)
+	}
+	idx := svc.index(req.Target)
+	idx.Options = idx.Options[:one]
+	idx.EnglishScanned = false
+	svc.put(ctx, b.ID, b.stamp, svc.file(b.ID, metaKey, b.Repo), idx)
+	var cached Book
+	if err := svc.Prepare(req, scan)(ctx, func(book Book, _ bool) { cached = book }); err != nil || len(cached.Options) != pair || cached.Options[one].Path != file || calls[fixtureDefault] != one || calls[urlPath] != first {
+		t.Fatal(cached, err, calls)
+	}
+	req.Path = file
+	b, err = svc.Load(ctx, req, scan)
+	if err != nil || b.Text != fixtureTitle || calls[urlPath] != one {
+		t.Fatal(b, err, calls)
 	}
 }
 

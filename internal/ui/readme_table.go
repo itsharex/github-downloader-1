@@ -7,15 +7,16 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
+	"github.com/egoist/mygo/ui/markdown/parser"
 	"github.com/lifei6671/github-downloader/internal/readme"
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
 )
 
 const (
-	introTableTag     = "<table"
-	introTableEnd     = "</table>"
-	introTableCellMin = dip144
+	introTableTag      = "<table"
+	introTableEnd      = "</table>"
+	introColumnPadding = dip6
 )
 
 type introTable struct {
@@ -100,21 +101,38 @@ func (d *introDocument) render(results readme.Translation) *introRendering {
 }
 
 func (table introTable) view(content func() []string, options *markdown.Options) {
-	viewport := ui.Column().Style(s.Width(s.Fill), s.Overflow(s.ScrollX))
-	size := viewport.Size()
-	viewport.Children(func() {
-		ui.Column().Role(ui.RoleTable).Style(s.Width(func() float32 {
-			return max(size.Get().Width, float32(table.columns*introTableCellMin))
-		})).Children(func() {
-			for first := firstIndex; first < len(table.cells); first += table.columns {
-				ui.Row().Role(ui.RoleRow).Style(s.Width(s.Fill), s.Align(s.Stretch)).Children(func() {
-					for i := first; i < first+table.columns; i++ {
-						ui.Column().Role(ui.RoleCell).Style(flexible, hairline, s.Padding(dip8)).Children(func() {
-							markdown.View(func() string { return content()[i] }, options).Style(s.Width(s.Fill), bodyStyle)
-						})
-					}
-				})
+	ui.Column().Role(ui.RoleTable).Style(s.Width(s.Fill)).Children(func() {
+		for first := firstIndex; first < len(table.cells); first += table.columns {
+			ui.Row().Role(ui.RoleRow).Style(s.Width(s.Fill), s.Align(s.Stretch)).Children(func() {
+				for i := first; i < first+table.columns; i++ {
+					ui.Column().Role(ui.RoleCell).Style(flexible, s.MinWidth(dip0), s.Overflow(s.Clip), hairline, s.Padding(dip8)).Children(func() {
+						markdown.View(func() string { return content()[i] }, options).Style(s.Width(s.Fill), bodyStyle)
+					})
+				}
+			})
+		}
+	})
+}
+
+// MyGo sizes each column by its longest cell. Give each table its own
+// width budget so wrapping adapts to the reading column, including on resize.
+func introPipeTable(doc *parser.Document, i int, options func() *markdown.Options) {
+	block := doc.Block(i)
+	columns := len(block.Align)
+	source := doc.Source()[block.Start:block.End]
+	box := ui.Column().Style(s.Width(s.Fill))
+	size := box.Size()
+	box.Children(func() {
+		ui.DynamicOn(func() float32 { return size.Get().Width }, func(width float32) {
+			if width <= dip0 {
+				return
 			}
+			opt := options()
+			constraints := &markdown.Theme{FontSize: bodyFontSize}
+			constraints.TableCellPadding[firstIndex] = introColumnPadding / bodyFontSize
+			constraints.TableMaxColumn = max(float32(dip1), (width/float32(columns)-dip2*introColumnPadding-dip2)/bodyFontSize)
+			opt.Theme = constraints
+			markdown.View(source, opt).Style(s.Width(s.Fill), bodyStyle)
 		})
 	})
 }

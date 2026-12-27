@@ -9,18 +9,10 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/lifei6671/github-downloader/internal/app"
+	"github.com/lifei6671/github-downloader/internal/assetmatch"
 	"github.com/lifei6671/github-downloader/internal/catalog"
 	"github.com/lifei6671/github-downloader/internal/github"
 	"github.com/lifei6671/github-downloader/internal/library"
-	"github.com/lifei6671/github-downloader/internal/ui/icons"
-)
-
-var marketSmall = s.Of(controlStyle, hairline, s.FontSize(fontSize12), s.Padding(dip0, dip10), s.Radius(dip7), s.Height(dip30))
-
-const (
-	marketTabsCompactWidth = 750
-	marketTabsMediumWidth  = 810
-	marketTabsFullWidth    = 860
 )
 
 func marketReleaseRevoked(err error) bool {
@@ -133,14 +125,29 @@ func (d *catalogUI) marketDetail(i *app.CatalogItem) {
 		return info
 	})
 	release := func() github.Release {
-		return github.Release{Owner: p.Repository.Owner, Repo: p.Repository.Name, Tag: version.Get().tag}
+		r := current.Get()
+		result := github.Release{Owner: p.Repository.Owner, Repo: p.Repository.Name, Tag: version.Get().tag, Body: r.body, PublishedAt: r.publishedAt, FetchedAt: r.checkedAt}
+		if r.plan != nil {
+			result.Provider, result.Cached, result.Prerelease = r.plan.Provider, r.plan.Cached, r.plan.Prerelease
+		}
+		return result
 	}
 	past := func() bool { return state() == keyMarketPast }
 	v.applicationDetail(appDetail{
 		source: introMarket,
 		tab:    tab, id: p.Repository.NumericID(), repo: repo, card: card.Get, version: version.Get,
-		notes: func() string { return current.Get().body },
-		art:   func() { ui.DynamicOn(owned, func(c *library.Card) { d.marketArt(i, c, dip56) }) },
+		release: release,
+		refreshNotes: func() {
+			v.progressButton(iconRestart, v.tr(keyRefreshPage), d.busy.Get, nil).Style(detailAction).Disabled(d.busy).OnClick(func() {
+				if past() {
+					r := current.Peek()
+					fetch(r.plan.Choice.History, r.tag, true)
+					return
+				}
+				fetch(unsetID, emptyString, true)
+			})
+		},
+		art: func() { ui.DynamicOn(owned, func(c *library.Card) { d.marketArt(i, c, dip56) }) },
 		actions: func() {
 			if p.Policy.Mode != catalog.Pinned {
 				v.inspectorVersion(release, func() bool { return false }, func() bool { return false }).Label(v.tr(catHistory)).Style(detailAction, s.Reverse(true)).Disabled(d.busy).OnClick(func() {
@@ -229,131 +236,84 @@ func (d *catalogUI) marketDetail(i *app.CatalogItem) {
 			})
 		},
 		files: func() {
-			scrollView().Style(flexible, insetScrollStyle).Children(func() {
-				ui.Column().Style(s.Width(s.Fill), s.Padding(dip12), s.Gap(dip12), detailPanel).Children(func() {
-					ui.DynamicOn(current.Get, func(r *marketRelease) {
-						if r != unavailable {
-							d.marketFiles(i, r, download, system, arch)
-						}
-					})
-				})
+			ui.DynamicOn(current.Get, func(r *marketRelease) {
+				if r != unavailable {
+					d.marketFiles(i, r, download, system, arch, tab)
+				}
 			})
 		},
 	})
 }
 
-func (d *catalogUI) marketFiles(i *app.CatalogItem, r *marketRelease, download func([]marketFile), system, arch *ui.Signal[string]) {
+// The catalog owns profile matching and download confirmation. Only the
+// presentation and user selection are shared with the library inspector.
+type marketAssetActions struct {
+	files     map[github.Asset]marketFile
+	action    func(marketFile, s.Attr)
+	selection func(visible, selected func() []github.Asset, checks func() map[github.Asset]*ui.Signal[bool], clear func())
+}
+
+func (d *catalogUI) marketFiles(i *app.CatalogItem, r *marketRelease, download func([]marketFile), system, arch, tab *ui.Signal[string]) {
 	v := d.v
-	canSelect := multipleMarketFiles(r.files)
-	selected := ui.NewSet[int64]()
-	targets := make(platformTargets)
+	release := github.Release{Owner: i.Package.Repository.Owner, Repo: i.Package.Repository.Name, Tag: r.tag}
+	index := &releaseRanking{targets: make(platformTargets)}
+	actions := &marketAssetActions{files: make(map[github.Asset]marketFile, len(r.files))}
+	expected := make(map[github.Asset]string)
+	if r.plan != nil {
+		for _, f := range r.plan.Files {
+			if f.Expected != emptyString {
+				expected[f.Asset] = f.Expected
+			}
+		}
+	}
 	for _, file := range r.files {
+		asset := file.Asset
+		if digest := expected[asset]; digest != emptyString {
+			asset.CatalogSHA256 = digest
+		}
+		actions.files[asset] = file
+		release.Assets = append(release.Assets, asset)
+		index.rows = append(index.rows, assetmatch.Match{Asset: asset, Recommended: file.recommended})
+		index.names = append(index.names, strings.ToLower(file.Name))
 		if file.auxiliary {
 			continue
 		}
+		index.fileCount++
 		if file.macUniversal() {
-			targets.add(keyReleaseDarwin, keyReleaseAmd64)
-			targets.add(keyReleaseDarwin, keyReleaseArm64)
+			index.targets.add(keyReleaseDarwin, keyReleaseAmd64)
+			index.targets.add(keyReleaseDarwin, keyReleaseArm64)
 		} else {
-			targets.add(marketSystemKey(file.platform), marketArchKey(file.arch))
+			index.targets.add(marketSystemKey(file.platform), marketArchKey(file.arch))
 		}
 	}
-	rows := ui.NewMemoFunc(func() []marketFile {
-		osKey, archKey := system.Get(), arch.Get()
-		out := make([]marketFile, emptyCount, len(r.files))
-		for _, a := range r.files {
-			if marketTabMatch(a.platform, a.arch, osKey, archKey) {
-				out = append(out, a)
-			}
-		}
-		return out
-	}, nil)
-	ui.WatchFunc(rows.Get, func(_, _ []marketFile) { selected.Clear() }, nil)
-	picked := func() []marketFile {
-		var files []marketFile
-		for _, f := range rows.Get() {
-			if selected.Has(f.ID) {
-				files = append(files, f)
-			}
-		}
-		return files
-	}
-	batch := func() { download(picked()) }
-	bar := ui.Row().Hidden(func() bool {
-		// The all-systems entry holds the union of available architectures.
-		return len(targets)-singleItem <= singleItem && len(targets[keyReleasePlatform]) <= singleItem
-	}).Style(s.Width(s.Fill), s.Shrink(dip0), s.Wrap(true))
-	width := bar.Size()
-	bar.Style(s.Dynamic(func() s.Attr {
-		if width.Get().Width < marketTabsCompactWidth {
-			return s.Gap(dip4)
-		}
-		return s.Gap(dip10)
-	}))
-	bar.Children(func() {
-		size := compactTabs
-		size.inset = func() float32 {
-			switch w := width.Get().Width; {
-			case w < marketTabsCompactWidth:
-				return dip3
-			case w < marketTabsMediumWidth:
-				return dip4
-			case w < marketTabsFullWidth:
-				return dip6
-			default:
-				return dip8
-			}
-		}
-		v.platformTabs(system, arch, size, func() platformTargets { return targets }, true)
-	})
-	ui.Show(func() bool { return len(rows.Get()) == emptyCount }, func() {
-		key := keyReleaseNoMatches
-		if len(r.files) == emptyCount {
-			key = catNoFiles
-		}
-		ui.Text(v.tr(key)).Style(captionStyle)
-	}, func() {
-		drawFile := func(a marketFile) {
-			checked := ui.NewSignal(selected.Has(a.ID))
-			ui.Watch(func() bool { return selected.Has(a.ID) }, func(on, _ bool) { checked.Set(on) })
-			ui.Row().Style(rowStyle, listRowStyle, s.Height(dip60), s.Padding(dip0, dip12), s.When(checked.Get, s.Background(insetColor))).Children(func() {
-				content := func() {
-					ui.Icon(icons.Must(iconFileText)).Style(s.Width(dip18), s.Height(dip18), s.TextColor(accentText))
-					ui.Column().Style(flexible, s.Gap(dip3)).Children(func() {
-						if title := a.label(v.language.Get()); title != emptyString {
-							ui.Text(title).Style(labelStyle, s.SingleLine(true)).TooltipTruncated()
-						}
-						ui.Text(a.Name).Style(captionStyle, s.SingleLine(true), s.Font(monospaceFont)).TooltipTruncated()
-					})
-				}
-				if canSelect {
-					ui.Checkbox(checked, emptyString).Label(a.Name).Style(rowStyle, flexible, s.Padding(dip0)).OnChange(func() { selected.Set(a.ID, checked.Peek()) }).Children(content)
-				} else {
-					ui.Row().Style(rowStyle, flexible).Children(content)
-				}
-				if a.recommended {
-					ui.Text(v.tr(keyMarketRuleMatch)).Style(badgeStyle(accentText, insetColor))
-				}
-				ui.Text(size(a.Size)).Style(versionStyle, s.FontSize(fontSize12))
-				v.inlineDownload(func() progressSample { return v.marketTransfer(i, r, []marketFile{a}) }, inlineAsset, nil, func() {
-					v.ioAction(keyDownload, v.tr(keyDownload), func() { download([]marketFile{a}) }).Style(marketSmall, assetActionStyle, s.When(func() bool { return a.recommended && r.plan != nil && r.plan.Choice.History == unsetID }, primaryStyle, assetActionStyle)).Disabled(d.busy)
-				})
-			})
-		}
-		ui.Column().Style(s.Width(s.Fill), hairline, s.Radius(dip8)).Children(func() {
-			ui.For(rows.Get, func(a marketFile) int64 { return a.ID }, drawFile)
+	actions.action = func(a marketFile, button s.Attr) {
+		v.inlineDownload(func() progressSample { return v.marketTransfer(i, r, []marketFile{a}) }, inlineAsset, nil, func() {
+			v.ioAction(keyDownload, v.tr(keyDownload), func() { download([]marketFile{a}) }).Style(button, s.Height(dip32), s.Radius(dip6)).Disabled(d.busy)
 		})
-	})
-	ui.Show(func() bool { return selected.Len() > emptyCount }, func() {
-		ui.Row().Style(rowStyle, hairline, s.Background(insetColor), s.Radius(dip8), s.Padding(dip8, dip12)).Children(func() {
+	}
+	actions.selection = func(visible, selected func() []github.Asset, checks func() map[github.Asset]*ui.Signal[bool], clear func()) {
+		picked := func() []marketFile {
+			var out []marketFile
+			for _, a := range selected() {
+				out = append(out, actions.files[a])
+			}
+			return out
+		}
+		ui.Row().Style(rowStyle).Children(func() {
+			ui.Button(v.tr(keySelectVisible)).Style(detailAction).OnClick(func() {
+				for _, a := range visible() {
+					checks()[a].Set(true)
+				}
+			})
 			ui.Text(func() string {
 				var total int64
-				for _, f := range picked() {
+				files := picked()
+				for _, f := range files {
 					total += f.Size
 				}
-				return fmt.Sprintf(v.tr(keyMarketSelected)(), selected.Len(), size(total))
-			}).Style(labelStyle, flexible, s.SingleLine(true)).TooltipTruncated()
-			ui.Button(v.tr(catPickNone)).Style(marketSmall).OnClick(func() { selected.Clear() })
+				return fmt.Sprintf(v.tr(keyMarketSelected)(), len(files), size(total))
+			}).Style(captionStyle, flexible, s.SingleLine(true)).TooltipTruncated()
+			ui.Button(v.tr(catPickNone)).Style(detailAction).OnClick(clear)
 			v.inlineDownload(func() progressSample {
 				files := picked()
 				if len(files) == emptyCount {
@@ -361,10 +321,12 @@ func (d *catalogUI) marketFiles(i *app.CatalogItem, r *marketRelease, download f
 				}
 				return v.marketTransfer(i, r, files)
 			}, inlineCard, nil, func() {
-				ui.Button(func() string { return fmt.Sprintf(v.tr(keyMarketBulk)(), selected.Len()) }).Style(primaryStyle).Disabled(d.busy).OnClick(batch)
+				ui.Button(func() string { return fmt.Sprintf(v.tr(keyMarketBulk)(), len(selected())) }).Style(primaryStyle, detailFlat, s.Height(dip32), s.Radius(dip6)).Disabled(func() bool { return d.busy.Get() || len(selected()) == emptyCount }).OnClick(func() { download(picked()) })
 			})
 		})
-	})
+	}
+	list := inspectorAssets{system: system, arch: arch, ranking: ui.NewSignal(index), files: func() []github.Asset { return release.Assets }, status: func(github.Asset) assetStatus { return assetStatus{} }}
+	v.releaseAssets(func() github.Release { return release }, tab, list, true, actions)
 }
 
 func (d *catalogUI) rememberRelease(i *app.CatalogItem, r *marketRelease) {

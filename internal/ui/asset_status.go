@@ -333,7 +333,7 @@ func (v *desktopShell) assetAction(status func() assetStatus, download func(), r
 			}
 			v.ioButton(v.tr(label), func() { resume(st) }).Style(assetSecondary, assetActionStyle)
 		case emptyString, keyAssetMissing:
-			v.ioAction(keyDownload, v.tr(keyDownload), download).Style(button, assetActionStyle)
+			v.ioAction(keyDownload, v.tr(keyDownload), download).Style(button)
 		default:
 			ui.Button(v.tr(keyViewTask)).Style(assetSecondary, assetActionStyle).OnClick(func() { v.showDownloads() })
 		}

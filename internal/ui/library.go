@@ -1599,6 +1599,7 @@ func (v *desktopShell) inspectorLink(release func() github.Release, icon string)
 
 func (v *desktopShell) appInspector(id, repositoryID int64, repo string, current func() *library.Card, tab *ui.Signal[string]) {
 	selected := ui.NewSignal[*github.Release](nil)
+	request := ui.NewSignal(detailReleaseRequest{})
 	release := func() github.Release {
 		if r := selected.Get(); r != nil {
 			return *r
@@ -1630,7 +1631,17 @@ func (v *desktopShell) appInspector(id, repositoryID int64, repo string, current
 	v.applicationDetail(appDetail{
 		source: introLibrary,
 		tab:    tab, id: repositoryID, repo: repo, card: current, version: version.Get,
-		notes: func() string { return release().Body }, canSubscribe: configurable,
+		release: release, canSubscribe: configurable,
+		refreshNotes: func() {
+			loading := func() bool { return request.Get().tag != emptyString || v.progress.Get().Current == id }
+			v.progressButton(iconRestart, v.tr(keyRefreshPage), loading, nil).Style(detailAction).Disabled(func() bool { return loading() || v.running.Get() }).OnClick(func() {
+				if r := selected.Peek(); r != nil {
+					request.Set(detailReleaseRequest{tag: r.Tag, refresh: true})
+					return
+				}
+				v.batch(id, nil)
+			})
+		},
 		art: func() {
 			ui.DynamicOn(current, func(c *library.Card) {
 				if c != nil {
@@ -1640,7 +1651,7 @@ func (v *desktopShell) appInspector(id, repositoryID int64, repo string, current
 		},
 		actions: func() {
 			if repo != emptyString {
-				v.appReleasePicker(repo, repositoryID, current, release, selected, tab)
+				v.appReleasePicker(repo, repositoryID, current, release, selected, tab, request)
 				v.inspectorLink(release, iconExternalLink)
 			}
 			ui.Show(func() bool { return current() != nil }, func() {
@@ -1653,7 +1664,7 @@ func (v *desktopShell) appInspector(id, repositoryID int64, repo string, current
 			ui.Show(func() bool { return tab.Get() != subTab }, func() {
 				ui.DynamicOn(current, func(c *library.Card) {
 					if c != nil {
-						ui.DynamicOn(selected.Get, func(r *github.Release) { v.appReleaseStatus(*c, r) })
+						ui.DynamicOn(selected.Get, func(r *github.Release) { v.appReleaseStatus(*c, r, tab) })
 					}
 				})
 			})
@@ -1678,7 +1689,7 @@ func (v *desktopShell) appInspector(id, repositoryID int64, repo string, current
 				}
 			})
 		},
-		files: func() { v.releaseAssets(release, tab, assets) },
+		files: func() { v.releaseAssets(release, tab, assets, true, nil) },
 	})
 	ui.Show(configurable, func() {
 		c := ui.Untrack(current)
@@ -1706,10 +1717,14 @@ func (v *desktopShell) inspectorVersion(release func() github.Release, loading, 
 	}, loading, nil).Label(v.tr(keyReleaseVersions)).Style(controlStyle, s.Direction(s.Horizontal), s.Gap(dip4), s.Shrink(dip0), s.MaxWidth(dip185))
 }
 
-func (v *desktopShell) appReleasePicker(repo string, repositoryID int64, current func() *library.Card, release func() github.Release, selected *ui.Signal[*github.Release], tab *ui.Signal[string]) {
+type detailReleaseRequest struct {
+	tag     string
+	refresh bool
+}
+
+func (v *desktopShell) appReleasePicker(repo string, repositoryID int64, current func() *library.Card, release func() github.Release, selected *ui.Signal[*github.Release], tab *ui.Signal[string], request *ui.Signal[detailReleaseRequest]) {
 	owner, name, _ := strings.Cut(repo, pathSlash)
-	request := ui.NewSignal(emptyString)
-	loading := func() bool { return request.Get() != emptyString }
+	loading := func() bool { return request.Get().tag != emptyString }
 	trigger := v.inspectorVersion(release, loading, func() bool {
 		c := current()
 		return selected.Get() == nil && c != nil && !v.versionStale(*c)
@@ -1741,21 +1756,22 @@ func (v *desktopShell) appReleasePicker(repo string, repositoryID int64, current
 			show(nil)
 			return
 		}
-		request.Set(item.Tag)
+		request.Set(detailReleaseRequest{tag: item.Tag})
 	}, failed, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: dip5})
-	ui.Watch(request.Get, func(tag, _ string) {
+	ui.Watch(request.Get, func(req, _ detailReleaseRequest) {
+		tag := req.tag
 		if tag == emptyString {
 			return
 		}
 		ctx, cancel := context.WithCancel(v.ctx)
 		ui.OnCleanup(cancel)
 		v.work(func() {
-			r, err := v.app.LookupRepositoryRelease(ctx, github.Query{Owner: owner, Repo: name, Tag: tag}, repositoryID, false)
+			r, err := v.app.LookupRepositoryRelease(ctx, github.Query{Owner: owner, Repo: name, Tag: tag}, repositoryID, req.refresh)
 			v.post(func() {
 				if ctx.Err() != nil {
 					return
 				}
-				request.Set(emptyString)
+				request.Set(detailReleaseRequest{})
 				if err != nil {
 					failed(err)
 					return
@@ -1766,14 +1782,16 @@ func (v *desktopShell) appReleasePicker(repo string, repositoryID int64, current
 	})
 }
 
-func (v *desktopShell) appReleaseStatus(c library.Card, selected *github.Release) {
+func (v *desktopShell) appReleaseStatus(c library.Card, selected *github.Release, tab *ui.Signal[string]) {
 	r := c.DisplayRelease()
 	if selected != nil {
 		r = *selected
 	}
 	available := r.Tag != emptyString && c.Problem != keyIdentityChanged
 	showHeading := available && (selected != nil || r.Prerelease)
-	showSource := func() bool { return available && (selected != nil || r.Cached && v.versionStale(c)) }
+	showSource := func() bool {
+		return available && tab.Get() != keyReleaseNotes && (selected != nil || r.Cached && v.versionStale(c))
+	}
 	showProblem := selected == nil && (c.Problem != emptyString || c.Candidate != emptyString)
 	ui.Row().Hidden(func() bool { return !showHeading && !showProblem && !showSource() }).Style(flexible, s.Align(s.Center), s.Justify(s.End), s.Gap(dip8)).Children(func() {
 		if showHeading {
@@ -1801,7 +1819,7 @@ func (v *desktopShell) inspectorPanels(tab *ui.Signal[string], release func() gi
 	v.inspectorNotes(tab, body, func() string { return release().Tag })
 	ui.Show(func() bool { return release().Tag != emptyString }, func() {
 		ui.Column().Hidden(func() bool { return tab.Get() != keyReleaseAssets }).Style(pageFill, s.Gap(dip8)).Children(func() {
-			v.releaseAssets(release, tab, v.prepareInspectorAssets(release))
+			v.releaseAssets(release, tab, v.prepareInspectorAssets(release), false, nil)
 		})
 	})
 }

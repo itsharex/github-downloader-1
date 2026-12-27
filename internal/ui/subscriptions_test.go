@@ -873,7 +873,7 @@ func TestSubscriptionReenableUsesBoundRepository(t *testing.T) {
 		calls := emptyCount
 		v.app.GitHub.HTTP = releaseHTTPFunc(func(req *http.Request) (*http.Response, error) {
 			if req.URL.Path != pathReposOR {
-				t.Fatal(req.URL)
+				t.Error(req.URL)
 			}
 			calls++
 			return projectResponse(http.StatusNotFound, emptyString), nil
@@ -883,6 +883,11 @@ func TestSubscriptionReenableUsesBoundRepository(t *testing.T) {
 		v.page.Set(pageLibrary)
 		tt.Frame()
 		click(t, tt, v.tr(keyAppDetails)())
+		// Opening the README checks its parent once, independently of subscriptions.
+		if calls != singleItem {
+			t.Fatal(calls)
+		}
+		calls = emptyCount
 		click(t, tt, v.tr(subTab)())
 		toggle := func() app.Subscription {
 			t.Helper()

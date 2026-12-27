@@ -106,7 +106,7 @@ func (g *introGallery) thumbnail(index int) {
 	column := ui.Column().Style(s.Width(s.Fill), s.Gap(dip4), s.Align(s.Center))
 	size := column.Size()
 	column.Children(func() {
-		area = ui.Button(emptyString).Label(label).Style(quietButtonStyle, s.Padding(dip0), s.Overflow(s.Clip), s.Dynamic(func() s.Attr {
+		area = ui.Button(emptyString).Label(label).Tooltip(label).Style(quietButtonStyle, s.Padding(dip0), s.Overflow(s.Clip), s.Dynamic(func() s.Attr {
 			image := dimensions.Get()
 			width := size.Get().Width
 			if pic.percent {
@@ -135,48 +135,50 @@ func (g *introGallery) thumbnail(index int) {
 				retry.Set(retry.Peek() + singleItem)
 			}
 		})
-		if pic.link != emptyString {
-			ui.Button(label).Style(quietButtonStyle, s.TextColor(accentText)).OnClick(func() { g.page.open(g.doc.book, pic.link) })
+		if pic.link != emptyString && g.doc.book.Resolve(pic.link) != pic.file {
+			iconButton(iconExternalLink, v.tr(keyIntroImageLink), func() { g.page.open(g.doc.book, pic.link) }).Style(
+				s.Position(s.Absolute), s.Top(dip6), s.Right(dip6), s.Background(panelColor), s.TextColor(accentText))
 		}
 	})
 	shown := area.InView(ui.InViewOptions{})
 	showLoad := func() {
 		manual.Set(true)
-		if pic.alt != emptyString {
-			ui.Text(pic.alt).Style(captionStyle, s.SingleLine(true), s.Shrink(flexUnit), s.MinWidth(dip0)).TooltipTruncated()
-		}
 		ui.Text(v.tr(keyIntroLoad)).Style(captionStyle, s.TextColor(accentText), s.Shrink(dip0))
 	}
 	area.Children(func() {
 		ui.Show(shown.Get, func() {
-			ui.DynamicOn(retry.Get, func(attempt int) {
-				ready.Set(false)
-				_, known := g.loaded[pic.file]
-				limit := readme.MaxPictureBytes
-				if attempt == firstIndex && !g.loaded[pic.file] {
-					limit = min(limit, readme.AutoBytes-g.bytes-g.reserved)
-				}
-				if attempt == firstIndex && (!known && len(g.loaded) >= readme.AutoImages || limit <= emptyCount) {
-					showLoad()
-					return
-				}
-				if _, ok := g.loaded[pic.file]; !ok {
-					g.loaded[pic.file] = false
-				}
-				g.image(n, false, limit, g.page.localOnly && attempt == firstIndex, func(b *ui.Bitmap) {
-					w, h := b.Size()
-					manual.Set(false)
-					dimensions.Set(ui.Size{Width: float32(w), Height: float32(h)})
-					ready.Set(true)
-					ui.Image(b).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill))
-				}, showLoad)
+			// When cached text is revalidated, retry missing thumbnails
+			// without replacing the document or reloading ready images.
+			ui.DynamicOn(func() bool { return g.page.book.Get().Stale }, func(stale bool) {
+				ui.DynamicOn(retry.Get, func(attempt int) {
+					ready.Set(false)
+					_, known := g.loaded[pic.file]
+					limit := readme.MaxPictureBytes
+					if attempt == firstIndex && !g.loaded[pic.file] {
+						limit = min(limit, readme.AutoBytes-g.bytes-g.reserved)
+					}
+					if attempt == firstIndex && (!known && len(g.loaded) >= readme.AutoImages || limit <= emptyCount) {
+						showLoad()
+						return
+					}
+					if _, ok := g.loaded[pic.file]; !ok {
+						g.loaded[pic.file] = false
+					}
+					g.image(n, false, limit, stale && attempt == firstIndex, func(b *ui.Bitmap) {
+						w, h := b.Size()
+						manual.Set(false)
+						dimensions.Set(ui.Size{Width: float32(w), Height: float32(h)})
+						ready.Set(true)
+						ui.Image(b).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill))
+					}, showLoad)
+				})
 			})
 		})
 	})
 }
 
 func (g *introGallery) image(n int, large bool, limit int, localOnly bool, show func(*ui.Bitmap), fail func()) {
-	v, b := g.page.v, g.doc.book
+	v, b := g.page.v, *g.page.book.Peek()
 	file := g.pictures[n].file
 	if !large {
 		if cached := g.cached(file); cached != nil {

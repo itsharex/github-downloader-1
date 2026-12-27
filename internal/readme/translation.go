@@ -145,7 +145,6 @@ func (s *Service) Translate(ctx context.Context, b Book, engine network.Translat
 			return result, nil
 		}
 	}
-	result = make(Translation)
 	if b.Stale || time.Since(b.Checked) >= fresh {
 		return nil, ErrStale
 	}
@@ -154,6 +153,36 @@ func (s *Service) Translate(ctx context.Context, b Book, engine network.Translat
 	if err := s.check(ctx, b); err != nil {
 		return nil, err
 	}
+	result, e = s.translateGroups(ctx, engine, groups, progress, func() bool { return s.Valid(b) })
+	if e != nil {
+		return nil, e
+	}
+	s.put(ctx, b.ID, b.stamp, file, result)
+	return result, nil
+}
+
+// TranslateRelease sends only user-requested prose from a public repository.
+// Release notes have no README file identity and never enter its disk cache.
+func (s *Service) TranslateRelease(ctx context.Context, target Target, engine network.Translator, text []string) (Translation, error) {
+	if s.gates[engine] == nil || len(text) == first || target.ID <= first {
+		return nil, ErrTranslation
+	}
+	groups, err := batches(text)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, translateTimeout)
+	defer cancel()
+	stamp := s.start(target.ID)
+	if _, err = s.parent(ctx, target, stamp); err != nil {
+		return nil, err
+	}
+	return s.translateGroups(ctx, engine, groups, nil, func() bool { return s.valid(target.ID, stamp) })
+}
+
+func (s *Service) translateGroups(ctx context.Context, engine network.Translator, groups [][]string, progress Progress, valid func() bool) (Translation, error) {
+	gate := s.gates[engine]
+	result := make(Translation)
 	select {
 	case gate <- struct{}{}:
 		defer func() { <-gate }()
@@ -177,7 +206,7 @@ func (s *Service) Translate(ctx context.Context, b Book, engine network.Translat
 		if err = ctx.Err(); err != nil {
 			return nil, err
 		}
-		if !s.Valid(b) {
+		if !valid() {
 			return nil, ErrRevoked
 		}
 		data, until, err := s.net.Translate(ctx, engine, body)
@@ -198,12 +227,11 @@ func (s *Service) Translate(ctx context.Context, b Book, engine network.Translat
 			result[v] = output[j]
 		}
 	}
-	if !s.Valid(b) {
+	if !valid() {
 		return nil, ErrRevoked
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	s.put(ctx, b.ID, b.stamp, file, result)
 	return result, nil
 }

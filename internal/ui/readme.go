@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -39,6 +40,11 @@ const (
 	keyIntroRevoked     = "intro_revoked"
 	keyIntroFailed      = "intro_failed"
 	keyIntroCached      = "intro_cached"
+	keyIntroImageLink   = "intro_image_link"
+	introMaxTabs        = 4
+	keyIntroEN          = "intro_en"
+	keyIntroSource      = "intro_source"
+	keyIntroChineseText = "intro_chinese_text"
 	keyIntroImage       = "intro_image"
 	keyIntroLoad        = "intro_load"
 	keyIntroPrevious    = "intro_previous"
@@ -59,7 +65,7 @@ const (
 )
 
 type introPage struct {
-	embedded, localOnly            bool
+	embedded                       bool
 	description                    func() string
 	v                              *desktopShell
 	ctx                            context.Context
@@ -67,6 +73,8 @@ type introPage struct {
 	translation                    context.CancelFunc
 	request                        readme.Request
 	doc                            *ui.Signal[*introDocument]
+	book                           *ui.Signal[*readme.Book]
+	options                        *ui.Signal[[]readme.Option]
 	notice, progress               *ui.Signal[string]
 	translated                     *ui.Signal[*introRendering]
 	engine                         *ui.Signal[network.Translator]
@@ -82,8 +90,9 @@ func (v *desktopShell) introduction(tab *ui.Signal[string], id int64, repo strin
 		return
 	}
 	p := &introPage{
-		v: v, embedded: embedded, localOnly: source == introLibrary, description: description, request: readme.Request{Target: readme.Target{ID: id, Repo: repo}},
-		doc: ui.NewSignal[*introDocument](nil), engine: ui.NewSignal(network.Google),
+		v: v, embedded: embedded, description: description, request: readme.Request{Target: readme.Target{ID: id, Repo: repo}},
+		doc: ui.NewSignal[*introDocument](nil), book: ui.NewSignal[*readme.Book](nil),
+		options: ui.NewSignalFunc[[]readme.Option](nil, slices.Equal), engine: ui.NewSignal(defaultTranslator),
 		translated: ui.NewSignal[*introRendering](nil),
 		progress:   ui.NewSignal(emptyString), notice: ui.NewSignal(emptyString),
 		busy: ui.NewSignal(false), working: ui.NewSignal(false), showTranslation: ui.NewSignal(false),
@@ -129,6 +138,10 @@ func (p *introPage) stopTranslation() {
 	p.progress.Set(emptyString)
 }
 
+func (d *introDocument) matches(b readme.Book) bool {
+	return d != nil && d.book.ID == b.ID && d.book.Ref == b.Ref && d.book.Path == b.Path && d.book.Digest == b.Digest
+}
+
 func (p *introPage) load(file string, refresh bool) {
 	p.remember()
 	if p.cancel != nil {
@@ -143,17 +156,27 @@ func (p *introPage) load(file string, refresh bool) {
 	req.Path = file
 	req.Refresh = refresh
 	svc := p.v.app.Introductions
-	localOnly := p.localOnly
+	// Closing an app detail detaches the view, not its cache fill. Search
+	// reads, rendering, translation and images still follow the active view.
+	workCtx := ctx
+	if p.embedded {
+		workCtx = p.v.ctx
+	}
+	visible := p.doc.Peek()
+	read := svc.Prepare(req, inspectIntro)
 	p.v.background(func() {
-		if ctx.Err() != nil {
-			return
-		}
 		publish := func(b readme.Book, final bool) {
 			if ctx.Err() != nil {
 				return
 			}
-			d := parseIntro(b)
-			d.original = d.render(nil)
+			if refresh && !final && visible != nil {
+				return
+			}
+			d := visible
+			if !d.matches(b) {
+				d = parseIntro(b)
+				d.original = d.render(nil)
+			}
 			p.v.post(func() {
 				if ctx.Err() != nil {
 					return
@@ -164,8 +187,10 @@ func (p *introPage) load(file string, refresh bool) {
 					return
 				}
 				old := p.doc.Peek()
-				same := old != nil && old.book.Path == b.Path && old.book.Digest == b.Digest && old.book.Ref == b.Ref
-				if !same {
+				same := old.matches(b)
+				p.book.Set(&b)
+				p.options.Set(b.Options)
+				if !same || introBilingual(b.Options) {
 					p.showTranslation.Set(false)
 					p.translated.Set(nil)
 				}
@@ -174,41 +199,24 @@ func (p *introPage) load(file string, refresh bool) {
 				if file != emptyString {
 					p.request.Path = b.Path
 				}
-				if final && b.Stale && !localOnly {
+				if final && b.Stale {
 					p.notice.Set(keyIntroError)
 				}
-				p.doc.Set(d)
 				if !same {
 					p.pendingRatio = nil
-					p.scroll.ScrollTo(dip0, p.offsets[b.Path])
+					if old == nil || old.book.Path != b.Path {
+						p.scroll.ScrollTo(dip0, p.offsets[b.Path])
+					}
+					p.doc.Set(d)
 				}
 				if final {
 					p.busy.Set(false)
 				}
 			})
 		}
-		cached, e := svc.Cached(ctx, req)
-		if cached.Text != emptyString {
-			publish(cached, localOnly || !cached.Stale)
-			if localOnly || !cached.Stale {
-				return
-			}
-		}
-		if localOnly && e == nil {
-			p.v.post(func() {
-				if ctx.Err() == nil {
-					p.busy.Set(false)
-				}
-			})
+		e := read(workCtx, publish)
+		if e == nil || ctx.Err() != nil {
 			return
-		}
-		if e == nil {
-			var b readme.Book
-			b, e = svc.Load(ctx, req, inspectIntro)
-			if e == nil {
-				publish(b, true)
-				return
-			}
 		}
 		p.v.post(func() {
 			if ctx.Err() != nil {
@@ -250,12 +258,7 @@ func (p *introPage) toggleTranslation(show bool) {
 }
 
 func (p *introPage) translate() {
-	if p.working.Peek() {
-		p.stopTranslation()
-		return
-	}
-	if p.translated.Peek() != nil {
-		p.toggleTranslation(!p.showTranslation.Peek())
+	if p.working.Peek() || p.translated.Peek() != nil {
 		return
 	}
 	d := p.doc.Peek()
@@ -269,10 +272,11 @@ func (p *introPage) translate() {
 	ctx, stop := context.WithCancel(p.ctx)
 	p.translation = stop
 	engine := p.engine.Peek()
+	book := *p.book.Peek()
 	svc := p.v.app.Introductions
 	p.working.Set(true)
 	p.v.background(func() {
-		result, e := svc.Translate(ctx, d.book, engine, d.text, func(n, total int) {
+		result, e := svc.Translate(ctx, book, engine, d.text, func(n, total int) {
 			p.v.post(func() {
 				if ctx.Err() == nil {
 					p.progress.Set(fmt.Sprintf(p.v.tr(keyIntroProgress)(), n, total))
@@ -288,7 +292,7 @@ func (p *introPage) translate() {
 				return
 			}
 			p.stopTranslation()
-			if !svc.Valid(d.book) {
+			if !svc.Valid(book) {
 				p.doc.Set(nil)
 				p.notice.Set(keyIntroRevoked)
 				return
@@ -308,6 +312,30 @@ func (p *introPage) translate() {
 	})
 }
 
+func (v *desktopShell) translationEngine(engine *ui.Signal[network.Translator]) ui.Element {
+	return choiceSelect(v, engine, []network.Translator{defaultTranslator, network.Google}, keyIntroEngine, func(e network.Translator) string {
+		if e == network.Google {
+			return v.tr(keyIntroGoogle)()
+		}
+		return v.tr(keyIntroMicrosoft)()
+	})
+}
+
+// Match languageTabs: an unmarked README alongside a Chinese variant
+// is the English tab when there is no explicitly marked English file.
+func introBilingual(options []readme.Option) bool {
+	var chinese, english bool
+	for _, option := range options {
+		switch option.Lang {
+		case readme.Simplified, readme.Chinese, readme.Traditional:
+			chinese = true
+		case readme.English, readme.Default:
+			english = true
+		}
+	}
+	return chinese && english
+}
+
 func (p *introPage) controls(d *introDocument) {
 	v := p.v
 	style := s.Height(dip28)
@@ -316,64 +344,100 @@ func (p *introPage) controls(d *introDocument) {
 		style = detailAction
 		translateStyle = s.Of(detailAction, s.TextColor(accentText), s.BorderColor(accentText.Alpha(ratio0p5)), s.Background(insetColor))
 	}
-	if d != nil && len(d.book.Options) > singleItem {
-		selector := ui.NewSignal(d.book.Path)
-		var keys []string
-		labels := map[string]string{}
-		names := []string{keyIntroCN, keyIntroZH, keyIntroTW, keyIntroDefault}
-		used := map[readme.Language]bool{}
-		for _, o := range d.book.Options {
-			if int(o.Lang) >= len(names) {
-				continue
-			}
-			keys = append(keys, o.Path)
-			labels[o.Path] = names[o.Lang]
-			if used[o.Lang] {
-				labels[o.Path] = emptyString
-			}
-			used[o.Lang] = true
+	if d == nil {
+		return
+	}
+	ui.Dynamic(func() {
+		options := p.options.Get()
+		canTranslate := len(d.text) > emptyCount && !introBilingual(options)
+		if canTranslate {
+			v.translationEngine(p.engine).Style(style).Disabled(p.working.Get)
 		}
-		choiceSelect(v, selector, keys, keyIntroLanguage, func(f string) string {
-			if labels[f] == emptyString {
-				return f
+		hasTranslation := p.translated.Get() != nil
+		if len(options) > singleItem || hasTranslation {
+			p.languageTabs(d, options, hasTranslation)
+		}
+		if canTranslate && !hasTranslation {
+			ui.Show(p.working.Get, func() {
+				v.translationCancel(p.stopTranslation, p.progress.Get)
+			}, func() {
+				ui.Button(func() string {
+					if p.notice.Get() == keyIntroFailed {
+						return v.tr(keyDetailRetry)()
+					}
+					return v.tr(keyIntroTranslate)()
+				}).Style(translateStyle).Disabled(p.busy.Get).OnClick(p.translate)
+			})
+		}
+	})
+}
+
+func (p *introPage) languageTabs(d *introDocument, options []readme.Option, translated bool) {
+	v := p.v
+	labels := map[string]string{}
+	keys := make([]string, emptyCount, len(options)+singleItem)
+	names := map[readme.Language]string{readme.Simplified: keyIntroCN, readme.Chinese: keyIntroZH, readme.Traditional: keyIntroTW, readme.English: keyIntroEN, readme.Default: keyIntroDefault}
+	counts := map[string]int{}
+	hasEnglish := slices.ContainsFunc(options, func(o readme.Option) bool { return o.Lang == readme.English })
+	duplicate := false
+	for _, o := range options {
+		key := names[o.Lang]
+		if o.Lang == readme.Default {
+			if len(options) == singleItem {
+				key = keyIntroSource
+			} else if !hasEnglish {
+				key = keyIntroEN
 			}
-			return v.tr(labels[f])()
-		}).Style(style, s.MaxWidth(dip180)).Disabled(p.busy.Get)
-		ui.Watch(selector.Get, func(f, _ string) {
-			if f != d.book.Path {
-				selector.Set(d.book.Path)
-				p.localOnly = false
-				p.load(f, false)
-			}
-		})
+		}
+		counts[key]++
+		duplicate = duplicate || counts[key] > singleItem
+		keys = append(keys, o.Path)
+		labels[o.Path] = key
 	}
-	if d != nil && len(d.text) > emptyCount {
-		choiceSelect(v, p.engine, []network.Translator{network.Google, network.Microsoft}, keyIntroEngine, func(e network.Translator) string {
-			if e == network.Google {
-				return v.tr(keyIntroGoogle)()
-			}
-			return v.tr(keyIntroMicrosoft)()
-		}).Style(style)
-		ui.Button(func() string {
-			switch {
-			case p.notice.Get() == keyIntroFailed:
-				return v.tr(keyDetailRetry)()
-			case p.working.Get():
-				return v.tr(keyCancel)()
-			case p.showTranslation.Get():
-				return v.tr(keyIntroOriginal)()
-			case p.translated.Get() != nil:
-				return v.tr(keyIntroTranslation)()
-			default:
-				return v.tr(keyIntroTranslate)()
-			}
-		}).Style(translateStyle).Disabled(p.busy.Get).OnClick(p.translate)
-		ui.Show(p.showTranslation.Get, func() {
-			ui.Text(v.tr(keyIntroMachine)).Style(badgeStyle(s.Palette.Success, pair(hexD8F5E5, hex123C31)))
-		}, func() {
-			ui.Text(p.progress.Get).Style(captionStyle).Hidden(func() bool { return p.progress.Get() == emptyString })
-		})
+	if len(keys) == emptyCount {
+		keys = append(keys, d.book.Path)
+		labels[d.book.Path] = keyIntroSource
 	}
+	active := d.book.Path
+	if translated {
+		keys = append(keys, keyIntroChineseText)
+		labels[keyIntroChineseText] = keyIntroChineseText
+		if p.showTranslation.Peek() {
+			active = keyIntroChineseText
+		}
+	}
+	selection := ui.NewSignal(active)
+	size := compactTabs
+	size.label = func(k string) string { return v.tr(labels[k])() }
+	size.tooltip = func(k string) string {
+		if k == keyIntroChineseText {
+			return v.tr(keyIntroMachine)()
+		}
+		return k
+	}
+	size.disabled = func(string) bool { return p.busy.Get() || p.working.Get() }
+	if duplicate || len(keys) > introMaxTabs {
+		choiceSelect(v, selection, keys, keyIntroLanguage, func(k string) string {
+			if counts[labels[k]] > singleItem {
+				return k
+			}
+			return size.label(k)
+		}).Style(detailAction, s.MaxWidth(dip168)).Disabled(func() bool { return p.busy.Get() || p.working.Get() })
+	} else {
+		v.filterTabs(selection, size, keys...).Label(v.tr(keyIntroLanguage))
+	}
+	ui.Watch(selection.Get, func(next, prev string) {
+		if prev == emptyString || p.busy.Peek() {
+			return
+		}
+		if next == keyIntroChineseText || next == d.book.Path {
+			p.toggleTranslation(next == keyIntroChineseText)
+			return
+		}
+		// Keep the active tab tied to the visible page until the read succeeds.
+		selection.Set(prev)
+		p.load(next, false)
+	})
 }
 
 func (p *introPage) view() {
@@ -466,11 +530,7 @@ func (p *introPage) reader() {
 		if !p.embedded {
 			space()
 		}
-		ui.Show(func() bool { return p.embedded && p.doc.Get() == nil && p.notice.Get() == emptyString }, func() {
-			ui.Button(v.tr(keyDetailRead)).Style(detailAction, s.TextColor(accentText)).OnClick(func() { p.localOnly = false; p.load(emptyString, false) })
-		}, func() {
-			v.progressButton(iconRestart, v.tr(keyRefreshPage), p.busy.Get, nil).Style(refreshStyle).Disabled(p.busy.Get).OnClick(func() { p.localOnly = false; p.load(emptyString, true) })
-		})
+		v.progressButton(iconRestart, v.tr(keyRefreshPage), p.busy.Get, nil).Style(refreshStyle).Disabled(p.busy.Get).OnClick(func() { p.load(p.request.Path, true) })
 	})
 	ui.Show(func() bool { return p.notice.Get() != emptyString }, func() {
 		ui.Row().Style(rowStyle, s.Gap(dip8), s.When(func() bool { return p.notice.Get() == keyIntroFailed }, hairline, s.Background(insetColor), s.Padding(dip8), s.Radius(dip10))).Children(func() {
@@ -480,8 +540,8 @@ func (p *introPage) reader() {
 				}
 				return v.tr(p.notice.Get())()
 			}).Style(captionStyle, flexible)
-			if d := p.doc.Peek(); d != nil && d.book.Stale {
-				ui.Text(func() string { return fmt.Sprintf(v.tr(keyIntroCached)(), date(d.book.Checked)) }).Style(captionStyle)
+			if b := p.book.Peek(); b != nil && b.Stale && p.doc.Peek() != nil {
+				ui.Text(func() string { return fmt.Sprintf(v.tr(keyIntroCached)(), date(b.Checked)) }).Style(captionStyle)
 			}
 			v.repoLink(p.request.Repo, false)
 		})
@@ -588,6 +648,10 @@ func (p *introPage) renderMarkdown(d *introDocument, dark bool) {
 	// Only the outer view can resolve table references.
 	cells := optionsFor(content)
 	outer := optionsFor(func(doc *parser.Document, i int) bool {
+		if doc.Block(i).Kind == parser.Table {
+			introPipeTable(doc, i, func() *markdown.Options { return optionsFor(content) })
+			return true
+		}
 		if n, ok := introBlockIndex(doc, i, introTablePrefix, len(d.tables)); ok {
 			d.tables[n].view(func() []string { return current().tables[n] }, cells)
 			return true

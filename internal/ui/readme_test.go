@@ -26,6 +26,7 @@ import (
 
 const (
 	introSampleParent  = `{"id":42,"full_name":"owner0/Motrix","private":false,"default_branch":"main"}`
+	introLinkedHeader  = `<p align="center"><strong>简体中文</strong> | <a href="README_en.md">English</a></p>`
 	introSampleMain    = "# Motrix\n\n[简体中文](docs/README.zh-CN.md)\n\nDownload the latest version.\n\nRead the instructions in [the guide](doc.md).\n\n`do-not-translate`\n\n![Screenshot](picture.png)"
 	introSampleChinese = "# 使用说明\n\n这是项目作者编写的中文说明。"
 	introSampleTitle   = "使用说明"
@@ -81,6 +82,9 @@ func TestReadmeStructure(t *testing.T) {
 const (
 	introTestImagePath = "/owner0/Motrix/main/picture.png"
 	introTranslated    = "下载最新版本。"
+	introMicrosoftRow  = `{"translations":[{"to":"zh-Hans","text":"` + introTranslated + `"}]}`
+	introSeparator     = ","
+	introResults       = "[%s]"
 	introTestField     = "q"
 	introShot          = "Screenshot"
 )
@@ -95,6 +99,16 @@ func (f *introMock) Translate(_ context.Context, engine network.Translator, data
 	if f.err != nil {
 		return nil, time.Time{}, f.err
 	}
+	if engine == network.Microsoft {
+		var input []string
+		if err := json.Unmarshal(data, &input); err != nil {
+			return nil, time.Time{}, err
+		}
+		for i := range input {
+			input[i] = introMicrosoftRow
+		}
+		return []byte(fmt.Sprintf(introResults, strings.Join(input, introSeparator))), time.Time{}, nil
+	}
 	inputs, _ := url.ParseQuery(string(data))
 	out := inputs[introTestField]
 	for i := range out {
@@ -107,7 +121,7 @@ func (f *introMock) Translate(_ context.Context, engine network.Translator, data
 func introFixture(t *testing.T, body string, mock *introMock) (*ui.Tester, *desktopShell) {
 	t.Helper()
 	tt, v := introBeforeOpen(t, body, mock)
-	click(t, tt, v.tr(keyDetailRead)())
+	v.inspecting.Set(appInspection{id: v.cards.Peek()[firstIndex].ID})
 	tt.Frame()
 	tt.Advance(time.Second)
 	return tt, v
@@ -146,9 +160,7 @@ func introBeforeOpen(t *testing.T, body string, mock *introMock) (*ui.Tester, *d
 	tt.Frame()
 	tt.Advance(time.Second)
 	tt.Resize(testDIP1440, testDIP1080)
-	v.inspecting.Set(appInspection{id: c.ID})
 	tt.Frame()
-	tt.Advance(time.Second)
 	if mock.raw != emptyCount {
 		t.Fatal(mock.raw)
 	}
@@ -161,10 +173,10 @@ const (
 )
 
 func TestReadmeLoadingAndRefresh(t *testing.T) {
-	tt, v := introBeforeOpen(t, introSampleEnglish, &introMock{})
+	tt, v := introBeforeOpen(t, introSampleEnglish+introParagraph+introCompareTable, &introMock{})
 	var pending func()
 	v.background = func(job func()) { pending = job }
-	click(t, tt, v.tr(keyDetailRead)())
+	v.inspecting.Set(appInspection{id: v.cards.Peek()[firstIndex].ID})
 	tt.Frame()
 	loading, refresh := v.tr(keyIntroLoading)(), v.tr(keyRefreshPage)()
 	if tt.HasExactText(loading) {
@@ -174,11 +186,16 @@ func TestReadmeLoadingAndRefresh(t *testing.T) {
 	if pending == nil || !tt.HasExactText(loading) || tt.HasExactText(refresh) {
 		t.Fatal(pending != nil, tt.HasExactText(loading), tt.HasExactText(refresh))
 	}
+	menuPreview(t, tt, keyIntroLoading)
 	pending()
 	tt.Frame()
 	tt.Advance(time.Second)
 	before, ok := tt.Find(introSampleEnglish)
 	if !ok || tt.HasExactText(loading) {
+		t.Fatal(tt.Texts())
+	}
+	table, found := tt.AccessByRole(ui.RoleTable, emptyString)
+	if !found {
 		t.Fatal(tt.Texts())
 	}
 	pending = nil
@@ -190,6 +207,74 @@ func TestReadmeLoadingAndRefresh(t *testing.T) {
 	}
 	pending()
 	tt.Frame()
+	tt.Advance(time.Second)
+	after, found := tt.AccessByRole(ui.RoleTable, emptyString)
+	if !found || after.ID != table.ID || after.Bounds != table.Bounds {
+		t.Fatal(table, after)
+	}
+}
+
+func TestReadmeLibraryCloseFinishesCache(t *testing.T) {
+	mock := &introMock{}
+	tt, v := introBeforeOpen(t, introSampleEnglish, mock)
+	tt.SetReduceMotion(false)
+	var jobs []func()
+	v.background = func(fn func()) { jobs = append(jobs, fn) }
+	c := v.cards.Peek()[firstIndex]
+	v.inspecting.Set(appInspection{id: c.ID})
+	tt.Frame()
+	tt.Advance(time.Second)
+	if mock.raw != emptyCount || !tt.HasExactText(v.tr(keyIntroLoading)()) {
+		t.Fatal(mock.raw, tt.Texts())
+	}
+	menuPreview(t, tt, keyIntroLoading+hyphen+pageLibrary)
+	// Hold the actual body request open while the dialog is dismissed.
+	started, done := make(chan struct{}), make(chan struct{})
+	gate, resume := context.WithCancel(t.Context())
+	defer resume()
+	transport := v.app.GitHub.HTTP
+	v.app.GitHub.HTTP = releaseHTTPFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == introSampleFile {
+			close(started)
+			select {
+			case <-gate.Done():
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+		}
+		return transport.Do(r)
+	})
+	go func() {
+		defer close(done)
+		for _, job := range jobs {
+			job()
+		}
+	}()
+	select {
+	case <-started:
+	case <-done:
+		t.Fatal(tt.Texts())
+	}
+	click(t, tt, v.tr(keyDismiss)())
+	tt.Advance(time.Second)
+	resume()
+	<-done
+	v.app.GitHub.HTTP = transport
+	tt.Frame()
+	if mock.raw != singleItem || v.inspecting.Peek().id != unsetID || tt.HasExactText(introSampleEnglish) {
+		t.Fatal(mock.raw, tt.Texts())
+	}
+	cached, err := v.app.Introductions.Cached(t.Context(), readme.Request{Target: readme.Target{ID: c.RepositoryID, Repo: c.Repo}})
+	if err != nil || cached.Stale || cached.Text != introSampleEnglish {
+		t.Fatal(err, cached.Path, cached.Stale)
+	}
+	v.background = v.post
+	v.inspecting.Set(appInspection{id: c.ID})
+	tt.Frame()
+	tt.Advance(time.Second)
+	if mock.raw != singleItem || !tt.HasExactText(introSampleEnglish) || tt.HasExactText(v.tr(keyIntroLoading)()) {
+		t.Fatal(mock.raw, tt.Texts())
+	}
 }
 
 func TestReadmeThumbnailEviction(t *testing.T) {
@@ -233,10 +318,10 @@ func TestReadmeThumbnailReuse(t *testing.T) {
 	click(t, tt, v.tr(keyIntroTranslate)())
 	tt.Frame()
 	tt.Advance(time.Second)
-	if jobs != singleItem || !tt.HasExactText(v.tr(keyIntroOriginal)()) {
+	if jobs != singleItem || !tt.HasExactText(v.tr(keyIntroSource)()) {
 		t.Error(jobs)
 	}
-	click(t, tt, v.tr(keyIntroOriginal)())
+	click(t, tt, v.tr(keyIntroSource)())
 	tt.Frame()
 	tt.Advance(time.Second)
 	if jobs != singleItem {
@@ -296,7 +381,7 @@ func TestReadmeScroll(t *testing.T) {
 	tt.MoveTo(edge)
 	tt.Release(edge)
 	checkMoved(before)
-	for _, key := range []string{keyIntroTranslate, keyIntroOriginal} {
+	for _, key := range []string{keyIntroTranslate, keyIntroSource} {
 		previous := imageBounds(introShot)
 		click(t, tt, v.tr(key)())
 		tt.Frame()
@@ -328,6 +413,12 @@ func TestReadmeScrollTextAndReturn(t *testing.T) {
 	scrolled := paragraph()
 	if scrolled.Y >= before.Y {
 		t.Fatal(before, scrolled)
+	}
+	click(t, tt, v.tr(keyRefreshPage)())
+	tt.Frame()
+	tt.Advance(time.Second)
+	if refreshed := paragraph(); refreshed != scrolled {
+		t.Fatal(scrolled, refreshed)
 	}
 	cards := sampleCards(singleItem)
 	cards[firstIndex].RepositoryID = sampleID42
@@ -400,29 +491,18 @@ func TestReadmePersonalNoRelease(t *testing.T) {
 	if !tt.HasExactText(introSampleTitle) || mock.raw != sampleCount2 {
 		t.Fatal(mock.raw, tt.Texts())
 	}
-	click(t, tt, v.tr(keyIntroCN)())
-	tt.Frame()
-	click(t, tt, v.tr(keyIntroDefault)())
-	tt.Frame()
-	tt.Advance(time.Second)
-	if !tt.HasExactText(v.tr(keyIntroTranslate)()) || !tt.HasExactText(introSampleEnglish) {
+	if !tt.HasExactText(v.tr(keyIntroCN)()) || tt.HasExactText(v.tr(keyIntroEngine)()) || tt.HasExactText(v.tr(keyIntroTranslate)()) {
 		t.Fatal(tt.Texts())
 	}
+	click(t, tt, v.tr(keyIntroEN)())
+	tt.Frame()
+	tt.Advance(time.Second)
+	if tt.HasExactText(v.tr(keyIntroEngine)()) || tt.HasExactText(v.tr(keyIntroMicrosoft)()) || tt.HasExactText(v.tr(keyIntroTranslate)()) || !tt.HasExactText(introSampleEnglish) {
+		t.Fatal(tt.Texts())
+	}
+	menuPreview(t, tt, keyIntroLanguage)
 	if mock.calls != emptyCount {
 		t.Fatal(mock.calls)
-	}
-	click(t, tt, v.tr(keyIntroTranslate)())
-	tt.Frame()
-	tt.Advance(time.Second)
-	menuPreview(t, tt, keyIntroTranslation)
-	if mock.calls != singleItem || !tt.HasExactText(introTranslated) {
-		t.Fatal(mock.calls, tt.Texts())
-	}
-	click(t, tt, v.tr(keyIntroOriginal)())
-	tt.Frame()
-	tt.Advance(time.Second)
-	if !tt.HasExactText(introSampleEnglish) {
-		t.Fatal(tt.Texts())
 	}
 	if _, ok := tt.AccessNamed(introShot); !ok {
 		t.Fatal(tt.Texts())
@@ -550,9 +630,84 @@ func TestReadmeReadingWidth(t *testing.T) {
 	}
 }
 
+func TestReadmeLinkedEnglish(t *testing.T) {
+	tt, v := introFixture(t, introLinkedHeader+introParagraph+introSampleEnglish, &introMock{})
+	if tt.HasExactText(v.tr(keyIntroMicrosoft)()) || tt.HasExactText(v.tr(keyIntroTranslate)()) || !tt.HasExactText(v.tr(keyRefreshPage)()) {
+		t.Fatal(tt.Texts())
+	}
+	for _, key := range []string{keyIntroCN, keyIntroEN} {
+		if _, found := tt.AccessByRole(ui.RoleTab, v.tr(key)()); !found {
+			t.Fatal(key, tt.Texts())
+		}
+	}
+}
+
+func TestReadmeTranslationCancel(t *testing.T) {
+	mock := &introMock{}
+	tt, v := introFixture(t, introSampleEnglish, mock)
+	var work func()
+	v.background = func(job func()) { work = job }
+	click(t, tt, v.tr(keyIntroTranslate)())
+	tt.Advance(time.Second)
+	cancel, found := tt.AccessByRole(ui.RoleButton, v.tr(keyCancel)())
+	if work == nil || !found || cancel.Bounds.W > dip44 || tt.HasExactText(v.tr(keyIntroTranslate)()) {
+		t.Fatal(cancel, tt.Texts())
+	}
+	click(t, tt, v.tr(keyCancel)())
+	work()
+	tt.Advance(time.Second)
+	if mock.calls != emptyCount || !tt.HasExactText(introSampleEnglish) || !tt.HasExactText(v.tr(keyIntroTranslate)()) {
+		t.Fatal(mock.calls, tt.Texts())
+	}
+}
+
+func TestReadmeTranslationRefresh(t *testing.T) {
+	mock := &introMock{}
+	tt, v := introFixture(t, introSampleEnglish, mock)
+	if !tt.HasExactText(v.tr(keyIntroMicrosoft)()) {
+		t.Fatal(tt.Texts())
+	}
+	click(t, tt, v.tr(keyIntroTranslate)())
+	tt.Advance(time.Second)
+	menuPreview(t, tt, keyIntroTranslation)
+	click(t, tt, v.tr(keyRefreshPage)())
+	tt.Advance(time.Second)
+	if !tt.HasExactText(introTranslated) {
+		t.Fatal(tt.Texts())
+	}
+	click(t, tt, v.tr(keyIntroSource)())
+	tt.Advance(time.Second)
+	if !tt.HasExactText(introSampleEnglish) {
+		t.Fatal(tt.Texts())
+	}
+	click(t, tt, v.tr(keyIntroChineseText)())
+	tt.Advance(time.Second)
+	if !tt.HasExactText(introTranslated) || mock.calls != singleItem {
+		t.Fatal(mock.calls, tt.Texts())
+	}
+}
+
+func TestReadmeDownloadTable(t *testing.T) {
+	const (
+		lastColumn = "说明"
+		downloads  = "| 系统平台 | 架构 / 类型 | 安装包下载 | 说明 |\n| --- | --- | --- | --- |\n| **Windows 10 / 11** | x64 安装版 (Setup) | [`bettbox+-1.19.2.2-windows-amd64-setup.exe`](setup.exe) | 推荐 Windows 安装向导 |"
+	)
+	tt, _ := introFixture(t, introSampleEnglish+introParagraph+downloads, &introMock{})
+	for _, width := range []float32{testDIP1920, testDIP820} {
+		tt.Resize(width, testDIP1080)
+		tt.Frame()
+		tt.Advance(time.Second)
+		row, found := tt.Find(introSampleEnglish)
+		last, ok := tt.Find(lastColumn)
+		if !found || !ok || last.X+last.W > row.X+row.W || last.W <= dip0 {
+			t.Fatal(width, row, last, tt.Texts())
+		}
+	}
+}
+
 func TestReadmeHTMLGrid(t *testing.T) {
 	const grid = `<table>
-<tr><td><b>Download the latest version.</b><br>Read the instructions.</td><td><img src="picture.png" alt="Screenshot"></td></tr>
+<tr><td><b>Download the latest version.</b><br>Read the instructions.</td><td><a href="picture.png"><img src="picture.png" alt="Screenshot"></a></td></tr>
 <tr><td>Additional details</td><td>More information</td></tr>
 </table>`
 	tt, v := introFixture(t, grid, &introMock{})
@@ -564,7 +719,13 @@ func TestReadmeHTMLGrid(t *testing.T) {
 		}
 		table, ok := tt.AccessByRole(ui.RoleTable, emptyString)
 		picture, visible := tt.AccessNamed(introShot)
-		if !ok || !visible || !tt.HasText(label) || picture.Bounds.X < table.Bounds.Center().X || picture.Bounds.X+picture.Bounds.W > table.Bounds.X+table.Bounds.W {
+		pictures := emptyCount
+		for _, node := range tt.AccessAll() {
+			if node.Name == introShot && node.Role == ui.RoleButton {
+				pictures++
+			}
+		}
+		if !ok || !visible || pictures != singleItem || !tt.HasText(label) || picture.Bounds.X < table.Bounds.Center().X || picture.Bounds.X+picture.Bounds.W > table.Bounds.X+table.Bounds.W {
 			t.Fatal(table.Bounds, picture.Bounds, tt.Texts())
 		}
 	}
@@ -643,7 +804,7 @@ func TestReadmeMarketInspector(t *testing.T) {
 	v.app.GitHub.HTTP = releaseHTTPFunc(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Host == introRawHost {
 			requests++
-			return projectResponse(http.StatusOK, introSampleEnglish), nil
+			return projectResponse(http.StatusOK, introSampleEnglish+introParagraph+introLinkedHeader), nil
 		}
 		return projectResponse(http.StatusOK, fmt.Sprintf(introMarketParent, item.Package.Repository.NumericID(), marketRepo(item.Package))), nil
 	})
@@ -652,7 +813,7 @@ func TestReadmeMarketInspector(t *testing.T) {
 	tt.Frame()
 	click(t, tt, item.Package.Name)
 	tt.Advance(time.Second)
-	if requests != emptyCount || !tt.HasExactText(v.tr(keyIntroLoading)()) || tt.HasExactText(v.tr(keyDetailRead)()) {
+	if requests != emptyCount || !tt.HasExactText(v.tr(keyIntroLoading)()) {
 		t.Fatal(requests, tt.Texts())
 	}
 	// Leave the first inspector before its worker runs. Only the next one may publish.
@@ -660,7 +821,7 @@ func TestReadmeMarketInspector(t *testing.T) {
 	for _, job := range jobs {
 		job()
 	}
-	if requests != emptyCount || v.market.item.Peek() != nil {
+	if requests != singleItem || v.market.item.Peek() != nil || tt.HasExactText(introSampleEnglish) {
 		t.Fatal(requests, tt.Texts())
 	}
 	jobs = nil
@@ -672,6 +833,9 @@ func TestReadmeMarketInspector(t *testing.T) {
 		t.Fatal(requests, tt.Texts())
 	}
 	tt.Frame()
+	if !tt.HasExactText(v.tr(keyIntroEN)()) || tt.HasExactText(v.tr(keyIntroMicrosoft)()) || tt.HasExactText(v.tr(keyIntroTranslate)()) {
+		t.Fatal(tt.Texts())
+	}
 	menuPreview(t, tt, catalogDetail)
 	rect, found := tt.Find(introSampleEnglish)
 	if !found || rect.H <= dip0 {
@@ -722,9 +886,10 @@ func TestSharedDetailResponsive(t *testing.T) {
 	c.Latest.Assets = []github.Asset{{ID: sampleID1, Name: testWinX64Zip, Size: sampleBytes1234}}
 	v.cards.Set(cards)
 	tt.Frame()
-	click(t, tt, v.tr(keyDetailRead)())
+	v.inspecting.Set(appInspection{id: c.ID})
 	tt.Frame()
-	menuPreview(t, tt, keyDetailRead)
+	tt.Advance(time.Second)
+	menuPreview(t, tt, keyIntro)
 	for _, w := range []float32{testDIP1440, testDIP820, testDIP1440} {
 		tt.Resize(w, testDIP900)
 		tt.Frame()
@@ -772,7 +937,7 @@ func TestDetailOfflineIntroduction(t *testing.T) {
 	v.inspecting.Set(appInspection{id: v.cards.Peek()[firstIndex].ID})
 	tt.Frame()
 	tt.Advance(time.Second)
-	if requests != emptyCount || !tt.HasExactText(introSampleEnglish) || tt.HasExactText(v.tr(keyDetailRead)()) {
+	if requests != emptyCount || !tt.HasExactText(introSampleEnglish) || tt.HasExactText(v.tr(keyIntroLoading)()) {
 		t.Fatal(requests, tt.Texts())
 	}
 }

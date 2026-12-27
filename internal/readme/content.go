@@ -28,6 +28,7 @@ const (
 	Chinese
 	Traditional
 	Default
+	English
 )
 
 type Option struct {
@@ -115,6 +116,8 @@ func (b Book) Resolve(href string) string {
 const (
 	languagePunctuation = "-_. ()（）[]【】"
 	simplifications     = "zhcn zhhans cn 简体中文 中文简体 简体 simplifiedchinese chinesesimplified"
+	languageDivider     = "|"
+	englishCodes        = "en enus engb english 英文 英语"
 	genericChinese      = "zh 中文 chinese"
 	traditions          = "zhtw zhhk zhhant 繁體中文 繁体中文 中文繁體 中文繁体 繁體 traditionalchinese chinesetraditional"
 	readmeStem          = "readme"
@@ -122,7 +125,7 @@ const (
 )
 
 var languageCodes = map[Language][]string{
-	Simplified: strings.Fields(simplifications), Chinese: strings.Fields(genericChinese), Traditional: strings.Fields(traditions),
+	Simplified: strings.Fields(simplifications), Chinese: strings.Fields(genericChinese), Traditional: strings.Fields(traditions), English: strings.Fields(englishCodes),
 }
 
 func language(label string) Language {
@@ -168,6 +171,31 @@ func mostlyChinese(text string) bool {
 	return han >= minimumHan && han*majority > letters
 }
 
+// A language switcher often links only the alternate file, leaving
+// the current language as plain text, e.g. 简体中文 | English.
+func switcherLanguage(text string, alternatives []Option) Language {
+	fields := strings.Fields(text)
+	for i := one; i+one < len(fields); i++ {
+		if fields[i] != languageDivider {
+			continue
+		}
+		left, right := language(fields[i-one]), language(fields[i+one])
+		if left == Default || right == Default || left == right {
+			continue
+		}
+		linked := func(lang Language) bool {
+			return slices.ContainsFunc(alternatives, func(o Option) bool { return o.Lang == lang })
+		}
+		if linked(left) != linked(right) {
+			if linked(left) {
+				return right
+			}
+			return left
+		}
+	}
+	return Default
+}
+
 func discover(b Book, inspect Inspect, known []Option) []Option {
 	lang := languageFile(b.Path)
 	links, text := inspect(b.Text)
@@ -190,6 +218,9 @@ func discover(b Book, inspect Inspect, known []Option) []Option {
 		if tag != Default {
 			extra = append(extra, Option{Path: file, Lang: tag})
 		}
+	}
+	if lang == Default && len(extra) > first {
+		lang = switcherLanguage(text, extra)
 	}
 	if lang == Default && mostlyChinese(text) {
 		lang = Chinese

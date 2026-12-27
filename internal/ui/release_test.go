@@ -16,6 +16,7 @@ import (
 	"github.com/lifei6671/github-downloader/internal/downloader"
 	"github.com/lifei6671/github-downloader/internal/github"
 	"github.com/lifei6671/github-downloader/internal/library"
+	"github.com/lifei6671/github-downloader/internal/readme"
 	"github.com/lifei6671/github-downloader/internal/store"
 )
 
@@ -394,6 +395,21 @@ func TestAddAppAndReadReleaseAfterRestart(t *testing.T) {
 	if r, ok := tt.Find(added[firstIndex].Repo); !ok || r.Y < testDIP0 || r.Y > testDIP840 {
 		t.Fatal(msgNewAppWasNotRevealed, r)
 	}
+	// Persist both the release and the README before testing offline reopen.
+	a.GitHub.HTTP = releaseHTTPFunc(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case pathReposOR:
+			return projectResponse(http.StatusOK, jsonAddAppAndReadReleaseAfterRestartId101Full), nil
+		case introRestartPath:
+			return projectResponse(http.StatusOK, introSampleEnglish), nil
+		}
+		t.Errorf(msgUnexpectedRequest, req.URL)
+		return projectResponse(http.StatusNotFound, emptyString), nil
+	})
+	entry := added[firstIndex]
+	if _, err := a.Introductions.Load(v.ctx, readme.Request{Target: readme.Target{ID: entry.RepositoryID, Repo: entry.Repo}}, inspectIntro); err != nil {
+		t.Fatal(err)
+	}
 	if err := a.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -402,8 +418,8 @@ func TestAddAppAndReadReleaseAfterRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.GitHub.HTTP = releaseHTTPFunc(func(req *http.Request) (*http.Response, error) {
-		t.Fatalf(msgReadingTheLibraryWentOnlineS, req.URL)
-		return nil, nil
+		t.Errorf(msgReadingTheLibraryWentOnlineS, req.URL)
+		return projectResponse(http.StatusNotFound, emptyString), nil
 	})
 	cards, err := a.Library.Cards(v.ctx, a.Preferences().Library)
 	if err != nil || len(cards) != singleItem || len(cards[firstIndex].History) != emptyCount || !cards[firstIndex].Latest.Cached {
@@ -417,6 +433,9 @@ func TestAddAppAndReadReleaseAfterRestart(t *testing.T) {
 	}
 	for _, entry := range []string{keySeeVersions, keyAppDetails} {
 		click(t, tt, v.tr(entry)())
+		if entry == keyAppDetails && !tt.HasExactText(introSampleEnglish) {
+			t.Fatal(tt.Texts())
+		}
 		if entry == keySeeVersions && !tt.HasText(testWinX64Zip) {
 			t.Fatal(tt.Texts())
 		}
@@ -846,7 +865,8 @@ const (
 	fileAppSetup123Exe                                = "App-Setup-1.2.3.exe"
 	fileAppSetupExe                                   = "App-Setup.exe"
 	jsonAddAppAndReadReleaseAfterRestartId12Tag       = `{"id":12,"tag_name":"v2","body":"Cached changes","assets":[{"id":21,"name":"win-x64.zip","size":123,"browser_download_url":"https://github.com/o/r/releases/download/v2/win-x64.zip"}]}`
-	jsonAddAppAndReadReleaseAfterRestartId101Full     = `{"id":101,"full_name":"o/r"}`
+	introRestartPath                                  = "/o/r/main/README.md"
+	jsonAddAppAndReadReleaseAfterRestartId101Full     = `{"id":101,"full_name":"o/r","private":false,"default_branch":"main"}`
 	jsonAppReleasePickerTagNameOlder                  = `{"tag_name":"older/release","id":2,"prerelease":true,"published_at":"2024-12-01T12:00:00Z","body":"## Changes\n- Fixed export","assets":[{"id":7,"name":"win-x64.zip","size":123,"browser_download_url":"https://github.com/o/r/releases/download/older%2Frelease/win-x64.zip"}]}`
 	jsonAppReleasePickerTagNameV2                     = `{"tag_name":"v2","id":4}`
 	msgBackgroundRefreshReplacedTheChosenVersion      = "background refresh replaced the chosen version"

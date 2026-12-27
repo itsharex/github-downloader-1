@@ -15,11 +15,12 @@ import (
 const (
 	detailSidebarWidth = 340
 	// Radix Slate, steps 2 and 6.
+	detailBlueEdge     = "#8EC8F6"
+	detailBlueFill     = "#F0F7FF"
 	detailBaseLight    = "#F9F9FB"
 	detailBaseDark     = "#18191B"
 	detailEdgeLight    = "#D9D9E0"
 	detailEdgeDark     = "#363A3F"
-	keyDetailRead      = "detail_read"
 	keyDetailVersion   = "detail_version"
 	keyDetailInstaller = "detail_installer"
 	keyDetailFiles     = "detail_files"
@@ -31,6 +32,7 @@ const (
 var (
 	detailBase    = pair(detailBaseLight, detailBaseDark)
 	detailEdge    = pair(detailEdgeLight, detailEdgeDark)
+	detailToolbar = s.Of(s.Width(s.Fill), s.Shrink(dip0), s.Background(detailBase), s.Radius(dip16, dip16, dip0, dip0), s.Padding(dip14, dip20), hairline, s.BorderColor(detailEdge))
 	detailSurface = s.Of(hairline, s.BorderColor(detailEdge), s.Background(panelColor), s.Radius(dip16))
 	detailPanel   = s.Of(detailSurface, s.Overflow(s.Clip))
 	detailFlat    = s.Of(s.Shadow(s.BoxShadow{}), s.Pressed(s.Shadow(s.BoxShadow{})), s.FocusVisible(s.Shadow(s.BoxShadow{Inset: true, Spread: dip1, Color: s.Palette.Focus})))
@@ -54,7 +56,8 @@ type appDetail struct {
 	repo                               string
 	card                               func() *library.Card
 	version                            func() detailVersion
-	notes                              func() string
+	release                            func() github.Release
+	refreshNotes                       func()
 	canSubscribe                       func() bool
 	art, actions, status, files, extra func()
 	download                           func(github.Asset)
@@ -65,9 +68,9 @@ func (v *desktopShell) applicationDetail(d appDetail) {
 	v.detailHeader(d, wide)
 	v.detailTabs(d)
 	v.detailOverview(d, wide)
-	v.inspectorNotes(d.tab, d.notes, func() string { return d.version().tag })
+	v.detailNotes(d)
 	ui.Show(func() bool { return d.version().tag != emptyString }, func() {
-		ui.Column().Hidden(func() bool { return d.tab.Get() != keyReleaseAssets }).Style(pageFill, s.Gap(dip8)).Children(d.files)
+		ui.Column().Hidden(func() bool { return d.tab.Get() != keyReleaseAssets }).Style(pageFill, detailSurface).Children(d.files)
 	})
 }
 
@@ -110,7 +113,7 @@ func (v *desktopShell) detailTabs(d appDetail) {
 	type options struct{ notes, assets, sub bool }
 	ui.Row().Style(rowStyle, s.Shrink(dip0), s.Wrap(true)).Children(func() {
 		ui.DynamicOn(func() options {
-			return options{strings.TrimSpace(d.notes()) != emptyString, d.version().tag != emptyString, d.canSubscribe != nil && d.canSubscribe()}
+			return options{strings.TrimSpace(d.release().Body) != emptyString, d.version().tag != emptyString, d.canSubscribe != nil && d.canSubscribe()}
 		}, func(o options) {
 			keys := []string{keyAppDetails}
 			if o.notes {

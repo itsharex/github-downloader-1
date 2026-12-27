@@ -876,6 +876,23 @@ func TestMarketDetailScrollOverFiles(t *testing.T) {
 	menuPreview(t, tt, catalogDetail+hyphen+keyReleaseAssets)
 }
 
+func detailFilterIs(tt *ui.Tester, v *desktopShell, field, option string) bool {
+	info, ok := tt.AccessNamed(v.tr(field)())
+	return ok && info.Value == v.tr(option)()
+}
+
+func pickDetailFilter(t *testing.T, tt *ui.Tester, v *desktopShell, field, option string) {
+	t.Helper()
+	if detailFilterIs(tt, v, field, option) {
+		return
+	}
+	click(t, tt, v.tr(field)())
+	click(t, tt, v.tr(option)())
+	if !detailFilterIs(tt, v, field, option) {
+		t.Fatal(field, option, tt.Texts())
+	}
+}
+
 func TestMarketDetailTabs(t *testing.T) {
 	raw, err := os.ReadFile(catalogSample)
 	if err != nil {
@@ -897,41 +914,66 @@ func TestMarketDetailTabs(t *testing.T) {
 	}
 	v.market.view.Set(&app.CatalogView{Source: c.Source, Items: []app.CatalogItem{item}})
 	v.page.Set(pageMarket)
+	initial := snapshotRelease(&item)
+	initial.body = notesTestBody
+	initial.plan = &app.CatalogPlan{Tag: initial.tag, Provider: sourceOfficialAPI}
+	v.market.rememberRelease(&item, initial)
 	tt.Frame()
 	click(t, tt, item.Package.Name)
+	click(t, tt, v.tr(keyReleaseNotes)())
+	if tt.HasExactText(v.tr(subTab)()) || !tt.HasText(introSampleEnglish) || !tt.HasExactText(v.tr(keyNotesLink)()) {
+		t.Fatal(tt.Texts())
+	}
+	menuPreview(t, tt, keyReleaseNotes+hyphen+pageMarket)
 	click(t, tt, v.tr(keyReleaseAssets)())
 	showAll := func() {
 		t.Helper()
-		if !tt.Checked(v.tr(keyReleasePlatform)()) {
-			click(t, tt, v.tr(keyReleasePlatform)())
+		if !detailFilterIs(tt, v, keyRuleOS, keyReleasePlatform) {
+			pickDetailFilter(t, tt, v, keyRuleOS, keyReleasePlatform)
 		}
-		if !tt.Checked(v.tr(keyReleaseArch)()) {
-			click(t, tt, v.tr(keyReleaseArch)())
+		if !detailFilterIs(tt, v, keyRuleArch, keyReleaseArch) {
+			pickDetailFilter(t, tt, v, keyRuleArch, keyReleaseArch)
 		}
 	}
 	os, arch := catalog.Platform(runtime.GOOS), catalog.Architecture(runtime.GOARCH)
 	if (os == catalog.Windows && arch == catalog.X64) || (os == catalog.Linux && arch == catalog.ARM64) {
-		if !tt.Checked(v.tr(marketSystemKey(os))()) || !tt.Checked(v.tr(marketArchKey(arch))()) {
+		if !detailFilterIs(tt, v, keyRuleOS, marketSystemKey(os)) || !detailFilterIs(tt, v, keyRuleArch, marketArchKey(arch)) {
 			t.Fatal(tt.Texts())
 		}
-	} else if !tt.Checked(v.tr(keyReleasePlatform)()) || !tt.Checked(v.tr(keyReleaseArch)()) {
+	} else if !detailFilterIs(tt, v, keyRuleOS, keyReleasePlatform) || !detailFilterIs(tt, v, keyRuleArch, keyReleaseArch) {
 		t.Fatal(tt.Texts())
 	}
 	showAll()
-	if !tt.Checked(v.tr(keyReleasePlatform)()) || !tt.HasExactText(win) || !tt.HasExactText(testLinuxArm64) || !tt.HasExactText(testRustDeskUpdate) {
+	if !detailFilterIs(tt, v, keyRuleOS, keyReleasePlatform) || !tt.HasExactText(win) || !tt.HasExactText(testLinuxArm64) || !tt.HasExactText(testRustDeskUpdate) {
 		t.Fatal(tt.Texts())
 	}
 	if tt.HasText(removedMatchesZh) || tt.HasText(removedAllFilesZh) {
 		t.Fatal(tt.Texts())
 	}
-	click(t, tt, v.tr(keyReleaseAmd64)())
-	click(t, tt, v.tr(keyReleaseLinux)())
-	if x64, ok := tt.AccessNamed(v.tr(keyReleaseAmd64)()); !ok || !x64.Disabled || !tt.Checked(v.tr(keyReleaseArch)()) {
+	tt.Key(ui.Cmd, ui.KeyF)
+	tt.Frame()
+	tt.Type(testLinuxArm64)
+	tt.Frame()
+	if !tt.HasExactText(testLinuxArm64) || tt.HasExactText(win) {
+		t.Fatal(tt.Texts())
+	}
+	tt.Key(noModifiers, ui.KeyEscape)
+	tt.Frame()
+	if !tt.HasExactText(win) {
+		t.Fatal(tt.Texts())
+	}
+	pickDetailFilter(t, tt, v, keyRuleArch, keyReleaseAmd64)
+	pickDetailFilter(t, tt, v, keyRuleOS, keyReleaseLinux)
+	click(t, tt, v.tr(keyRuleArch)())
+	if x64, ok := tt.AccessNamed(v.tr(keyReleaseAmd64)()); !ok || !x64.Disabled || !detailFilterIs(tt, v, keyRuleArch, keyReleaseArch) {
 		t.Fatal(x64, tt.Texts())
 	}
+	tt.Key(noModifiers, ui.KeyEscape)
+	tt.Frame()
 	if !tt.HasExactText(testLinuxArm64) || tt.HasExactText(win) || !tt.HasExactText(catalogLinux+singleSpace+testTargetARM64) {
 		t.Fatal(tt.Texts())
 	}
+	click(t, tt, v.tr(keyMultiSelect)())
 	click(t, tt, testLinuxArm64)
 	if !tt.HasExactText(fmt.Sprintf(v.tr(keyMarketBulk)(), singleItem)) {
 		t.Fatal(tt.Texts())
@@ -941,12 +983,12 @@ func TestMarketDetailTabs(t *testing.T) {
 	if !tt.HasExactText(testLinuxArm64) || tt.HasExactText(testRustDeskUpdate) {
 		t.Fatal(tt.Texts())
 	}
-	click(t, tt, v.tr(keyReleasePlatform)())
-	click(t, tt, v.tr(keyReleaseArm64)())
+	pickDetailFilter(t, tt, v, keyRuleOS, keyReleasePlatform)
+	pickDetailFilter(t, tt, v, keyRuleArch, keyReleaseArm64)
 	if tt.HasExactText(win) || !tt.HasExactText(testLinuxArm64) {
 		t.Fatal(tt.Texts())
 	}
-	click(t, tt, v.tr(keyReleaseArch)())
+	pickDetailFilter(t, tt, v, keyRuleArch, keyReleaseArch)
 	if !tt.HasExactText(win) || !tt.HasExactText(testLinuxArm64) || !tt.HasExactText(testRustDeskUpdate) {
 		t.Fatal(tt.Texts())
 	}
@@ -994,18 +1036,13 @@ func TestMarketDetailTabs(t *testing.T) {
 	click(t, tt, v.tr(keyReleaseAssets)())
 	showAll()
 	menuPreview(t, tt, catalogDetail+hyphen+catalogSmall)
-	arm, ok := tt.Find(v.tr(keyReleaseArmv7)())
-	if !ok {
-		t.Fatal(keyReleaseArmv7)
-	}
-	tt.ClickAt(ui.Point{X: arm.X + arm.W + testDIP12, Y: arm.Center().Y})
-	tt.Frame()
+	pickDetailFilter(t, tt, v, keyRuleArch, keyReleaseOther)
 	tt.Resize(testDIP1500, testDIP900)
 	tt.Frame()
 	if !tt.HasExactText(testWasm) || tt.HasExactText(win) {
 		t.Fatal(tt.Texts())
 	}
-	click(t, tt, v.tr(keyReleaseAmd64)())
+	pickDetailFilter(t, tt, v, keyRuleArch, keyReleaseAmd64)
 	if !tt.HasExactText(win) {
 		t.Fatal(tt.Texts())
 	}
@@ -1192,15 +1229,15 @@ func TestMarketNativeAttachmentFilters(t *testing.T) {
 	tt.Frame()
 	click(t, tt, item.Package.Name)
 	click(t, tt, v.tr(keyReleaseAssets)())
-	if !tt.Checked(v.tr(marketSystemKey(os))()) || !tt.Checked(v.tr(marketArchKey(arch))()) ||
+	if !detailFilterIs(tt, v, keyRuleOS, marketSystemKey(os)) || !detailFilterIs(tt, v, keyRuleArch, marketArchKey(arch)) ||
 		!tt.HasExactText(local.Name) || tt.HasExactText(other.Name) || tt.HasExactText(alternate.Name) != (os == catalog.Mac) {
 		t.Error(tt.Texts())
 	}
-	click(t, tt, v.tr(keyReleaseAndroid)())
-	if !tt.Checked(v.tr(keyReleaseArch)()) || !tt.HasExactText(apkARM.Name) || !tt.HasExactText(apkX64.Name) {
+	pickDetailFilter(t, tt, v, keyRuleOS, keyReleaseAndroid)
+	if !detailFilterIs(tt, v, keyRuleArch, keyReleaseArch) || !tt.HasExactText(apkARM.Name) || !tt.HasExactText(apkX64.Name) {
 		t.Fatal(tt.Texts())
 	}
-	click(t, tt, v.tr(keyAndroidX64)())
+	pickDetailFilter(t, tt, v, keyRuleArch, keyAndroidX64)
 	if tt.HasExactText(apkARM.Name) || !tt.HasExactText(apkX64.Name) {
 		t.Fatal(tt.Texts())
 	}
@@ -1224,7 +1261,7 @@ func TestMarketNativeAttachmentFilters(t *testing.T) {
 		}
 	}
 	checkLocalFiles()
-	if !tt.Checked(v.tr(marketSystemKey(os))()) || !tt.Checked(v.tr(marketArchKey(arch))()) {
+	if !detailFilterIs(tt, v, keyRuleOS, marketSystemKey(os)) || !detailFilterIs(tt, v, keyRuleArch, marketArchKey(arch)) {
 		t.Fatal(tt.Texts())
 	}
 	click(t, tt, v.tr(keyMarketBack)())

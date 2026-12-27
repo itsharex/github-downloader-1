@@ -79,10 +79,11 @@ type binding struct {
 }
 type index struct {
 	binding
-	Default string
-	Options []Option
-	Checked time.Time
-	Missing bool
+	Default        string
+	Options        []Option
+	EnglishScanned bool
+	Checked        time.Time
+	Missing        bool
 }
 type Book struct {
 	Target

@@ -28,10 +28,43 @@ func (b *Book) use(p page) {
 	b.Checked = p.Checked
 }
 
+// Prepare captures the account and cache generation before the worker is
+// queued. A delayed read must not repopulate a cleared or revoked cache.
+func (s *Service) Prepare(req Request, inspect Inspect) func(context.Context, func(Book, bool)) error {
+	stamp := s.start(req.ID)
+	return func(ctx context.Context, publish func(Book, bool)) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !s.valid(req.ID, stamp) {
+			return ErrRevoked
+		}
+		cached, err := s.cached(ctx, req, stamp, inspect)
+		if err != nil {
+			return err
+		}
+		if cached.Text != empty {
+			publish(cached, !cached.Stale)
+			if !cached.Stale {
+				return nil
+			}
+		}
+		b, err := s.load(ctx, req, inspect, stamp)
+		if err != nil {
+			return err
+		}
+		publish(b, true)
+		return nil
+	}
+}
+
 // Cached returns a readable local copy immediately, including stale copies for
 // display during revalidation. It never authorizes external translation.
 func (s *Service) Cached(ctx context.Context, req Request) (Book, error) {
-	t := s.start(req.ID)
+	return s.cached(ctx, req, s.start(req.ID), nil)
+}
+
+func (s *Service) cached(ctx context.Context, req Request, t ticket, inspect Inspect) (Book, error) {
 	idx := s.index(req.Target)
 	if idx.ID == first {
 		return Book{}, nil
@@ -57,6 +90,22 @@ func (s *Service) Cached(ctx context.Context, req Request) (Book, error) {
 		}
 		b := Book{Target: req.Target, Ref: idx.Ref, Options: idx.Options, stamp: t, proof: new(atomic.Bool)}
 		b.use(p)
+		// Older indexes omitted English links. Recover them from the already
+		// validated default file without expiring the user's cached text.
+		if inspect != nil && !idx.EnglishScanned && p.Path == idx.Default && !req.Refresh {
+			for _, option := range discover(b, inspect, nil) {
+				if option.Path == b.Path && option.Lang != Default && idx.Options[i].Lang == Default {
+					idx.Options[i].Lang = option.Lang
+				}
+				if option.Lang == English && option.Path != b.Path {
+					idx.Options = append(idx.Options, option)
+				}
+			}
+			idx.Options = ordered(idx.Options, idx.Default)
+			b.Options = idx.Options
+			idx.EnglishScanned = true
+			s.put(ctx, b.ID, t, s.file(b.ID, metaKey, b.Repo), idx)
+		}
 		b.Stale = req.Refresh || time.Since(idx.Checked) >= fresh || time.Since(p.Checked) >= fresh || req.Path == empty && i != first
 		if !s.Valid(b) {
 			return Book{}, ErrRevoked
@@ -79,7 +128,10 @@ func (s *Service) parent(ctx context.Context, t Target, stamp ticket) (github.Re
 }
 
 func (s *Service) Load(ctx context.Context, req Request, inspect Inspect) (Book, error) {
-	stamp := s.start(req.ID)
+	return s.load(ctx, req, inspect, s.start(req.ID))
+}
+
+func (s *Service) load(ctx context.Context, req Request, inspect Inspect, stamp ticket) (Book, error) {
 	k := key(pageKey, number(req.ID), req.Repo, req.Path, strconv.FormatBool(req.Refresh), stamp.key())
 	return share(ctx, s, stamp, k, func(ctx context.Context) (Book, error) {
 		ctx, cancel := context.WithTimeout(ctx, visitTimeout)
@@ -122,6 +174,7 @@ func (s *Service) Load(ctx context.Context, req Request, inspect Inspect) (Book,
 			b.use(p)
 			idx.Default = b.Path
 			options = discover(b, inspect, idx.Options)
+			idx.EnglishScanned = true
 		} else if !missing(e) {
 			return Book{}, e
 		} else {

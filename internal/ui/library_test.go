@@ -437,18 +437,19 @@ func TestLibraryDetailsNativeAttachmentFilters(t *testing.T) {
 	tt.Frame()
 	click(t, tt, c.Repo)
 	click(t, tt, v.tr(keyReleaseAssets)())
+	menuPreview(t, tt, keyReleaseAssets+hyphen+pageLibrary)
 	if runtime.GOOS == systemDarwin {
-		if !tt.Checked(v.tr(keyReleaseDarwin)()) || !tt.Checked(v.tr(prefixRelease+runtime.GOARCH)()) ||
+		if !detailFilterIs(tt, v, keyRuleOS, keyReleaseDarwin) || !detailFilterIs(tt, v, keyRuleArch, prefixRelease+runtime.GOARCH) ||
 			!tt.HasText(downVidMac) || !tt.HasText(downVidMacZip) || tt.HasText(downVidWin) || tt.HasText(downVidLinux) ||
 			!tt.HasExactText(v.tr(keyReleaseSuggested)()) {
 			t.Fatal(tt.Texts())
 		}
 		menuPreview(t, tt, downVidPreview)
 	}
-	click(t, tt, v.tr(keyReleaseWindows)())
+	pickDetailFilter(t, tt, v, keyRuleOS, keyReleaseWindows)
 	click(t, tt, v.tr(keyAppDetails)())
 	click(t, tt, v.tr(keyReleaseAssets)())
-	if !tt.Checked(v.tr(keyReleaseWindows)()) || !tt.HasText(downVidWin) || tt.HasText(downVidMac) {
+	if !detailFilterIs(tt, v, keyRuleOS, keyReleaseWindows) || !tt.HasText(downVidWin) || tt.HasText(downVidMac) {
 		t.Fatal(tt.Texts())
 	}
 }
