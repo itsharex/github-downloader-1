@@ -82,11 +82,16 @@ internal object Downloads {
             check(rows.count == 1)
             val actual = ContentUris.withAppendedId(collection, rows.getLong(0))
             check(rows.getString(1) == PluginHost.context.packageName)
-            check(rows.getString(2).trimEnd('/') == folder.trimEnd('/'))
             check(rows.getString(6) == MediaStore.VOLUME_EXTERNAL_PRIMARY)
             val name = rows.getString(3)
             val pending = rows.getInt(4) == 1
             if (byName) check(pending && name == temporary) else check(actual == uri)
+            val path = rows.getString(2)
+            if (path.trimEnd('/') != folder.trimEnd('/')) {
+                check(!byName && !pending && path.isNotBlank())
+                // Report relocation without granting access to the new path.
+                return JSONObject().put("Moved", true)
+            }
             return JSONObject().put("URI", actual.toString()).put("Name", name)
                 .put("Pending", pending).put("Expires", rows.getLong(5))
         }

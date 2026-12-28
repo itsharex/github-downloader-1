@@ -195,7 +195,16 @@ func TestMediaMissingBeforeReleaseNeedsExplicitSave(t *testing.T) {
 	if err := e.RecoverMedia(ctx); !errors.Is(err, ErrMediaUnclear) {
 		t.Fatal(err)
 	}
-	f.row.Missing = true
+	// A relocated row is unavailable for sharing, but recovery must not
+	// treat it as permission to allocate a second public copy.
+	f.row = MediaEntry{Moved: true}
+	if err := e.RecoverMedia(ctx); !errors.Is(err, ErrMediaUnclear) {
+		t.Fatal(err)
+	}
+	if got := e.Tasks()[firstIndex].Media; !got.Review || got.URI != testPriorURI || got.Replaces != emptyString {
+		t.Fatal(got)
+	}
+	f.row = MediaEntry{Missing: true}
 	requireMedia(t, e.save(ctx, task))
 	requireMedia(t, e.RecoverMedia(ctx))
 	if f.inserts != emptyCount || e.Tasks()[firstIndex].Media.Replaces != testPriorURI {
@@ -388,6 +397,16 @@ func TestSavedMediaAfterClearRechecksContentBeforeShare(t *testing.T) {
 	f.row.Pending = true
 	check(ErrMediaUnclear)
 	f.row.Pending = false
+	original := f.row
+	f.row.Name = emptyString
+	check(ErrMediaUnclear)
+	f.row.Name = testAssetBin
+	check(ErrMediaMissing)
+	f.row.URI = testPriorURI
+	check(ErrMediaUnclear)
+	f.row = MediaEntry{Moved: true}
+	check(ErrMediaMissing)
+	f.row = original
 	requireMedia(t, os.WriteFile(f.path, make([]byte, len(testData)), privateFileMode))
 	check(ErrMediaMissing)
 	if err := e.CheckInstall(ctx, saved[firstIndex]); !errors.Is(err, ErrMediaMissing) {

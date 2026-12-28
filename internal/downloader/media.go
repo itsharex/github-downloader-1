@@ -63,12 +63,12 @@ type Publication struct {
 }
 
 type MediaEntry struct {
-	URI, Name        string
-	Pending, Missing bool
-	Expires          int64
-	FD               int
-	Available        uint64
-	Emulated         bool
+	URI, Name               string
+	Pending, Missing, Moved bool
+	Expires                 int64
+	FD                      int
+	Available               uint64
+	Emulated                bool
 }
 
 type MediaCall func(MediaAction, Publication) (MediaEntry, error)
@@ -540,11 +540,14 @@ func (e *Engine) CheckSaved(ctx context.Context, t Task, share bool) error {
 	if err != nil {
 		return ErrMediaUnclear
 	}
-	if row.Missing {
+	if row.Missing || row.Moved {
 		return ErrMediaMissing
 	}
-	if row.URI != t.Media.URI || row.Pending || row.Name != t.Media.Name {
+	if row.URI != t.Media.URI || row.Pending || row.Name == emptyString {
 		return ErrMediaUnclear
+	}
+	if row.Name != t.Media.Name {
+		return ErrMediaMissing
 	}
 	if err = e.mediaFile(ctx, t, false); err != nil {
 		if errors.Is(err, ErrPrivateCopy) {
