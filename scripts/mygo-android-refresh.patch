@@ -1,30 +1,30 @@
 --- a/ui/touch.go
 +++ b/ui/touch.go
-@@ -1032,1 +1032,7 @@
--		return xe.touch.drags&axis != 0
+@@ -1058,1 +1058,7 @@
+-		return xe.more.touch.drags&axis != 0
 +		if PullIndicator != nil && axis == panY {
 +			// The press delay can expire on the sheet before the list pans.
 +			if id, _ := f.panTarget(f.t.x0, f.t.y0, axis); id != 0 && f.pulls(id) && e.within(id, p) {
 +				return false
 +			}
 +		}
-+		return xe.touch.drags&axis != 0
-@@ -1366,1 +1372,7 @@
++		return xe.more.touch.drags&axis != 0
+@@ -1433,1 +1439,7 @@
 -		if f.pulls(id) && was[1] <= 0 && o.over[1] <= 0 && was[0] == 0 && o.over[0] == 0 {
 +		if PullIndicator != nil && f.pulls(id) && (was[1] < 0 || o.over[1] < 0) {
 +			// Move painting, hit testing and accessibility together.
-+			e.x(id).overY = min(0, o.over[1])
++			e.x(id).scrollOf().overY = min(0, o.over[1])
 +			e.moved++
 +			e.mark(id, dirtyAccess)
 +		}
 +		if f.pulls(id) && was[1] <= 0 && o.over[1] <= 0 && was[0] == 0 && o.over[0] == 0 {
-@@ -1367,1 +1379,1 @@
+@@ -1434,1 +1446,1 @@
 -			// The indicator alone moves.
 +			// No stretch layer is needed above the list.
-@@ -1577,1 +1589,1 @@
+@@ -1645,1 +1657,1 @@
 -		if o.over[1] < 0 && (f.refreshHold(id) != 0 || o.swipe.fading(now)) {
 +		if o.over[1] < 0 && (PullIndicator == nil || !f.e.reduceMotion) && (f.refreshHold(id) != 0 || o.swipe.fading(now)) {
-@@ -2013,1 +2025,6 @@
+@@ -2081,1 +2093,6 @@
 -	if overscrollKind == overscrollStretch {
 +	if PullIndicator != nil {
 +		box.H = pulled

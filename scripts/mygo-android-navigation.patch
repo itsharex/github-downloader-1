@@ -12,7 +12,21 @@
 +import com.google.android.material.motion.MotionUtils
  import com.google.android.material.shape.CornerFamily
  import com.google.android.material.shape.MaterialShapeDrawable
-@@ -67,4 +69,21 @@
+@@ -42,5 +44,12 @@
+ object Navigation {
+     /** A window's page in a stack: its toolbar, when it has one, over it. */
+-    class Page(val window: HostWindow, var toolbar: Bar?, val view: LinearLayout, var hideTabsWhenPushed: Boolean = false)
++    class Page(val window: HostWindow, var toolbar: Bar?, val view: LinearLayout, var hideTabsWhenPushed: Boolean = false) {
++        // All pages share an Activity. Removing the focused editor alone
++        // can leave its keyboard covering the destination.
++        fun hideIme() {
++            if (view.isShown && ViewCompat.getRootWindowInsets(view)?.isVisible(WindowInsetsCompat.Type.ime()) == true)
++                ViewCompat.getWindowInsetsController(view)?.hide(WindowInsetsCompat.Type.ime())
++        }
++    }
+
+     /**
+@@ -67,4 +76,21 @@
          var tabs: Tabs? = null
          var barAtRoot = ""
 +
@@ -34,39 +48,35 @@
 +        }
      }
 
-@@ -79,5 +98,4 @@
+@@ -79,5 +105,4 @@
              orientation = VERTICAL
              addView(content, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
 -            addView(bar, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
              bar.labelVisibilityMode = BottomNavigationView.LABEL_VISIBILITY_LABELED
              bar.setOnItemSelectedListener { item ->
-@@ -99,4 +117,5 @@
+@@ -93,4 +118,5 @@
+         fun select(i: Int) {
+             if (i !in stacks.indices) return
++            if (selected != i) stacks.getOrNull(selected)?.pages?.lastOrNull()?.hideIme()
+             selected = i
+             stacks[i].pages.lastOrNull()?.window?.let { tint(it) }
+@@ -99,4 +125,5 @@
              for (p in stacks[i].pages) p.window.reportSize()
              updateTabsVisibility(this)
 +            (stacks[i].pages.lastOrNull()?.window as? SurfaceWindow)?.awaitFirstFrame()
              HostImpl.updateBack() // the stack in front changed
          }
-@@ -118,5 +137,14 @@
-      */
-     private fun updateTabsVisibility(t: Tabs) {
--        val hide = t.stacks.getOrNull(t.selected)?.pages?.any { hidesTabs(it) } == true
-+        // Keep the bar in the last tab-bearing page. A full-screen push
-+        // then slides over the bar without resizing either SurfaceView.
-+        val pages = t.stacks.getOrNull(t.selected)?.pages ?: return
-+        val visible = pages.takeWhile { !it.hideTabsWhenPushed }
-+        val owner = visible.lastOrNull()?.view ?: return
-+        if (t.bar.parent !== owner) {
-+            (t.bar.parent as? ViewGroup)?.removeView(t.bar)
-+            owner.addView(t.bar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-+        }
-+        val hide = visible.any { hidesTabs(it) }
-         val visibility = if (hide) View.GONE else View.VISIBLE
-         if (t.bar.visibility != visibility) {
+@@ -254,4 +281,5 @@
+         if (at >= 0 && at < s.pages.size - 1) truncate(s, at + 1, false)
+         val below = s.pages.lastOrNull()
++        below?.hideIme()
+         val p = page(w, title, true).apply { hideTabsWhenPushed = hideTabs }
+         s.pages.add(p)
 @@ -261,9 +289,10 @@
          insetsChanged()
          tint(w)
 -        if (animated && s.width > 0) {
-+        if (animated && s.width > 0 && ValueAnimator.areAnimatorsEnabled()) {
++        if (animated && w !is SurfaceWindow && s.width > 0 && ValueAnimator.areAnimatorsEnabled()) {
              p.view.translationX = s.width.toFloat()
 -            p.view.animate().translationX(0f).setDuration(250).withEndAction { below?.view?.visibility = View.INVISIBLE }.start()
 -            below?.view?.animate()?.translationX(-s.width * 0.25f)?.setDuration(250)?.start()
@@ -76,22 +86,27 @@
 +            (w as? SurfaceWindow)?.awaitFirstFrame()
              below?.view?.visibility = View.INVISIBLE
          }
-@@ -279,6 +308,9 @@
+@@ -279,8 +308,12 @@
      private fun truncate(s: Stack, i: Int, animated: Boolean) {
          val gone = s.pages.subList(i, s.pages.size).toList()
++        gone.last().hideIme()
 +        // A quick system Back must cancel the push's pending hide action.
 +        for (page in gone) page.view.animate().cancel()
          s.pages.subList(i, s.pages.size).clear()
          val below = s.pages.lastOrNull()
 +        below?.view?.animate()?.cancel()
          below?.view?.visibility = View.VISIBLE
-         below?.view?.translationX = 0f
-@@ -288,9 +320,10 @@
+-        below?.view?.translationX = 0f
++        if (gone.last().view.scaleX == 1f) below?.view?.translationX = 0f
+         below?.window?.let { tint(it) }
+         s.tabs?.let { updateTabsVisibility(it) }
+@@ -288,9 +321,10 @@
              stacks.remove(p.window.id)
              val last = k == gone.size - 1
 -            if (animated && last && s.width > 0) {
-+            if (animated && last && s.width > 0 && ValueAnimator.areAnimatorsEnabled()) {
-                 below?.view?.translationX = -s.width * 0.25f
++            if (animated && last && (p.window !is SurfaceWindow || p.view.scaleX != 1f) && s.width > 0 && ValueAnimator.areAnimatorsEnabled()) {
+-                below?.view?.translationX = -s.width * 0.25f
++                if (p.view.scaleX == 1f) below?.view?.translationX = -s.width * 0.25f
 -                below?.view?.animate()?.translationX(0f)?.setDuration(220)?.start()
 -                p.view.animate().translationX(s.width.toFloat()).setDuration(220).withEndAction { s.removeView(p.view) }.start()
 +                below?.view?.let { s.slide(it, 0f, s.exitDuration).start() }
@@ -100,28 +115,74 @@
 +                if (last) (below?.window as? SurfaceWindow)?.awaitFirstFrame()
                  s.removeView(p.view)
              }
+@@ -302,2 +336,29 @@
++    // A pushed MyGo window owns a SurfaceView, not a Go Router. Reveal
++    // the prior surface without mutating the stack until Back commits.
++    fun previewBack(w: SurfaceWindow, phase: String, progress: Float): Boolean {
++        val stack = stacks[w.id] ?: return false
++        val current = stack.pages.lastOrNull() ?: return false
++        if (current.window !== w || stack.pages.size < 2 || w.backAvailable) return false
++        if (!ValueAnimator.areAnimatorsEnabled()) return false
++        val below = stack.pages[stack.pages.size - 2]
++        if (phase == "started") {
++            current.view.animate().cancel()
++            below.view.animate().cancel()
++            below.view.visibility = View.VISIBLE
++            (below.window as? SurfaceWindow)?.awaitFirstFrame()
++        }
++        if (phase == "cancelled") {
++            stack.slide(current.view, 0f, stack.exitDuration).scaleX(1f).scaleY(1f)
++                .withEndAction { below.view.visibility = View.INVISIBLE }.start()
++            stack.slide(below.view, -stack.width * 0.25f, stack.exitDuration).start()
++        } else {
++            current.view.translationX = stack.width * progress * 0.35f
++            current.view.scaleX = 1f - progress * 0.06f
++            current.view.scaleY = current.view.scaleX
++            below.view.translationX = -stack.width * 0.25f * (1f - progress)
++        }
++        return true
++    }
++
+     /** Whether the window in front can go off its stack. */
+     fun canPop(): Boolean {
+@@ -305,5 +366,5 @@
+             val s = when (val v = root.getChildAt(k)) {
+-                is Tabs -> v.stacks.getOrNull(v.selected)
++                is Tabs -> if (v.selected != 0) return true else v.stacks.getOrNull(v.selected)
+                 is Stack -> v
+                 else -> null
+             } ?: continue
+@@ -326,5 +387,10 @@
+                 return true
+             }
++            if (v is Tabs && v.selected != 0) {
++                v.select(0)
++                Go.send(Event.tabSelected(v.id, 0L))
++                return true
++            }
+             return false
+         }
+         return false
 --- a/internal/mobile/android/mygo/src/main/java/dev/mygo/SurfaceWindow.kt
 +++ b/internal/mobile/android/mygo/src/main/java/dev/mygo/SurfaceWindow.kt
-@@ -63,3 +63,4 @@
-             // Before the surface's own, which places it.
--            if (android.os.Build.VERSION.SDK_INT < 31) viewTreeObserver.addOnPreDrawListener(away)
-+            // Hidden tab surfaces also reappear over the selected tab on Android 13.
-+            viewTreeObserver.addOnPreDrawListener(away)
-         }
-@@ -83,4 +84,10 @@
-     private val away: android.view.ViewTreeObserver.OnPreDrawListener = android.view.ViewTreeObserver.OnPreDrawListener {
--        val x = if (box.isShown) 0f else 100_000f
--        if (surface.translationX != x) surface.translationX = x
-+        if (android.os.Build.VERSION.SDK_INT < 31) {
-+            val x = if (box.isShown) 0f else 100_000f
-+            if (surface.translationX != x) surface.translationX = x
-+        } else {
-+            // A hidden ancestor alone does not prevent surface recreation on resume.
-+            val visible = if (box.isShown) View.VISIBLE else View.INVISIBLE
-+            if (surface.visibility != visible) surface.visibility = visible
+@@ -64,2 +64,16 @@
+             if (android.os.Build.VERSION.SDK_INT < 31) viewTreeObserver.addOnPreDrawListener(away)
++            else syncSurface()
 +        }
-         true
-@@ -96,4 +103,20 @@
++
++        override fun onVisibilityChanged(changedView: View, visibility: Int) {
++            super.onVisibilityChanged(changedView, visibility)
++            if (android.os.Build.VERSION.SDK_INT >= 31 && isAttachedToWindow) syncSurface()
++        }
++
++        // Hidden ancestors alone can leave a SurfaceView visible on resume.
++        // Update before layout and first-frame synchronization. Recreating a
++        // surface during pre-draw can leave the new tab with an empty buffer.
++        private fun syncSurface() {
++            val next = if (isShown) View.VISIBLE else View.INVISIBLE
++            if (surface.visibility != next) surface.visibility = next
+         }
+@@ -96,4 +110,20 @@
      /** Whether Go presented a frame on the surface since it was made or resized (FirstFrame). */
      private var drawnOnSurface = false
 +
@@ -142,3 +203,31 @@
 +
      /**
       * What the SurfaceView waits for to show the window's draw with the
+--- a/internal/mobile/android/mygo/src/main/java/dev/mygo/HostImpl.kt
++++ b/internal/mobile/android/mygo/src/main/java/dev/mygo/HostImpl.kt
+@@ -214,6 +214,12 @@
+     /** Android's back: the window in front's page goes back, or the app takes it. */
+     fun back(): Boolean {
++        val w = front()
++        // DialogBase and full-screen previews take precedence over the stack.
++        if (w is SurfaceWindow && w.backAvailable) {
++            val reply = Go.ask(Event.backPressed(w.id))
++            if (reply != null && BackPressedReply(reply).handled) return true
++        }
+         if (Navigation.back()) return true
+-        val w = front() ?: return false
++        if (w == null || w is SurfaceWindow) return false
+         val r = Go.ask(Event.backPressed(w.id)) ?: return false
+         return BackPressedReply(r).handled
+--- a/internal/mobile/android/mygo/src/main/java/dev/mygo/MyGoActivity.kt
++++ b/internal/mobile/android/mygo/src/main/java/dev/mygo/MyGoActivity.kt
+@@ -36,5 +36,8 @@
+             // Predictive back: the page follows the gesture.
+             private fun gesture(phase: String, progress: Double) {
+-                (HostImpl.front() as? SurfaceWindow)?.let { Go.send(Event.backGesture(it.id, phase, progress)) }
++                val w = HostImpl.front() as? SurfaceWindow ?: return
++                if (!Navigation.previewBack(w, phase, progress.toFloat())) {
++                    Go.send(Event.backGesture(w.id, phase, progress))
++                }
+             }
+             override fun handleOnBackStarted(e: BackEventCompat) = gesture("started", 0.0)

@@ -41,7 +41,7 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y strace
           fi
-          CHECK_ANDROID_SQLITE=1 REGISTRY_SNAPSHOT_DIR="$PWD/build" ./scripts/build-android.sh build/android-m2
+          CHECK_MYGO_PATCHES=1 CHECK_ANDROID_SQLITE=1 REGISTRY_SNAPSHOT_DIR="$PWD/build" ./scripts/build-android.sh build/android-m2
           apk=$(echo build/android-m2/android/*.apk)
           apksigner verify --verbose "$apk"
           PATH="$tools:$PATH" python3 tests/android_page_size.py "$apk" build/registry-snapshot.zip
