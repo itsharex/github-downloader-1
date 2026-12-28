@@ -115,7 +115,7 @@
 +                if (last) (below?.window as? SurfaceWindow)?.awaitFirstFrame()
                  s.removeView(p.view)
              }
-@@ -302,2 +336,29 @@
+@@ -302,2 +336,34 @@
 +    // A pushed MyGo window owns a SurfaceView, not a Go Router. Reveal
 +    // the prior surface without mutating the stack until Back commits.
 +    fun previewBack(w: SurfaceWindow, phase: String, progress: Float): Boolean {
@@ -127,12 +127,17 @@
 +        if (phase == "started") {
 +            current.view.animate().cancel()
 +            below.view.animate().cancel()
++            // The recreated surface below would otherwise cover the moving page.
++            w.previewOnTop(true)
 +            below.view.visibility = View.VISIBLE
 +            (below.window as? SurfaceWindow)?.awaitFirstFrame()
 +        }
 +        if (phase == "cancelled") {
 +            stack.slide(current.view, 0f, stack.exitDuration).scaleX(1f).scaleY(1f)
-+                .withEndAction { below.view.visibility = View.INVISIBLE }.start()
++                .withEndAction {
++                    below.view.visibility = View.INVISIBLE
++                    w.previewOnTop(false)
++                }.start()
 +            stack.slide(below.view, -stack.width * 0.25f, stack.exitDuration).start()
 +        } else {
 +            current.view.translationX = stack.width * progress * 0.35f
@@ -145,14 +150,14 @@
 +
      /** Whether the window in front can go off its stack. */
      fun canPop(): Boolean {
-@@ -305,5 +366,5 @@
+@@ -305,5 +371,5 @@
              val s = when (val v = root.getChildAt(k)) {
 -                is Tabs -> v.stacks.getOrNull(v.selected)
 +                is Tabs -> if (v.selected != 0) return true else v.stacks.getOrNull(v.selected)
                  is Stack -> v
                  else -> null
              } ?: continue
-@@ -326,5 +387,10 @@
+@@ -326,5 +392,10 @@
                  return true
              }
 +            if (v is Tabs && v.selected != 0) {
@@ -182,9 +187,15 @@
 +            val next = if (isShown) View.VISIBLE else View.INVISIBLE
 +            if (surface.visibility != next) surface.visibility = next
          }
-@@ -96,4 +110,20 @@
+@@ -96,4 +110,26 @@
      /** Whether Go presented a frame on the surface since it was made or resized (FirstFrame). */
      private var drawnOnSurface = false
++
++    // Predictive Back runs on API 34+, where Android can change the
++    // Z order of an attached SurfaceView without recreating its buffer.
++    fun previewOnTop(on: Boolean) {
++        if (held.isEmpty()) surface.setZOrderOnTop(on)
++    }
 +
 +    // Like the Activity splash, hold an instant navigation until the new
 +    // surface presents its first buffer. Never wait on a hidden destination.

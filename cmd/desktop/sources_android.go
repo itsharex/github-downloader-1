@@ -65,7 +65,7 @@ func (p *phone) sourcesPage() {
 		}
 		p.group(labelAddCatalog, func() {
 			ui.Text(p.tr(labelSourceHint)).Style(muted, s.PaddingY(gap))
-			ui.TextInput(input).Label(p.tr(labelAddCatalog)).Placeholder(p.tr(labelAddress)).ReadOnly(busy.Get).Style(s.Width(s.Fill), s.MinHeight(touch))
+			ui.TextInput(input).Keyboard(ui.KeyboardURL).Capitalize(ui.CapitalizeNone).Autocorrect(false).Label(p.tr(labelAddCatalog)).Placeholder(p.tr(labelAddress)).ReadOnly(busy.Get).Style(s.Width(s.Fill), s.MinHeight(touch))
 			ui.Watch(input.Get, func(string, string) { preview.Set(nil) })
 			button(p.tr(labelSourcePreview)).Disabled(func() bool { return busy.Get() || strings.TrimSpace(input.Get()) == emptyString }).Style(s.Width(s.Fill)).OnClick(func() {
 				raw := strings.TrimSpace(input.Get())
@@ -179,7 +179,7 @@ func (p *phone) sourcePackages(source store.CatalogSource) {
 		busy, loaded := ui.NewSignal(true), ui.NewSignal(false)
 		items := ui.NewSignalFunc([]*marketEntry{}, nil)
 		limit := ui.NewSignal(marketPage)
-		ui.TextInput(query).Placeholder(p.tr(labelFind)).Label(p.tr(labelFind)).Style(s.Width(s.Fill), s.MinHeight(toolSize), s.Radius(pill), s.Background(panel))
+		ui.TextInput(query).Capitalize(ui.CapitalizeNone).Autocorrect(false).Placeholder(p.tr(labelFind)).Label(p.tr(labelFind)).Style(s.Width(s.Fill), s.MinHeight(toolSize), s.Radius(pill), s.Background(panel))
 		ui.Watch(query.Get, func(string, string) { limit.Set(marketPage) })
 		showLoading(busy.Get)
 		matches := func() []*marketEntry {

@@ -269,7 +269,7 @@ func (p *phone) shareAction(url string) {
 func (p *phone) addRepo() {
 	p.push(p.tr(labelAddRepo), func(ctx context.Context, w *mygo.Window) {
 		text := ui.NewSignal(emptyString)
-		ui.TextInput(text).Label(p.tr(labelAddress)).Placeholder(p.tr(labelAddress)).Style(s.MinHeight(touch), s.Width(s.Fill))
+		ui.TextInput(text).Keyboard(ui.KeyboardURL).Capitalize(ui.CapitalizeNone).Autocorrect(false).Label(p.tr(labelAddress)).Placeholder(p.tr(labelAddress)).Style(s.MinHeight(touch), s.Width(s.Fill))
 
 		busy := ui.NewSignal(false)
 		primary(func() string {
@@ -390,7 +390,7 @@ func (p *phone) library() {
 		ui.Show(hasApps, func() {
 			ui.Show(search.Get, func() {
 				ui.Row().Style(line, sectionEntrance(first)).Children(func() {
-					ui.TextInput(text).Placeholder(p.tr(labelLibrarySearch)).Label(p.tr(labelLibrarySearch)).Style(flex, s.MinHeight(toolSize), s.BorderWidth(first), s.Background(panel), s.Radius(pill), s.PaddingX(pad)).AutoFocus()
+					ui.TextInput(text).Capitalize(ui.CapitalizeNone).Autocorrect(false).Placeholder(p.tr(labelLibrarySearch)).Label(p.tr(labelLibrarySearch)).Style(flex, s.MinHeight(toolSize), s.BorderWidth(first), s.Background(panel), s.Radius(pill), s.PaddingX(pad)).AutoFocus()
 					p.tool(plusIcon, labelAddRepo, p.addRepo)
 				})
 			})

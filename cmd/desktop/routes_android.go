@@ -263,7 +263,7 @@ func (p *phone) channelPicker(on *ui.Signal[bool], mode *ui.Signal[app.MobileCha
 	})
 	ui.Column().Style(s.Width(s.Fill), s.Gap(segmentInset), s.MarginTop(segmentInset)).Children(func() {
 		ui.Text(p.tr(labelPrefixAddress)).Style(settingHint, s.FontWeight(s.Medium), s.LineHeight(apkMonoLine), s.PaddingX(segmentInset))
-		ui.TextInput(input).OnSubmit(finish).Label(p.tr(labelPrefixAddress)).Placeholder(prefixExample).
+		ui.TextInput(input).Keyboard(ui.KeyboardURL).Capitalize(ui.CapitalizeNone).Autocorrect(false).OnSubmit(finish).Label(p.tr(labelPrefixAddress)).Placeholder(prefixExample).
 			ReadOnly(func() bool { return !on.Get() || mode.Get() != app.PrefixChannel }).
 			Style(s.Width(s.Fill), s.MinHeight(channelAddressHeight), s.HitSlopY((touch-channelAddressHeight)/twoLines),
 				s.PaddingY(smallGap), s.PaddingX(gap), s.Radius(gap), s.Background(panel),
@@ -417,13 +417,13 @@ func (p *phone) proxyPage() {
 		p.group(labelProxy, func() {
 			p.setting(diagnosticIcon, labelEnableProxy, nil, nil, enabled)
 			settingDivider()
-			ui.TextInput(address).OnSubmit(finish).ReadOnly(busy.Get).Label(p.tr(labelProxy)).Placeholder(proxyExample).Style(s.Width(s.Fill), s.MinHeight(touch), s.Radius(addressRadius)).OnFocusLeave(finish)
+			ui.TextInput(address).Keyboard(ui.KeyboardURL).Capitalize(ui.CapitalizeNone).Autocorrect(false).OnSubmit(finish).ReadOnly(busy.Get).Label(p.tr(labelProxy)).Placeholder(proxyExample).Style(s.Width(s.Fill), s.MinHeight(touch), s.Radius(addressRadius)).OnFocusLeave(finish)
 			ui.Text(p.tr(labelProxyHint)).Style(muted, s.PaddingY(gap))
 			settingDivider()
 			p.setting(shieldIcon, labelAuthenticate, nil, nil, auth)
 			ui.Show(auth.Get, func() {
 				ui.Column().Style(s.Width(s.Fill)).OnFocusLeave(finish).Children(func() {
-					ui.TextInput(username).ReadOnly(busy.Get).Label(p.tr(labelUser)).Placeholder(p.tr(labelUser)).Style(s.Width(s.Fill), s.MinHeight(touch))
+					ui.TextInput(username).Capitalize(ui.CapitalizeNone).Autocorrect(false).ReadOnly(busy.Get).Label(p.tr(labelUser)).Placeholder(p.tr(labelUser)).Style(s.Width(s.Fill), s.MinHeight(touch))
 					ui.TextInput(password).OnSubmit(finish).Password(true).ReadOnly(busy.Get).Label(p.tr(labelPassword)).Placeholder(p.tr(labelPassword)).Style(s.Width(s.Fill), s.MinHeight(touch))
 				})
 				ui.Text(p.tr(labelAuthHint)).Style(muted, s.PaddingY(gap))

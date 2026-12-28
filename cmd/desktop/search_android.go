@@ -95,7 +95,8 @@ func (p *phone) searchHeader(query *ui.Signal[string], remote bool, back func())
 				view.Blur()
 				p.search(query.Get())
 			}
-			field := ui.TextInput(query).Search().Placeholder(p.tr(labelSearchHint)).OnSubmit(submit)
+			field := ui.TextInput(query).Search().Keyboard(ui.KeyboardSearch).ReturnKey(ui.ReturnSearch).
+				Capitalize(ui.CapitalizeNone).Autocorrect(false).Placeholder(p.tr(labelSearchHint)).OnSubmit(submit)
 			ui.Watch(query.Get, func(string, string) { view.CloseToast(labelSearchRequired) })
 			field.Label(p.tr(labelSearchHint)).FocusRing(false).Style(flex, s.MinHeight(pill), s.Padding(first), s.Background(s.Transparent), s.BorderWidth(first), settingTitle, s.HitSlopY(apkGapSM))
 			if query.Peek() == emptyString {

@@ -312,7 +312,11 @@ func (p *phone) mobileTheme(w *mygo.Window) {
 	ui.ToastViewportBase(func(v ui.Element) {
 		// Toast layers cover the full surface, including the keyboard inset.
 		v.Style(s.Position(s.Absolute), s.Bottom(func() float32 {
-			return max(toastBottom, safe.Get().Bottom+gap)
+			bottom := safe.Get().Bottom
+			if bottom <= navReserve {
+				return bottom + toastBottom
+			}
+			return bottom + gap
 		}), s.Left(pad), s.Right(pad), s.Align(s.Center), s.Gap(apkGapSM))
 	}, func(t ui.ToastParts) {
 		t.Root.Style(toastMotion, s.Width(s.Fill), s.MaxWidth(pageMax), s.Padding(pad), s.Radius(radius), s.Background(ink)).Children(func() {

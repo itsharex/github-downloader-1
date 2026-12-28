@@ -35,7 +35,7 @@ patch -s -F 0 -d "$stage/mygo" -p1 < scripts/mygo-android-navigation.patch
 patch -s -F 0 -d "$stage/mygo" -p1 < scripts/mygo-android-press.patch
 # The app's tests use the unmodified module. Exercise the patched UI here.
 if [ "${CHECK_MYGO_PATCHES:-}" = 1 ]; then
-    go test -C "$stage/mygo" ./ui -count=1 -run '^Test(InlineRefreshInSheet|AndroidQuickTapPaint|AndroidRetapOpensKeyboard|AndroidFieldAboveKeyboard)$'
+    go test -C "$stage/mygo" ./ui -count=1 -run '^Test(InlineRefreshInSheet|AndroidQuickTapPaint|AndroidDialogBackCancel|RouterBeforeNavigateAllSources|AndroidRetapOpensKeyboard|AndroidFieldAboveKeyboard)$'
 fi
 go build -C "$stage/mygo" -o "$stage/mygo-android" ./cmd/mygo
 (cd "$stage" && go mod edit -replace=github.com/egoist/mygo=./mygo)

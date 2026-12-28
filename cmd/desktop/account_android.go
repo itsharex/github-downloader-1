@@ -94,7 +94,7 @@ func (p *phone) account() {
 
 		ui.Show(func() bool { return state.Get().Active }, func() { button(p.tr(labelMyStars)).Disabled(busy.Get).OnClick(func() { p.stars(emptyString, true) }) })
 		user := ui.NewSignal(emptyString)
-		ui.TextInput(user).Label(p.tr(labelPublicName)).Placeholder(p.tr(labelPublicName)).Style(s.Width(s.Fill), s.MinHeight(touch))
+		ui.TextInput(user).Capitalize(ui.CapitalizeNone).Autocorrect(false).Label(p.tr(labelPublicName)).Placeholder(p.tr(labelPublicName)).Style(s.Width(s.Fill), s.MinHeight(touch))
 		primary(p.tr(labelStars)).Disabled(func() bool { return busy.Get() || strings.TrimSpace(user.Get()) == emptyString }).OnClick(func() {
 			name, err := github.StarUser(user.Get())
 			if err != nil {
