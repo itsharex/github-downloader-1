@@ -78,6 +78,7 @@
 | 2026-12-26 | [Android M3 更新增强与手机界面](2026-12-26-android-m3.md) | 安装版本、偏好与批量、订阅、账号和提醒，模拟器部分通过，真机保留 |
 | 2026-12-26 | [Android M4 按需扩展](2026-12-26-android-m4.md) | 应用代理、第三方通道、软件源、诊断、平板双栏与排序，模拟器部分通过，真机保留 |
 | 2026-12-26 | [Android M4 后回归](2026-12-26-android-regression.md) | 510 调试包、安装录屏、16 KB 页、深色与大字号、媒体库冲突后防重复公开，真机仅验证 507 安装启动 |
+| 2026-12-27 | [README 与更新日志离线翻译技术方案](2026-12-27-offline-translation.md) | 首轮评审修订稿。优先评估技术文档英译中准确性，覆盖 Foxlet、ML Kit 与桌面 Bergamot 的对照方法。Android 真机性能和内存待验 |
 
 ### 设计入口
 
@@ -85,7 +86,7 @@
 | --- | --- |
 | [桌面设计基准](../DESIGN.md) | UI 开发入口，确定视觉来源和导航结构 |
 | [桌面端 Stitch 界面索引](design/README.md) | 44 组桌面稿，含共用详情、更新日志、发行附件和我的应用自动下载，按主题和状态查阅 PNG 与 HTML |
-| [Android 界面原型](design/android/README.md) | 16 组液态玻璃风格手机截图与 HTML 源码，按功能和状态分类 |
+| [Android 界面原型](design/android/README.md) | 35 组手机截图与 HTML 源码，涵盖商城、搜索、详情、翻译和下载等状态，附[页面交互规范](design/android/gittrove.md) |
 
 ## 设计状态
 

@@ -234,21 +234,25 @@
     <!-- Persistent Split Liquid Glass Bottom Navigation -->
     <nav aria-label="全局导航" class="fixed bottom-0 left-0 right-0 max-w-md mx-auto z-30 px-4 pb-1.5 pointer-events-none">
       <div class="flex items-center gap-2.5">
-        <div class="pointer-events-auto flex-1 rounded-full glass-strong p-1.5 grid grid-cols-3 gap-1">
+        <div class="pointer-events-auto flex-1 rounded-full glass-strong p-1 grid grid-cols-4 gap-0.5">
           <a id="nav-store" href="../app-store/home-light.html" aria-current="page" class="h-12 rounded-full glass-pill-active text-cobalt flex flex-col items-center justify-center gap-0.5">
-            <i class="ri-store-2-fill text-[18px]" aria-hidden="true"></i>
-            <span class="text-[11px] font-semibold">应用商城</span>
+            <i class="ri-store-2-fill text-[17px]" aria-hidden="true"></i>
+            <span class="text-[10.5px] font-semibold whitespace-nowrap">应用商城</span>
+          </a>
+          <a id="nav-search" href="../search/home-light.html" class="h-12 rounded-full text-ink-muted hover:text-ink hover:bg-white/40 flex flex-col items-center justify-center gap-0.5 transition-colors">
+            <i class="ri-search-2-line text-[17px]" aria-hidden="true"></i>
+            <span class="text-[10.5px] font-medium whitespace-nowrap">搜索</span>
           </a>
           <a id="nav-my-apps" href="../my-apps/list-light.html" class="h-12 rounded-full text-ink-muted hover:text-ink hover:bg-white/40 flex flex-col items-center justify-center gap-0.5 transition-colors">
-            <i class="ri-apps-2-line text-[18px]" aria-hidden="true"></i>
-            <span class="text-[11px] font-medium">我的应用</span>
+            <i class="ri-apps-2-line text-[17px]" aria-hidden="true"></i>
+            <span class="text-[10.5px] font-medium whitespace-nowrap">我的应用</span>
           </a>
           <a id="nav-downloads" href="../downloads/manager-light.html" class="h-12 rounded-full text-ink-muted hover:text-ink hover:bg-white/40 flex flex-col items-center justify-center gap-0.5 transition-colors">
             <span class="relative inline-flex">
-              <i class="ri-download-2-line text-[18px]" aria-hidden="true"></i>
+              <i class="ri-download-2-line text-[17px]" aria-hidden="true"></i>
               <span class="absolute -top-0.5 -right-2.5 min-w-4 h-4 px-1 rounded-full bg-cobalt text-white text-[10px] leading-4 text-center tabular-nums font-semibold">1</span>
             </span>
-            <span class="text-[11px] font-medium">下载</span>
+            <span class="text-[10.5px] font-medium whitespace-nowrap">下载</span>
           </a>
         </div>
         <a href="../settings/general-light.html" aria-label="设置" class="pointer-events-auto w-[60px] h-[60px] shrink-0 rounded-full glass-strong text-ink-muted hover:text-cobalt flex flex-col items-center justify-center gap-0.5 transition-colors">
@@ -272,6 +276,7 @@
 
       const tabs = {
         store: { el: document.getElementById('nav-store'), fill: 'ri-store-2-fill', line: 'ri-store-2-line' },
+        search: { el: document.getElementById('nav-search'), fill: 'ri-search-2-line', line: 'ri-search-2-line' },
         'my-apps': { el: document.getElementById('nav-my-apps'), fill: 'ri-apps-2-fill', line: 'ri-apps-2-line' },
         downloads: { el: document.getElementById('nav-downloads'), fill: 'ri-download-2-fill', line: 'ri-download-2-line' }
       };
@@ -283,13 +288,13 @@
         if (key === activeKey) {
           cfg.el.setAttribute('aria-current', 'page');
           cfg.el.className = 'h-12 rounded-full glass-pill-active text-cobalt flex flex-col items-center justify-center gap-0.5';
-          if (icon) icon.className = cfg.fill + ' text-[18px]';
-          if (label) label.className = 'text-[11px] font-semibold';
+          if (icon) icon.className = cfg.fill + ' text-[17px]';
+          if (label) label.className = 'text-[10.5px] font-semibold whitespace-nowrap';
         } else {
           cfg.el.removeAttribute('aria-current');
           cfg.el.className = 'h-12 rounded-full text-ink-muted hover:text-ink hover:bg-white/40 flex flex-col items-center justify-center gap-0.5 transition-colors';
-          if (icon) icon.className = cfg.line + ' text-[18px]';
-          if (label) label.className = 'text-[11px] font-medium';
+          if (icon) icon.className = cfg.line + ' text-[17px]';
+          if (label) label.className = 'text-[10.5px] font-medium whitespace-nowrap';
         }
       });
     })();

@@ -1,0 +1,258 @@
+<!DOCTYPE html><html lang="zh-CN"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>搜索 · 分类浏览结果（液态玻璃）— GitTrove</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            cobalt: {
+              DEFAULT: '#004BC3',
+              bright: '#1D63ED',
+              tint: '#EBF2FF',
+              ink: '#003A9B',
+            },
+            ink: {
+              DEFAULT: '#12151C',
+              muted: '#495264',
+              subtle: '#586174',
+            },
+            frame: '#E8EDF7',
+          },
+          fontFamily: {
+            sans: ['"Noto Sans SC"', 'system-ui', 'sans-serif'],
+            mono: ['"Spline Sans Mono"', 'monospace'],
+          }
+        }
+      }
+    };
+  </script>
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Spline+Sans+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+  <link href="https://cdn.jsdelivr.net/npm/remixicon@4.5.0/fonts/remixicon.css" rel="stylesheet">
+  <style>
+    [hidden] { display: none !important; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+    .ambient-canvas {
+      background-color: #F7F9FC;
+      background-image:
+        radial-gradient(circle at 14% 10%, rgba(218, 232, 255, 0.56) 0%, rgba(218, 232, 255, 0) 48%),
+        radial-gradient(circle at 86% 16%, rgba(233, 228, 253, 0.46) 0%, rgba(233, 228, 253, 0) 44%),
+        radial-gradient(circle at 80% 78%, rgba(220, 235, 255, 0.42) 0%, rgba(220, 235, 255, 0) 48%),
+        linear-gradient(180deg, #FAFBFD 0%, #F5F8FE 50%, #F7F6FC 100%);
+    }
+
+    .glass-light {
+      background: linear-gradient(155deg, rgba(255, 255, 255, 0.74) 0%, rgba(255, 255, 255, 0.56) 100%);
+      border: 1px solid rgba(255, 255, 255, 0.92);
+      box-shadow: 0 6px 18px -10px rgba(20, 42, 95, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.98);
+    }
+
+    .glass-strong {
+      background: linear-gradient(165deg, rgba(255, 255, 255, 0.72) 0%, rgba(246, 249, 255, 0.58) 100%);
+      -webkit-backdrop-filter: blur(24px) saturate(175%);
+      backdrop-filter: blur(24px) saturate(175%);
+      border: 1px solid rgba(255, 255, 255, 0.88);
+      box-shadow: 0 8px 22px -10px rgba(18, 40, 95, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.98);
+    }
+
+    .glass-pill-active {
+      background: linear-gradient(180deg, rgba(29, 99, 237, 0.13) 0%, rgba(0, 75, 195, 0.09) 100%);
+      border: 1px solid rgba(0, 75, 195, 0.12);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.75);
+    }
+  </style>
+</head>
+<body class="bg-frame text-ink font-sans antialiased">
+  <div class="min-h-[884px] h-[884px] max-w-md mx-auto ambient-canvas flex flex-col relative overflow-hidden" data-stitch-vh="min-h-[884px]===min-h-screen|||h-[884px]===h-screen">
+    <!-- Android Status Bar -->
+    <div class="h-7 px-4 flex items-center justify-between text-ink-muted shrink-0">
+      <span class="font-medium text-[12px] tabular-nums">9:41</span>
+      <div class="flex items-center gap-1.5 text-[13px]">
+        <i class="ri-bar-chart-2-fill" aria-hidden="true"></i>
+        <i class="ri-wifi-line" aria-hidden="true"></i>
+        <i class="ri-battery-fill" aria-hidden="true"></i>
+      </div>
+    </div>
+
+    <!-- Category Browse Header with Back to Category Grid -->
+    <header class="px-4 pt-2 pb-2.5 shrink-0 z-20 flex items-center justify-between gap-2">
+      <div class="flex items-center gap-2.5 min-w-0">
+        <a href="home-light.html#categories" aria-label="返回分类浏览" class="w-9 h-9 rounded-full glass-light flex items-center justify-center text-ink-muted hover:text-ink shrink-0">
+          <i class="ri-arrow-left-line text-[18px]" aria-hidden="true"></i>
+        </a>
+        <div class="flex items-center gap-2 min-w-0">
+          <span class="w-7 h-7 rounded-lg bg-teal-500/10 text-teal-700 flex items-center justify-center shrink-0">
+            <i class="ri-flashlight-line text-[15px]" aria-hidden="true"></i>
+          </span>
+          <h1 class="text-[18px] font-bold tracking-tight text-ink truncate">效率工具</h1>
+        </div>
+      </div>
+      <a href="focused-light.html" aria-label="在当前分类中搜索" class="w-9 h-9 rounded-full glass-light flex items-center justify-center text-ink-muted hover:text-cobalt shrink-0">
+        <i class="ri-search-line text-[16px]" aria-hidden="true"></i>
+      </a>
+    </header>
+
+    <!-- Category App Grid -->
+    <main class="flex-1 overflow-y-auto no-scrollbar px-4 pb-28 flex flex-col gap-3">
+      <div class="flex items-center justify-between pt-0.5">
+        <span class="text-[12px] text-ink-subtle tabular-nums">共 4 款应用</span>
+        <div class="flex items-center gap-2.5 text-[12px]">
+          <button type="button" class="font-semibold text-cobalt">最近更新</button>
+          <button type="button" class="font-medium text-ink-subtle hover:text-ink">最近收录</button>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-2 gap-x-3 gap-y-3.5">
+        <!-- 1. Breezy Weather -->
+        <article class="rounded-2xl glass-light p-3.5 flex flex-col justify-between gap-2.5">
+          <div class="flex items-center justify-between">
+            <a href="../app-detail/overview-light.html?from=search" class="shrink-0">
+              <svg class="w-11 h-11 rounded-xl shadow-xs" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+                <rect width="48" height="48" rx="12" fill="#3B82F6"></rect>
+                <circle cx="31" cy="17" r="7" fill="#FBBF24"></circle>
+                <path d="M14 33h19a6 6 0 0 0 1-11.9A8.5 8.5 0 0 0 17.5 20a6.5 6.5 0 0 0-3.5 13Z" fill="#FFFFFF"></path>
+              </svg>
+            </a>
+            <button type="button" aria-label="已加入我的应用" class="w-9 h-9 -mr-1 rounded-full flex items-center justify-center text-cobalt">
+              <i class="ri-check-line text-[18px]" aria-hidden="true"></i>
+            </button>
+          </div>
+          <a href="../app-detail/overview-light.html?from=search" class="flex flex-col gap-1">
+            <h2 class="text-[15px] font-medium text-ink leading-snug line-clamp-1">Breezy Weather</h2>
+            <p class="text-[12px] text-ink-muted leading-relaxed line-clamp-2 min-h-[2.6em]">多数据源开源天气，支持桌面微件与稳定省电。</p>
+          </a>
+          <div class="flex items-center justify-between gap-2 pt-2 border-t border-slate-200/50">
+            <span class="font-mono text-[12px] text-ink-subtle tabular-nums truncate">v5.2.9</span>
+            <a href="../app-detail/apk-selector-light.html" class="h-8 px-3 rounded-lg bg-cobalt-tint/90 text-cobalt-ink text-[12px] font-semibold inline-flex items-center gap-1 shrink-0 hover:bg-cobalt hover:text-white transition-colors">
+              <i class="ri-download-2-line text-[13px]" aria-hidden="true"></i>
+              <span>下载</span>
+            </a>
+          </div>
+        </article>
+
+        <!-- 2. Obtainium -->
+        <article class="rounded-2xl glass-light p-3.5 flex flex-col justify-between gap-2.5">
+          <div class="flex items-center justify-between">
+            <a href="../app-detail/overview-light.html?from=search" class="shrink-0">
+              <svg class="w-11 h-11 rounded-xl shadow-xs" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+                <rect width="48" height="48" rx="12" fill="#4F46E5"></rect>
+                <rect x="14" y="14" width="20" height="20" rx="5" stroke="#FFFFFF" stroke-width="2.5"></rect>
+                <path d="M24 29V19m0 0-4.5 4.5M24 19l4.5 4.5" stroke="#FFFFFF" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"></path>
+              </svg>
+            </a>
+            <button type="button" aria-label="加入我的应用" class="w-9 h-9 -mr-1 rounded-full flex items-center justify-center text-ink-subtle hover:text-cobalt">
+              <i class="ri-add-line text-[18px]" aria-hidden="true"></i>
+            </button>
+          </div>
+          <a href="../app-detail/overview-light.html?from=search" class="flex flex-col gap-1">
+            <h2 class="text-[15px] font-medium text-ink leading-snug line-clamp-1">Obtainium</h2>
+            <p class="text-[12px] text-ink-muted leading-relaxed line-clamp-2 min-h-[2.6em]">直接追踪开源仓库发行版更新的应用管理工具。</p>
+          </a>
+          <div class="flex items-center justify-between gap-2 pt-2 border-t border-slate-200/50">
+            <span class="font-mono text-[12px] text-ink-subtle tabular-nums truncate">v1.1.35</span>
+            <a href="../downloads/task-detail-light.html" class="h-8 px-3 rounded-lg bg-cobalt-tint/90 text-cobalt-ink text-[12px] font-semibold inline-flex items-center gap-1 shrink-0 hover:bg-cobalt hover:text-white transition-colors">
+              <i class="ri-download-2-line text-[13px]" aria-hidden="true"></i>
+              <span>下载</span>
+            </a>
+          </div>
+        </article>
+
+        <!-- 3. LocalSend -->
+        <article class="rounded-2xl glass-light p-3.5 flex flex-col justify-between gap-2.5">
+          <div class="flex items-center justify-between">
+            <a href="../app-detail/overview-light.html?from=search" class="shrink-0">
+              <svg class="w-11 h-11 rounded-xl shadow-xs" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+                <rect width="48" height="48" rx="12" fill="#0F766E"></rect>
+                <circle cx="24" cy="24" r="14" stroke="#99F6E4" stroke-width="2" stroke-opacity="0.5"></circle>
+                <circle cx="24" cy="24" r="8" stroke="#99F6E4" stroke-width="2"></circle>
+                <circle cx="24" cy="24" r="3" fill="#FFFFFF"></circle>
+              </svg>
+            </a>
+            <button type="button" aria-label="加入我的应用" class="w-9 h-9 -mr-1 rounded-full flex items-center justify-center text-ink-subtle hover:text-cobalt">
+              <i class="ri-add-line text-[18px]" aria-hidden="true"></i>
+            </button>
+          </div>
+          <a href="../app-detail/overview-light.html?from=search" class="flex flex-col gap-1">
+            <h2 class="text-[15px] font-medium text-ink leading-snug line-clamp-1">LocalSend</h2>
+            <p class="text-[12px] text-ink-muted leading-relaxed line-clamp-2 min-h-[2.6em]">跨平台局域网高速传输工具，无需互联网。</p>
+          </a>
+          <div class="flex items-center justify-between gap-2 pt-2 border-t border-slate-200/50">
+            <span class="font-mono text-[12px] text-ink-subtle tabular-nums truncate">v1.16.1</span>
+            <a href="../downloads/task-detail-light.html" class="h-8 px-3 rounded-lg bg-cobalt-tint/90 text-cobalt-ink text-[12px] font-semibold inline-flex items-center gap-1 shrink-0 hover:bg-cobalt hover:text-white transition-colors">
+              <i class="ri-download-2-line text-[13px]" aria-hidden="true"></i>
+              <span>下载</span>
+            </a>
+          </div>
+        </article>
+
+        <!-- 4. KDE Connect -->
+        <article class="rounded-2xl glass-light p-3.5 flex flex-col justify-between gap-2.5">
+          <div class="flex items-center justify-between">
+            <a href="../app-detail/overview-light.html?from=search" class="shrink-0">
+              <svg class="w-11 h-11 rounded-xl shadow-xs" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+                <rect width="48" height="48" rx="12" fill="#0284C7"></rect>
+                <rect x="16" y="12" width="16" height="24" rx="3" stroke="#FFFFFF" stroke-width="2.4"></rect>
+                <circle cx="24" cy="31" r="1.5" fill="#FFFFFF"></circle>
+              </svg>
+            </a>
+            <button type="button" aria-label="加入我的应用" class="w-9 h-9 -mr-1 rounded-full flex items-center justify-center text-ink-subtle hover:text-cobalt">
+              <i class="ri-add-line text-[18px]" aria-hidden="true"></i>
+            </button>
+          </div>
+          <a href="../app-detail/overview-light.html?from=search" class="flex flex-col gap-1">
+            <h2 class="text-[15px] font-medium text-ink leading-snug line-clamp-1">KDE Connect</h2>
+            <p class="text-[12px] text-ink-muted leading-relaxed line-clamp-2 min-h-[2.6em]">手机与桌面设备剪贴板同步、通知互通与遥控。</p>
+          </a>
+          <div class="flex items-center justify-between gap-2 pt-2 border-t border-slate-200/50">
+            <span class="font-mono text-[12px] text-ink-subtle tabular-nums truncate">v1.32.4</span>
+            <a href="../downloads/task-detail-light.html" class="h-8 px-3 rounded-lg bg-cobalt-tint/90 text-cobalt-ink text-[12px] font-semibold inline-flex items-center gap-1 shrink-0 hover:bg-cobalt hover:text-white transition-colors">
+              <i class="ri-download-2-line text-[13px]" aria-hidden="true"></i>
+              <span>下载</span>
+            </a>
+          </div>
+        </article>
+      </div>
+    </main>
+
+    <!-- Persistent 4-Tab + Standalone Settings Liquid Glass Bottom Navigation (Search Active) -->
+    <nav aria-label="全局导航" class="fixed bottom-0 left-0 right-0 max-w-md mx-auto z-30 px-4 pb-1.5 pointer-events-none">
+      <div class="flex items-center gap-2.5">
+        <div class="pointer-events-auto flex-1 rounded-full glass-strong p-1 grid grid-cols-4 gap-0.5">
+          <a href="../app-store/home-light.html" class="h-12 rounded-full text-ink-muted hover:text-ink hover:bg-white/40 flex flex-col items-center justify-center gap-0.5 transition-colors">
+            <i class="ri-store-2-line text-[17px]" aria-hidden="true"></i>
+            <span class="text-[10.5px] font-medium whitespace-nowrap">应用商城</span>
+          </a>
+          <a href="home-light.html" aria-current="page" class="h-12 rounded-full glass-pill-active text-cobalt flex flex-col items-center justify-center gap-0.5">
+            <i class="ri-search-2-line text-[17px]" aria-hidden="true"></i>
+            <span class="text-[10.5px] font-semibold whitespace-nowrap">搜索</span>
+          </a>
+          <a href="../my-apps/list-light.html" class="h-12 rounded-full text-ink-muted hover:text-ink hover:bg-white/40 flex flex-col items-center justify-center gap-0.5 transition-colors">
+            <i class="ri-apps-2-line text-[17px]" aria-hidden="true"></i>
+            <span class="text-[10.5px] font-medium whitespace-nowrap">我的应用</span>
+          </a>
+          <a href="../downloads/manager-light.html" class="h-12 rounded-full text-ink-muted hover:text-ink hover:bg-white/40 flex flex-col items-center justify-center gap-0.5 transition-colors">
+            <span class="relative inline-flex">
+              <i class="ri-download-2-line text-[17px]" aria-hidden="true"></i>
+              <span class="absolute -top-0.5 -right-2.5 min-w-4 h-4 px-1 rounded-full bg-cobalt text-white text-[10px] leading-4 text-center tabular-nums font-semibold">1</span>
+            </span>
+            <span class="text-[10.5px] font-medium whitespace-nowrap">下载</span>
+          </a>
+        </div>
+        <a href="../settings/general-light.html" aria-label="设置" class="pointer-events-auto w-[60px] h-[60px] shrink-0 rounded-full glass-strong text-ink-muted hover:text-cobalt flex flex-col items-center justify-center gap-0.5 transition-colors">
+          <i class="ri-settings-4-line text-[19px]" aria-hidden="true"></i>
+          <span class="text-[10.5px] font-medium leading-none">设置</span>
+        </a>
+      </div>
+      <div class="h-4 flex items-center justify-center">
+        <div class="w-28 h-1 rounded-full bg-slate-400/50"></div>
+      </div>
+    </nav>
+  </div>
+
+
+</body></html>

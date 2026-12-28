@@ -1,0 +1,273 @@
+<!DOCTYPE html><html lang="zh-CN"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>应用详情 · 更新日志（深色液态玻璃）— GitTrove</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            cobalt: { DEFAULT: '#3B82F6', bright: '#60A5FA', tint: '#1E3A8A', ink: '#93C5FD' },
+            ink: { DEFAULT: '#F1F5FF', muted: '#A8B3CF', subtle: '#8E9BB8' },
+            frame: '#0B0F1A'
+          },
+          fontFamily: { sans: ['"Noto Sans SC"', 'system-ui', 'sans-serif'], mono: ['"Spline Sans Mono"', 'monospace'] }
+        }
+      }
+    };
+  </script>
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Spline+Sans+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+  <link href="https://cdn.jsdelivr.net/npm/remixicon@4.5.0/fonts/remixicon.css" rel="stylesheet">
+  <style>
+    [hidden] { display: none !important; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    .ambient-canvas-dark {
+      background-color: #0B0F1A;
+      background-image:
+        radial-gradient(circle at 14% 10%, rgba(37, 99, 235, 0.22) 0%, rgba(37, 99, 235, 0) 46%),
+        radial-gradient(circle at 86% 16%, rgba(99, 102, 241, 0.16) 0%, rgba(99, 102, 241, 0) 44%),
+        linear-gradient(180deg, #0B0F1A 0%, #0F1629 52%, #13182E 100%);
+    }
+    .glass-light-dark {
+      background: linear-gradient(155deg, rgba(24, 34, 58, 0.78) 0%, rgba(18, 25, 44, 0.64) 100%);
+      border: 1px solid rgba(255, 255, 255, 0.10);
+      box-shadow: 0 8px 20px -10px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    }
+    .glass-medium-dark {
+      background: rgba(22, 31, 52, 0.72);
+      -webkit-backdrop-filter: blur(14px) saturate(145%);
+      backdrop-filter: blur(14px) saturate(145%);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 4px 12px -6px rgba(0, 0, 0, 0.4);
+    }
+    .glass-strong-dark {
+      background: linear-gradient(165deg, rgba(20, 28, 48, 0.88) 0%, rgba(14, 20, 36, 0.80) 100%);
+      -webkit-backdrop-filter: blur(24px) saturate(175%);
+      backdrop-filter: blur(24px) saturate(175%);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 10px 24px -10px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    }
+    .glass-pill-active-dark {
+      background: linear-gradient(180deg, rgba(59, 130, 246, 0.24) 0%, rgba(37, 99, 235, 0.16) 100%);
+      border: 1px solid rgba(147, 197, 253, 0.22);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10);
+    }
+    .dark-tab-active {
+      background: rgba(59, 130, 246, 0.20);
+      border: 1px solid rgba(147, 197, 253, 0.24);
+      color: #93C5FD;
+    }
+  </style>
+</head>
+<body class="bg-frame text-ink font-sans antialiased">
+  <div class="h-[884px] max-w-md mx-auto ambient-canvas-dark flex flex-col relative overflow-hidden" data-stitch-vh="h-[884px]===h-screen">
+    <div class="h-7 px-4 flex items-center justify-between text-ink-muted shrink-0">
+      <span class="font-medium text-[12px] tabular-nums">9:41</span>
+      <div class="flex items-center gap-1.5 text-[13px]">
+        <i class="ri-bar-chart-2-fill" aria-hidden="true"></i>
+        <i class="ri-wifi-line" aria-hidden="true"></i>
+        <i class="ri-battery-fill" aria-hidden="true"></i>
+      </div>
+    </div>
+
+    <header class="px-4 pt-2 pb-2.5 shrink-0 flex items-center justify-between">
+      <a href="../app-store/home-dark.html" aria-label="返回" class="w-9 h-9 rounded-full glass-light-dark flex items-center justify-center text-ink-muted hover:text-ink transition-colors">
+        <i class="ri-arrow-left-line text-[18px]" aria-hidden="true"></i>
+      </a>
+      <div class="flex items-center gap-2">
+        <a href="changelog-translated-light.html" aria-label="切换浅色主题" class="w-9 h-9 rounded-full glass-light-dark flex items-center justify-center text-ink-muted hover:text-cobalt-ink transition-colors">
+          <i class="ri-sun-line text-[18px]" aria-hidden="true"></i>
+        </a>
+        <button type="button" onclick="showToast(&#39;已复制应用分享链接&#39;)" aria-label="分享应用" class="w-9 h-9 rounded-full glass-light-dark flex items-center justify-center text-ink-muted hover:text-cobalt-ink transition-colors">
+          <i class="ri-share-forward-line text-[18px]" aria-hidden="true"></i>
+        </button>
+        <button type="button" onclick="showToast(&#39;已在浏览器中打开 GitHub 仓库&#39;)" aria-label="在浏览器中打开仓库" class="w-9 h-9 rounded-full glass-light-dark flex items-center justify-center text-ink-muted hover:text-cobalt-ink transition-colors">
+          <i class="ri-github-fill text-[18px]" aria-hidden="true"></i>
+        </button>
+      </div>
+    </header>
+
+    <main class="flex-1 overflow-y-auto no-scrollbar px-4 pb-28 flex flex-col gap-4">
+      <!-- App Basic Info & Integrated Download Hero -->
+      <section class="rounded-3xl glass-medium-dark p-4 flex flex-col gap-3.5">
+        <div class="flex items-center gap-3.5">
+          <svg class="w-16 h-16 rounded-2xl shadow-sm shrink-0" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+            <rect width="48" height="48" rx="12" fill="#3B82F6"></rect>
+            <circle cx="31" cy="17" r="7" fill="#FBBF24"></circle>
+            <path d="M14 33h19a6 6 0 0 0 1-11.9A8.5 8.5 0 0 0 17.5 20a6.5 6.5 0 0 0-3.5 13Z" fill="#FFFFFF"></path>
+          </svg>
+          <div class="flex-1 min-w-0">
+            <h1 class="text-[20px] font-bold tracking-tight text-ink leading-tight truncate">Breezy Weather</h1>
+            <p class="text-[12px] text-ink-subtle font-mono truncate mt-0.5">breezy-weather/breezy-weather</p>
+            <div class="flex items-center gap-1.5 mt-2 flex-wrap">
+              <span class="px-2 py-0.5 rounded-md bg-cobalt/20 text-cobalt-ink text-[11px] font-semibold">效率工具</span>
+              <span class="px-2 py-0.5 rounded-md bg-white/10 text-ink-muted text-[11px] font-mono">GPL-3.0</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="pt-3 border-t border-white/10 flex items-center justify-between gap-3">
+          <div class="min-w-0 flex flex-col gap-0.5">
+            <div class="flex items-baseline gap-2">
+              <span class="font-mono text-[15px] font-semibold text-ink tabular-nums">v5.2.9</span>
+              <span class="text-[12px] text-ink-subtle truncate">2 天前更新</span>
+            </div>
+            <a href="version-history-light.html" class="inline-flex items-center gap-0.5 text-[12px] font-medium text-ink-muted hover:text-cobalt-ink transition-colors w-fit">
+              <span>历史版本</span>
+              <i class="ri-arrow-right-s-line text-[14px]" aria-hidden="true"></i>
+            </a>
+          </div>
+
+          <div class="flex items-center gap-2 shrink-0">
+            <button type="button" onclick="toggleLibrary(this)" aria-label="已加入我的应用" aria-pressed="true" class="w-9 h-9 rounded-full bg-cobalt/20 text-cobalt-ink flex items-center justify-center hover:bg-cobalt/30 transition-colors">
+              <i class="ri-check-line text-[18px]" aria-hidden="true"></i>
+            </button>
+            <a href="apk-selector-light.html" class="h-9 px-4 rounded-full bg-blue-600 text-white text-[13px] font-semibold inline-flex items-center gap-1.5 shadow-xs hover:bg-blue-500 transition-colors">
+              <i class="ri-download-2-line text-[15px]" aria-hidden="true"></i>
+              <span>下载</span>
+            </a>
+          </div>
+        </div>
+      </section>
+
+      <!-- Detail Sub-Tabs (Changelog Active) -->
+      <div class="grid grid-cols-3 gap-1.5 p-1 rounded-xl glass-light-dark">
+        <a href="overview-dark.html" class="h-8 rounded-lg text-ink-muted text-[12.5px] font-medium hover:bg-white/10 inline-flex items-center justify-center">软件介绍</a>
+        <button type="button" aria-pressed="true" class="h-8 rounded-lg dark-tab-active text-[12.5px] font-semibold">更新日志</button>
+        <button type="button" onclick="showToast(&#39;共 3 个发行附件&#39;)" class="h-8 rounded-lg text-ink-muted text-[12.5px] font-medium hover:bg-white/10">发行附件 (3)</button>
+      </div>
+
+      <!-- Tab 2: Changelog (Dark Theme · Translated Chinese + Segmented Toggle) -->
+      <section class="flex flex-col gap-3.5 pt-0.5">
+        <div class="relative z-20 h-10 px-2 rounded-xl glass-light-dark flex items-center justify-between gap-2">
+          <div class="p-0.5 rounded-lg bg-white/10 inline-flex items-center shrink-0" role="group" aria-label="切换原文与译文">
+            <button type="button" onclick="showToast(&#39;切换至英文原文&#39;)" class="h-7 px-2.5 rounded-md text-[11.5px] font-medium text-ink-muted hover:text-ink">原文</button>
+            <button type="button" aria-pressed="true" class="h-7 px-2.5 rounded-md bg-cobalt/30 text-cobalt-ink text-[11.5px] font-semibold">中文译文</button>
+          </div>
+          <div class="flex items-center gap-0.5 shrink-0">
+            <button type="button" onclick="toggleMenu(&#39;provider-menu&#39;)" class="h-7 px-2 rounded-lg text-[11.5px] font-medium text-ink-muted hover:text-ink hover:bg-white/10 inline-flex items-center gap-0.5 transition-colors">
+              <span>谷歌翻译</span>
+              <i class="ri-arrow-down-s-line text-[13px]" aria-hidden="true"></i>
+            </button>
+            <button type="button" onclick="showToast(&#39;已刷新更新日志&#39;)" aria-label="刷新内容" class="w-7 h-7 rounded-lg text-ink-muted hover:text-ink hover:bg-white/10 flex items-center justify-center transition-colors">
+              <i class="ri-more-2-fill text-[15px]" aria-hidden="true"></i>
+            </button>
+          </div>
+          <div id="provider-menu" hidden class="absolute right-8 top-11 w-44 rounded-2xl glass-strong-dark p-1.5 flex flex-col gap-0.5 z-30">
+            <div class="px-2.5 py-1 text-[10.5px] font-medium text-ink-subtle">切换翻译服务并重译</div>
+            <button type="button" onclick="closeMenus(); showToast(&#39;已切换为微软翻译&#39;)" class="h-8 px-2.5 rounded-xl text-ink-muted hover:bg-white/10 text-[12px] font-medium flex items-center justify-between">
+              <span>微软翻译</span>
+            </button>
+            <button type="button" onclick="closeMenus(); showToast(&#39;已切换为谷歌翻译&#39;)" class="h-8 px-2.5 rounded-xl bg-cobalt/25 text-cobalt-ink text-[12px] font-semibold flex items-center justify-between">
+              <span>谷歌翻译</span>
+              <i class="ri-check-line text-[14px]" aria-hidden="true"></i>
+            </button>
+          </div>
+        </div>
+
+        <article class="px-0.5 flex flex-col gap-3.5">
+          <div class="flex items-baseline justify-between border-b border-white/10 pb-2">
+            <h2 class="font-mono text-[16px] font-bold text-cobalt-ink">v5.2.9</h2>
+            <span class="text-[12px] text-ink-subtle">2026-12-25</span>
+          </div>
+
+          <blockquote class="border-l-2 border-amber-400/70 pl-3 py-2 rounded-r-xl bg-amber-500/15 flex flex-col gap-1">
+            <span class="text-[11.5px] font-semibold text-amber-300 flex items-center gap-1">
+              <i class="ri-alert-line text-[13px]" aria-hidden="true"></i>
+              注意
+            </span>
+            <p class="text-[12.5px] text-ink-muted leading-relaxed">
+              最低支持的 Android 系统版本现已调整为 <code class="px-1.5 py-0.5 rounded bg-white/10 font-mono text-[11.5px] text-ink">Android 8.0 (API 26)</code>。
+            </p>
+          </blockquote>
+
+          <div class="flex flex-col gap-1.5">
+            <h3 class="text-[14px] font-semibold text-ink">更新内容</h3>
+            <ul class="text-[13px] text-ink-muted leading-relaxed list-disc pl-4 flex flex-col gap-1.5">
+              <li>优化 <code class="px-1.5 py-0.5 rounded bg-white/10 font-mono text-[11.5px] text-ink">Open-Meteo</code> 数据源的小时级降水概率解析精度。</li>
+              <li>修复部分 Android 15 设备上桌面小组件圆角裁剪异常的问题（<a href="#pr-1402" onclick="event.preventDefault(); showToast(&#39;已复制 PR #1402&#39;)" class="text-cobalt-ink underline decoration-cobalt-ink/40 underline-offset-2">#1402</a>）。</li>
+              <li>更新简体中文与繁体中文天气现象描述文本。</li>
+            </ul>
+          </div>
+
+          <div class="flex flex-col gap-1.5">
+            <h3 class="text-[14px] font-semibold text-ink">新晋贡献者</h3>
+            <ol class="text-[13px] text-ink-muted leading-relaxed list-decimal pl-4 flex flex-col gap-1">
+              <li>@lin-dev 在 <span class="font-mono text-[12px] text-ink">#1398</span> 中提交了首次代码贡献。</li>
+              <li>@kaito-ui 在 <span class="font-mono text-[12px] text-ink">#1405</span> 中优化了 Material You 微件对比度。</li>
+            </ol>
+          </div>
+        </article>
+      </section>
+    </main>
+
+    <div id="toast" hidden class="fixed bottom-24 left-1/2 -translate-x-1/2 z-40 px-4 py-2 rounded-full bg-slate-800 border border-white/15 text-ink text-[12px] font-medium shadow-md whitespace-nowrap"></div>
+
+    <!-- Persistent 4-Tab + Standalone Settings Dark Liquid Glass Bottom Navigation -->
+    <nav aria-label="全局导航" class="fixed bottom-0 left-0 right-0 max-w-md mx-auto z-30 px-4 pb-1.5 pointer-events-none">
+      <div class="flex items-center gap-2.5">
+        <div class="pointer-events-auto flex-1 rounded-full glass-strong-dark p-1 grid grid-cols-4 gap-0.5">
+          <a href="../app-store/home-dark.html" aria-current="page" class="h-12 rounded-full glass-pill-active-dark text-cobalt-ink flex flex-col items-center justify-center gap-0.5">
+            <i class="ri-store-2-fill text-[17px]" aria-hidden="true"></i>
+            <span class="text-[10.5px] font-semibold whitespace-nowrap">应用商城</span>
+          </a>
+          <a href="../search/home-dark.html" class="h-12 rounded-full text-ink-muted hover:text-ink hover:bg-white/10 flex flex-col items-center justify-center gap-0.5 transition-colors">
+            <i class="ri-search-2-line text-[17px]" aria-hidden="true"></i>
+            <span class="text-[10.5px] font-medium whitespace-nowrap">搜索</span>
+          </a>
+          <a href="../my-apps/list-light.html" class="h-12 rounded-full text-ink-muted hover:text-ink hover:bg-white/10 flex flex-col items-center justify-center gap-0.5 transition-colors">
+            <i class="ri-apps-2-line text-[17px]" aria-hidden="true"></i>
+            <span class="text-[10.5px] font-medium whitespace-nowrap">我的应用</span>
+          </a>
+          <a href="../downloads/manager-light.html" class="h-12 rounded-full text-ink-muted hover:text-ink hover:bg-white/10 flex flex-col items-center justify-center gap-0.5 transition-colors">
+            <span class="relative inline-flex">
+              <i class="ri-download-2-line text-[17px]" aria-hidden="true"></i>
+              <span class="absolute -top-0.5 -right-2.5 min-w-4 h-4 px-1 rounded-full bg-blue-600 text-white text-[10px] leading-4 text-center tabular-nums font-semibold">1</span>
+            </span>
+            <span class="text-[10.5px] font-medium whitespace-nowrap">下载</span>
+          </a>
+        </div>
+        <a href="../settings/general-light.html" aria-label="设置" class="pointer-events-auto w-[60px] h-[60px] shrink-0 rounded-full glass-strong-dark text-ink-muted hover:text-cobalt-ink flex flex-col items-center justify-center gap-0.5 transition-colors">
+          <i class="ri-settings-4-line text-[19px]" aria-hidden="true"></i>
+          <span class="text-[10.5px] font-medium leading-none">设置</span>
+        </a>
+      </div>
+      <div class="h-4 flex items-center justify-center">
+        <div class="w-28 h-1 rounded-full bg-slate-500/50"></div>
+      </div>
+    </nav>
+  </div>
+
+  <script>
+    let toastTimer;
+    function showToast(msg) {
+      const t = document.getElementById('toast');
+      t.textContent = msg;
+      t.hidden = false;
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { t.hidden = true; }, 1800);
+    }
+    function closeMenus() {
+      const el = document.getElementById('provider-menu');
+      if (el) el.hidden = true;
+    }
+    function toggleMenu(id) {
+      const target = document.getElementById(id);
+      const wasHidden = target.hidden;
+      closeMenus();
+      target.hidden = !wasHidden;
+    }
+    function toggleLibrary(btn) {
+      const pressed = btn.getAttribute('aria-pressed') === 'true';
+      const next = !pressed;
+      btn.setAttribute('aria-pressed', String(next));
+      btn.innerHTML = next ? '<i class="ri-check-line text-[18px]" aria-hidden="true"></i>' : '<i class="ri-add-line text-[18px]" aria-hidden="true"></i>';
+      showToast(next ? '已添加到我的应用' : '已从我的应用移除');
+    }
+  </script>
+
+
+</body></html>
