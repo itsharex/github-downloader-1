@@ -1,12 +1,42 @@
 package main
 
-import "github.com/egoist/mygo/ui"
+import (
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/lifei6671/github-downloader/internal/app"
+)
 
 const (
-	marketPage = 24
+	recentSearchLimit   = 8
+	searchRepoSeparator = "/"
+	marketPage          = 24
 	// Begin fetching about one result before the bottom of the list.
 	pageLoadLead = 96
 )
+
+// Keep submitted searches in memory only. Never retain raw shares or URLs.
+func recentSearches(previous []string, in app.SearchInput) []string {
+	var term string
+	switch in.Kind {
+	case app.SearchKeyword:
+		term = in.Original
+	case app.SearchExact:
+		term = in.Query.Owner + searchRepoSeparator + in.Query.Repo
+	default:
+		return previous
+	}
+	next := []string{term}
+	for _, old := range previous {
+		if !strings.EqualFold(old, term) {
+			next = append(next, old)
+		}
+		if len(next) == recentSearchLimit {
+			break
+		}
+	}
+	return next
+}
 
 // Count all local matches, but only mount rows as the user approaches them.
 func localSearchLimit(scroll, list ui.Element, input *ui.Signal[string], count func() int) func() int {

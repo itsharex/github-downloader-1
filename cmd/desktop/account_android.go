@@ -31,7 +31,10 @@ func (p *phone) account() {
 	p.push(p.tr(labelAccount), func(ctx context.Context, w *mygo.Window) {
 		a := p.app.Account
 		state := ui.NewSignal(a.Snapshot())
-		busy, view := ui.NewSignal(false), ui.Current()
+		if state.Peek().Status == auth.StorageError {
+			p.actionError(p.tr(labelSecureError))
+		}
+		busy := ui.NewSignal(false)
 		lang := p.lang.Get()
 		w.OnClosed(a.Cancel)
 		run := func(fn func() error) {
@@ -55,7 +58,7 @@ func (p *phone) account() {
 					state.Set(a.Snapshot())
 					p.reloadLibrary()
 					if err != nil && !errors.Is(err, auth.ErrSwitch) && !errors.Is(err, context.Canceled) {
-						toastError(view, p.problem(err))
+						p.actionError(p.problem(err))
 					}
 				})
 			}()
@@ -69,7 +72,7 @@ func (p *phone) account() {
 				case auth.ReauthRequired:
 					return p.tr(labelReauth)
 				case auth.StorageError:
-					return p.tr(labelSecureError)
+					return p.tr(labelAnonymous)
 				}
 				return v.Login
 			})
@@ -92,7 +95,14 @@ func (p *phone) account() {
 		ui.Show(func() bool { return state.Get().Active }, func() { button(p.tr(labelMyStars)).Disabled(busy.Get).OnClick(func() { p.stars(emptyString, true) }) })
 		user := ui.NewSignal(emptyString)
 		ui.TextInput(user).Label(p.tr(labelPublicName)).Placeholder(p.tr(labelPublicName)).Style(s.Width(s.Fill), s.MinHeight(touch))
-		primary(p.tr(labelStars)).Disabled(func() bool { return busy.Get() || strings.TrimSpace(user.Get()) == emptyString }).OnClick(func() { p.stars(strings.TrimSpace(user.Get()), false) })
+		primary(p.tr(labelStars)).Disabled(func() bool { return busy.Get() || strings.TrimSpace(user.Get()) == emptyString }).OnClick(func() {
+			name, err := github.StarUser(user.Get())
+			if err != nil {
+				p.actionError(p.tr(labelStarInvalid))
+				return
+			}
+			p.stars(name, false)
+		})
 	})
 }
 
@@ -104,7 +114,6 @@ type starChoice struct {
 func (p *phone) stars(user string, mine bool) {
 	p.pushList(p.tr(labelStars), func(ctx context.Context, scroll, content ui.Element) {
 		var preview *library.StarPreview
-		view := ui.Current()
 		summary, busy, more, done := ui.NewSignal(emptyString), ui.NewSignal(false), ui.NewSignal(true), ui.NewSignal(false)
 		rows := ui.NewSignalFunc([]*starChoice{}, nil)
 		failed := ui.NewSignal(false)
@@ -196,7 +205,7 @@ func (p *phone) stars(user string, mine bool) {
 					default:
 						failed.Set(true)
 					}
-					toastError(view, message)
+					p.actionError(message)
 				})
 			}()
 		}
@@ -212,7 +221,7 @@ func (p *phone) stars(user string, mine bool) {
 			}
 			return out
 		}
-		ui.Show(done.Get, func() { ui.Text(summary.Get).Style(muted) })
+		ui.Show(done.Get, func() { ui.Text(summary.Get).Style(muted, sectionEntrance(first)) })
 		ui.Show(func() bool { return !more.Get() && len(rows.Get()) == first }, func() { ui.Text(p.tr(labelEmpty)).Style(muted) })
 		ui.Show(func() bool { return !done.Get() }, func() {
 			primary(p.tr(labelImport)).Disabled(func() bool { return loading() || len(ids()) == first }).OnClick(func() {
@@ -226,17 +235,23 @@ func (p *phone) stars(user string, mine bool) {
 							return
 						}
 						busy.Set(false)
-						done.Set(true)
 						text := fmt.Sprintf(p.tr(labelImportResult), result.Added, result.Skipped, result.Conflicts, result.Failed, result.Canceled)
 						if err != nil {
-							toastError(view, p.problem(err))
+							p.actionError(p.problem(err))
 						}
-						summary.Set(text)
+						if err == nil && (result.Failed > first || result.Conflicts > first) {
+							p.actionError(text)
+						}
+						if result.Added == first && (err != nil || result.Failed > first || result.Conflicts > first) {
+							return
+						}
+						summary.Set(fmt.Sprintf(p.tr(labelImportedCount), result.Added))
+						done.Set(true)
 					})
 				}()
 			})
 			ui.For(rows.Get, func(c *starChoice) int64 { return c.row.ID }, func(c *starChoice) {
-				ui.Toggle(c.selected, c.row.Name).Disabled(func() bool { return loading() || c.row.Existing || c.row.Conflict })
+				selectionRow(c.selected, c.row.Name, func() bool { return loading() || c.row.Existing || c.row.Conflict })
 			})
 			pageLoading(busy, more, func() bool { return len(rows.Get()) > first })
 			ui.Show(func() bool { return failed.Get() && !loading() && len(rows.Get()) == first }, func() {

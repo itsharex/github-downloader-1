@@ -87,6 +87,7 @@ func (e Event) allowed() bool {
 }
 
 type Startup struct {
+	MaxActive int
 	WiFiOnly  bool // The committed preference overrides older ticket snapshots.
 	Pending   []int
 	StoppedAt int64
@@ -129,7 +130,10 @@ func Open(ctx context.Context, db *store.Store, engine *downloader.Engine, dir s
 			log.Print(recoveryIssue)
 		}
 	}
-	engine.SetMaxActive(maxActive)
+	if startup.MaxActive == unset {
+		startup.MaxActive = maxActive
+	}
+	engine.SetMaxActive(startup.MaxActive)
 	engine.RouteLog = func(e network.RouteEvent) { log.Printf(routeFormat, e.Task, e.Host, e.Status, e.Reused, e.Failure) }
 	c := &Controller{
 		engine: engine, db: db, dir: filepath.Join(dir, privateDirectory),

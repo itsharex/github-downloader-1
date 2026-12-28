@@ -1,11 +1,13 @@
 package main
 
 import (
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/lifei6671/github-downloader/internal/downloader"
 	mt "github.com/lifei6671/github-downloader/internal/mobiletransfer"
+	"github.com/lifei6671/github-downloader/internal/network"
 )
 
 const (
@@ -26,6 +28,20 @@ const (
 	taskSampleMinutes      = 2
 	taskSampleDays         = 2
 )
+
+func TestMobileTLSFeedback(t *testing.T) {
+	for reason, want := range map[network.TLSFailure]string{
+		network.TLSTimeout:     string(network.TLSTimeout),
+		network.TLSInterrupted: string(network.TLSInterrupted),
+		network.TLSAuthority:   taskCertificate,
+		network.TLSHandshake:   labelNetError,
+		downloader.ReasonFile:  emptyString,
+	} {
+		if got := mobileTLSLabel(reason); got != want {
+			t.Errorf("%s: got %q, want %q", reason, got, want)
+		}
+	}
+}
 
 func TestTransferStages(t *testing.T) {
 	job := mt.Ticket{Job: one}
@@ -55,6 +71,37 @@ func TestTransferStages(t *testing.T) {
 	r := transferRow{task: downloader.Task{State: downloader.StateFinalizing, Media: downloader.Publication{Review: true}}}
 	if r.stage() != transferReview || r.cancelable() {
 		t.Fatal(r)
+	}
+}
+
+func TestDownloadFilterGroups(t *testing.T) {
+	// A review or unknown result must not enable retry or look like a completed publication.
+	for _, tc := range []struct {
+		stage  transferStage
+		groups []downloadFilter
+	}{
+		{transferQueued, []downloadFilter{downloadsAll, downloadsActive}},
+		{transferRunning, []downloadFilter{downloadsAll, downloadsActive}},
+		{transferPaused, []downloadFilter{downloadsAll, downloadsActive}},
+		{transferWaiting, []downloadFilter{downloadsAll, downloadsActive}},
+		{transferVerifying, []downloadFilter{downloadsAll, downloadsActive}},
+		{transferSaving, []downloadFilter{downloadsAll, downloadsActive}},
+		{transferFailed, []downloadFilter{downloadsAll, downloadsFailed}},
+		{transferSaveFailed, []downloadFilter{downloadsAll, downloadsFailed}},
+		{transferReview, []downloadFilter{downloadsAll}},
+		{transferUnknown, []downloadFilter{downloadsAll}},
+		{transferCompleted, []downloadFilter{downloadsAll, downloadsDone}},
+		{transferCanceled, nil},
+	} {
+		var got []downloadFilter
+		for _, filter := range []downloadFilter{downloadsAll, downloadsActive, downloadsDone, downloadsFailed} {
+			if filter.matches(tc.stage) {
+				got = append(got, filter)
+			}
+		}
+		if !slices.Equal(got, tc.groups) {
+			t.Error(tc.stage, got, tc.groups)
+		}
 	}
 }
 
@@ -164,5 +211,17 @@ func TestTransferTapsKeepOneIntentAcrossControlChanges(t *testing.T) {
 			t.Fatal(now)
 		}
 		now = now.Add(iconWait)
+	}
+}
+
+func TestDownloadFiltersWithoutTasks(t *testing.T) {
+	for _, filter := range []downloadFilter{downloadsAll, downloadsActive, downloadsDone, downloadsFailed} {
+		if !filter.available(false) || filter.displayed(false) != filter {
+			t.Fatal(filter)
+		}
+		shown := filter.displayed(true)
+		if !shown.available(true) || (filter == downloadsDone) != (shown == downloadsDone) || (shown != downloadsActive && shown != downloadsDone) {
+			t.Fatal(filter, shown)
+		}
 	}
 }

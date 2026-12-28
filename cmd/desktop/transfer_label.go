@@ -7,8 +7,27 @@ import (
 
 	"github.com/lifei6671/github-downloader/internal/downloader"
 	mt "github.com/lifei6671/github-downloader/internal/mobiletransfer"
+	"github.com/lifei6671/github-downloader/internal/network"
 	"github.com/lifei6671/github-downloader/locales"
 )
+
+const (
+	taskCertificate = "check_certificate"
+	labelNetError   = "android_net_error"
+)
+
+// Only map known transport codes. A stored error is not a translation key.
+func mobileTLSLabel(reason network.TLSFailure) string {
+	switch reason {
+	case network.TLSTimeout, network.TLSInterrupted, network.TLSHostname, network.TLSProtocol:
+		return string(reason)
+	case network.TLSValidity, network.TLSAuthority, network.TLSCertificate:
+		return taskCertificate
+	case network.TLSHandshake:
+		return labelNetError
+	}
+	return emptyString
+}
 
 // The picker, task page and list can all address the same asset before
 // it has a task ID. Only the UI thread owns these reservations.
@@ -117,6 +136,42 @@ const (
 	transferCompleted
 	transferCanceled
 )
+
+type downloadFilter uint8
+
+const (
+	downloadsAll downloadFilter = iota
+	downloadsActive
+	downloadsDone
+	downloadsFailed
+)
+
+func (filter downloadFilter) available(empty bool) bool {
+	return !empty || filter == downloadsActive || filter == downloadsDone
+}
+
+func (filter downloadFilter) displayed(empty bool) downloadFilter {
+	if !filter.available(empty) {
+		return downloadsActive
+	}
+	return filter
+}
+
+func (filter downloadFilter) matches(stage transferStage) bool {
+	switch stage {
+	case transferCanceled:
+		return false
+	case transferCompleted:
+		return filter == downloadsAll || filter == downloadsDone
+	case transferFailed, transferSaveFailed:
+		return filter == downloadsAll || filter == downloadsFailed
+	case transferReview, transferUnknown:
+		// A publication with no known result isn't a failed transfer.
+		return filter == downloadsAll
+	default:
+		return filter == downloadsAll || filter == downloadsActive
+	}
+}
 
 func (r transferRow) stage() transferStage {
 	t := r.task

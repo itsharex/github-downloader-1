@@ -37,7 +37,14 @@ type Preferences struct {
 func Defaults() Preferences {
 	return Preferences{Recommendations: true, Theme: themeSystem, Language: languageChinese, Mapping: true, RefreshMinutes: DefaultRefreshMinutes, MaxActive: DefaultMaxActive, Library: library.Schedule{Auto: true, CheckHours: DefaultCheckHours, MetadataDays: DefaultMetadataDays}, Relays: network.DefaultRelays(), AssetOrder: network.DefaultAssetOrder()}
 }
-func (p Preferences) valid() bool {
+func (p Preferences) valid(mobile bool) bool {
+	if mobile {
+		if p.MaxActive < MobileSingle || p.MaxActive > DefaultMaxActive {
+			return false
+		}
+	} else if !slices.Contains([]int{UnlimitedActive, MinActive, DefaultMaxActive}, p.MaxActive) {
+		return false
+	}
 	if !p.AssetOrder.Valid() {
 		return false
 	}
@@ -48,7 +55,6 @@ func (p Preferences) valid() bool {
 		(p.Language == languageChinese || p.Language == languageEnglish) &&
 		(p.Directory == emptyString || filepath.IsAbs(p.Directory)) &&
 		slices.Contains([]int{ManualRefresh, DefaultRefreshMinutes, HourlyRefreshMinutes, SlowRefreshMinutes}, p.RefreshMinutes) &&
-		slices.Contains([]int{UnlimitedActive, MinActive, DefaultMaxActive}, p.MaxActive) &&
 		(p.MaxBytesPerSecond == UnlimitedBandwidth || p.MaxBytesPerSecond >= MinBandwidth) &&
 		slices.Contains([]int{FastCheckHours, DefaultCheckHours, SlowCheckHours}, p.Library.CheckHours) &&
 		slices.Contains([]int{FastMetadataDays, DefaultMetadataDays, SlowMetadataDays}, p.Library.MetadataDays)
@@ -88,6 +94,9 @@ func (a *App) load(ctx context.Context) error {
 		DoHProvider  string
 		DoHProviders *network.DoHSelection
 	}{storedPreferences: storedPreferences{Preferences: Defaults()}}
+	if a.mobile {
+		saved.MaxActive = MinActive
+	}
 	if err := a.Store.Get(ctx, preferencesKey, &saved); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -105,7 +114,7 @@ func (a *App) load(ctx context.Context) error {
 			p.DoHProviders[firstIndex] = true
 		}
 	}
-	if !p.valid() {
+	if !p.valid(a.mobile) {
 		return errors.New(errMsgInvalidSavedPreferences)
 	}
 	saved.Preferences = p
@@ -122,7 +131,6 @@ type MobileSettings struct {
 
 func (a *App) Save(ctx context.Context, p Preferences) error { return a.savePreferences(ctx, p, nil) }
 func (a *App) SaveMobile(ctx context.Context, p Preferences, options MobileSettings) error {
-	p.MaxActive = MinActive
 	return a.savePreferences(ctx, p, &options)
 }
 
@@ -130,7 +138,7 @@ func (a *App) savePreferences(ctx context.Context, p Preferences, mobile *Mobile
 	if !p.RestoreWorkspace {
 		p.Workspace = Workspace{}
 	}
-	if !p.valid() {
+	if !p.valid(a.mobile) {
 		return errors.New(errMsgInvalidPreferences)
 	}
 	a.prefs.mu.Lock()
@@ -263,6 +271,7 @@ const (
 	FastMetadataDays      = 3
 	HourlyRefreshMinutes  = 60
 	ManualRefresh         = 0
+	MobileSingle          = 1
 	MinActive             = 2
 	MinBandwidth          = 1024
 	SlowCheckHours        = 24

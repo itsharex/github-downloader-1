@@ -239,7 +239,7 @@ func (d *introDocument) htmlText(text string) {
 	d.raw(fmt.Sprintf(introLinkEnd, d.anchor))
 }
 
-func (d *introDocument) html(raw string) {
+func (d *introDocument) html(raw string, inline bool) {
 	z := html.NewTokenizer(strings.NewReader(raw))
 	for {
 		t := z.Next()
@@ -295,10 +295,11 @@ func (d *introDocument) html(raw string) {
 			case introCode, introPre, introScript, introStyle:
 				d.skip = tok.Data
 			case introBreak:
-				// A paragraph break would split the header from a pipe table.
-				if d.centered {
+				// Standalone HTML breaks must not become literal tags in
+				// Markdown. Inline breaks can be part of a pipe table header.
+				if !inline || d.centered {
 					d.raw(introParagraph)
-					d.startCenter = true
+					d.startCenter = d.centered
 				} else {
 					d.raw(introLineBreak)
 				}
@@ -372,7 +373,7 @@ func parseIntro(b readme.Book) *introDocument {
 			d.raw(src[cursor:block.Start])
 			raw := doc.Lines(i)
 			if !strings.EqualFold(strings.TrimSpace(raw), introLineBreak) && !d.htmlTable(raw) {
-				d.html(raw)
+				d.html(raw, false)
 			}
 			d.raw(introParagraph)
 			cursor = block.End
@@ -405,7 +406,7 @@ func parseIntro(b readme.Book) *introDocument {
 				j = in.Next - singleItem
 			case parser.HTML:
 				d.raw(src[cursor:in.Start])
-				d.html(in.Text)
+				d.html(in.Text, true)
 				cursor = in.End
 			case parser.Text:
 				d.raw(src[cursor:in.Start])

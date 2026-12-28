@@ -3,7 +3,6 @@ package dev.mygo
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.content.Intent
-import android.content.res.ColorStateList
 import android.graphics.Color
 import android.os.Build
 import android.view.View
@@ -58,7 +57,7 @@ class GitTrovePlugin : MyGoPlugin {
     private fun tintToolbar(page: Navigation.Page) {
         val bar = page.toolbar ?: return
         val ink = Color.parseColor(if (darkBars) "#F3F4F6" else "#111827")
-        bar.setBackgroundColor(Color.parseColor(if (darkBars) "#111318" else "#FFFFFF"))
+        bar.setBackgroundColor(Color.parseColor(if (darkBars) "#101526" else "#EDF2FF"))
         bar.setTitleTextColor(ink)
         bar.setNavigationIconTint(ink)
     }
@@ -93,31 +92,13 @@ class GitTrovePlugin : MyGoPlugin {
                 .put("api", Build.VERSION.SDK_INT)
                 .put("abis", JSONArray(Build.SUPPORTED_ABIS.toList()))
                 .put("directory", PluginHost.context.noBackupFilesDir.absolutePath))
-            // MyGo updates the bar background on theme changes, but Material
-            // keeps the icon and label colors from the original Context.
             "barColors" -> {
-                val dark = args.getBoolean("Dark")
-                darkBars = dark
-                val foreground = ColorStateList(
-                    arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-                    intArrayOf(Color.parseColor(if(dark) "#A5BFFF" else "#164ECA"), Color.parseColor(if (dark) "#CBD5E1" else "#475569"))
-                )
+                darkBars = args.getBoolean("Dark")
                 Navigation.tabs.values.forEach { tabs ->
-                    tabs.stacks.forEachIndexed { i, stack ->
+                    tabs.stacks.forEach { stack ->
                         stack.setOnHierarchyChangeListener(repaintBar)
                         stack.pages.forEach(::tintToolbar)
-                        val item = tabs.bar.menu.findItem(i)
-                        val label = item.title
-                        Navigation.setTabTitle(tabs.id, i, "")
-                        item.title = label
                     }
-                    tabs.bar.itemActiveIndicatorColor = ColorStateList.valueOf(Color.parseColor(if(dark) "#24365A" else "#EBF1FF"))
-                    tabs.bar.setBackgroundColor(Color.parseColor(if (dark) "#111318" else "#FFFFFF"))
-                    tabs.bar.itemIconTintList = foreground
-                    tabs.bar.itemTextColor = ColorStateList(
-                        arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-                        intArrayOf(Color.parseColor(if (dark) "#A5BFFF" else "#2555D9"), foreground.defaultColor)
-                    )
                 }
                 reply.success(null)
             }

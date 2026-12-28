@@ -42,7 +42,7 @@ func (p *phone) channelOptions() (func() string, func()) {
 	selected := ui.NewSignal(channelMode(pref))
 	summary := func() string {
 		if !enabled.Get() {
-			return p.tr(labelOff)
+			return p.tr(labelDirectChoice)
 		}
 		switch selected.Get() {
 		case app.PrefixChannel:
@@ -164,7 +164,7 @@ func (p *phone) channelOptions() (func() string, func()) {
 			}
 			w.OnClosed(finish)
 			settingsTopRule()
-			ui.CheckboxBase(on).Label(p.tr(labelRelay)).Style(line, settingPanel, s.PaddingY(pad), s.MarginBottom(gap)).Children(func() {
+			ui.CheckboxBase(on).Label(p.tr(labelRelay)).Style(line, settingPanel, panelPress, s.PaddingY(pad), s.MarginBottom(gap)).Children(func() {
 				ui.Column().Style(flex).Children(func() {
 					ui.Text(p.tr(labelRelay)).Style(settingTitle, s.FontWeight(s.Semibold))
 					ui.Text(p.tr(labelRelayHint)).Style(settingHint)
@@ -192,19 +192,16 @@ func (p *phone) channelOptions() (func() string, func()) {
 						}
 					})
 				}, func() {
-					view := ui.Current()
-					result, title := p.checkTitle(labelProbeChannel, labelProbeOK)
 					testing := ui.NewSignal(false)
-					ui.Watch(input.Get, func(string, string) { result.Set(labelProbeChannel) })
-					button(title).Disabled(func() bool { return testing.Get() || strings.TrimSpace(input.Get()) == emptyString }).OnClick(func() {
+					probe, passed := p.checkButton(labelProbeChannel, testing)
+					probe.Disabled(func() bool { return testing.Get() || strings.TrimSpace(input.Get()) == emptyString }).OnClick(func() {
 						address := input.Get()
 						ep, err := network.ParseRelayEndpoint(address, network.RelayURL)
 						if err != nil || ep.Format != network.RelayURL {
-							toastError(view, p.tr(labelBadPrefix))
+							p.actionError(p.tr(labelBadPrefix))
 							return
 						}
 						testing.Set(true)
-						result.Set(labelChecking)
 						go func() {
 							err := p.app.Network.ProbeRelayDraft(ctx, ep)
 							mygo.RunOnMain(func() {
@@ -212,20 +209,19 @@ func (p *phone) channelOptions() (func() string, func()) {
 									return
 								}
 								testing.Set(false)
-								if address != input.Get() {
+								if address != input.Get() || !on.Get() || mode.Get() != app.PrefixChannel {
 									return
 								}
 								if err != nil {
-									result.Set(labelProbeChannel)
-									toastError(view, p.tr(labelNetError))
+									p.actionError(p.failureMessage(err, labelProbeFailed))
 								} else {
-									result.Set(labelProbeOK)
+									passed()
 								}
 							})
 						}()
 					})
 				})
-				ui.CheckboxBase(official).Label(p.tr(labelFirst)).Style(line, settingPanel, s.PaddingY(pad)).Children(func() { ui.Text(p.tr(labelFirst)).Style(settingTitle, flex); settingCheck(official) })
+				ui.CheckboxBase(official).Label(p.tr(labelFirst)).Style(line, settingPanel, panelPress, s.PaddingY(pad)).Children(func() { ui.Text(p.tr(labelFirst)).Style(settingTitle, flex); settingCheck(official) })
 				ui.Text(p.tr(labelRelayPrivacy)).Style(settingHint)
 
 			})
@@ -246,7 +242,7 @@ func (p *phone) channelPicker(on *ui.Signal[bool], mode *ui.Signal[app.MobileCha
 				if selected() {
 					return s.Background(blue)
 				}
-				return s.Of(s.Background(canvas), s.BorderColor(settingOutline), s.BorderWidth(one))
+				return s.Of(s.Background(canvas), s.BorderColor(settingOutline), s.BorderWidth(hairline))
 			})).Children(func() {
 				ui.Show(selected, func() {
 					ui.Row().Style(s.Width(channelDotSize), s.Height(channelDotSize), s.Radius(pill), s.Background(onBlue))
@@ -289,7 +285,8 @@ func (p *phone) proxyPage() {
 		address, username, password := ui.NewSignal(formatAddress()), ui.NewSignal(emptyString), ui.NewSignal(emptyString)
 		enabled, auth := ui.NewSignal(old.Enabled), ui.NewSignal(old.Authenticate)
 		busy, warning := ui.NewSignal(false), ui.NewSignal(locked)
-		result, title := p.checkTitle(labelTestProxy, labelProxyOK)
+		var passed func()
+		revision := first
 		dirty := false
 		var writes settingWrites
 		var restore func()
@@ -302,7 +299,7 @@ func (p *phone) proxyPage() {
 		changed := func() {
 			dirty = true
 			warning.Set(false)
-			result.Set(labelTestProxy)
+			revision++
 		}
 		resetAddress := watchChange(address, changed)
 		resetUser := watchChange(username, changed)
@@ -364,7 +361,7 @@ func (p *phone) proxyPage() {
 				return
 			}
 			busy.Set(true)
-			result.Set(labelChecking)
+			tested := revision
 			go func() {
 				err := p.app.TestProxy(ctx, options, login)
 				mygo.RunOnMain(func() {
@@ -372,15 +369,14 @@ func (p *phone) proxyPage() {
 						return
 					}
 					busy.Set(false)
-					if result.Get() != labelChecking {
+					if tested != revision {
 						return
 					}
 					if err != nil {
-						result.Set(labelTestProxy)
-						p.toastError(p.tr(labelProxyError))
-						return
+						p.actionError(p.failureMessage(err, labelProxyError))
+					} else {
+						passed()
 					}
-					result.Set(labelProxyOK)
 				})
 			}()
 		}
@@ -433,8 +429,16 @@ func (p *phone) proxyPage() {
 				ui.Text(p.tr(labelAuthHint)).Style(muted, s.PaddingY(gap))
 			})
 		})
-		ui.Show(warning.Get, func() { ui.Text(p.tr(labelProxyLocked)).Style(settingHint, s.TextColor(transferRed)) })
-		button(title).Disabled(busy.Get).OnClick(func() { run(false) })
+		reportLocked := func() {
+			if warning.Peek() {
+				p.actionError(p.tr(labelProxyLocked))
+			}
+		}
+		reportLocked()
+		ui.Watch(warning.Get, func(bool, bool) { reportLocked() })
+		var test ui.Element
+		test, passed = p.checkButton(labelTestProxy, busy)
+		test.Disabled(busy.Get).OnClick(func() { run(false) })
 	})
 }
 
@@ -465,6 +469,20 @@ func (p *phone) diagnosticRow(ctx context.Context) func() {
 					return
 				}
 				busy.Set(false)
+				if len(results) != len(network.DiagnosticHosts()) || slices.ContainsFunc(results, func(c network.Check) bool { return !c.Reachable() }) {
+					key := labelDiagnosticFailed
+					for _, c := range results {
+						if strings.Contains(c.Error, network.ErrProxyCredentials.Error()) {
+							key = labelProxyLocked
+							break
+						}
+						if strings.Contains(c.Error, network.ErrProxyAuth.Error()) || strings.Contains(c.Error, network.ErrProxyConnect.Error()) || strings.Contains(c.Error, network.ErrProxyTunnel.Error()) {
+							key = labelProxyError
+						}
+					}
+					p.actionError(p.tr(key))
+					return
+				}
 				checks.Set(results)
 			})
 		}()
@@ -476,25 +494,14 @@ func (p *phone) diagnosticRow(ctx context.Context) func() {
 		if len(checks.Get()) == first {
 			return p.tr(labelTapCheck)
 		}
-		if len(checks.Get()) != len(network.DiagnosticHosts()) {
-			return p.tr(labelLinkFailed)
-		}
-		for _, c := range checks.Get() {
-			if !c.Reachable() {
-				return p.tr(labelLinkFailed)
-			}
-		}
 		return fmt.Sprintf(p.tr(labelHealthy), checks.Get()[first].Duration.Milliseconds())
 	}
-	ui.Row().Style(settingRow).Role(ui.RoleButton).Label(p.settingText(labelDiagnostics)).OnClick(check).Children(func() {
+	ui.Row().Style(settingRow).Role(ui.RoleButton).Label(p.settingText(labelDiagnostics)).Disabled(busy.Get).OnClick(check).Children(func() {
 		ui.Icon(icons.Must(diagnosticIcon)).Style(settingGlyph)
 		ui.Text(p.settingText(labelDiagnostics)).Style(flex, settingTitle)
-		ui.Text(status).Style(settingHint, s.FontWeight(s.Medium), s.LineHeight(apkMonoLine), s.TextColor(func() s.Color {
+		ui.Text(status).ContentTransition(resultChange).Style(settingHint, s.FontWeight(s.Medium), s.LineHeight(apkMonoLine), s.TextColor(func() s.Color {
 			if busy.Get() || len(checks.Get()) == first {
 				return secondary
-			}
-			if status() == p.tr(labelLinkFailed) {
-				return blue
 			}
 			return successInk
 		}))
@@ -506,17 +513,6 @@ func (p *phone) diagnosticRow(ctx context.Context) func() {
 				for _, c := range checks.Get() {
 					ui.Column().Style(card).Children(func() {
 						ui.Text(c.Host).Style(appName)
-						if c.Error != emptyString {
-							failure := labelNetError
-							if strings.Contains(c.Error, network.ErrProxyAuth.Error()) || strings.Contains(c.Error, network.ErrProxyConnect.Error()) || strings.Contains(c.Error, network.ErrProxyTunnel.Error()) {
-								failure = labelProxyError
-							}
-							if strings.Contains(c.Error, network.ErrProxyCredentials.Error()) {
-								failure = labelProxyLocked
-							}
-							ui.Text(p.tr(failure)).Style(muted)
-							return
-						}
 						ui.Text(fmt.Sprintf(p.tr(labelEndpoint), c.Route, c.Status, c.Duration.Milliseconds())).Style(muted)
 						if c.Reused {
 							ui.Text(p.tr(labelReused)).Style(muted)

@@ -117,10 +117,32 @@ func smallerListSize(size int, err error) (int, bool) {
 	return minReleasePageSize, true
 }
 
+const listedNotesRunes = 160
+const listedNotesEnd = "…"
+
+// Keep a small display hint without turning a list response into a detail record.
+func (r *Release) summarizeNotes() {
+	if r.Body == emptyString {
+		return
+	}
+	notes := strings.TrimSpace(r.Body)
+	count := firstIndex
+	for i := range notes {
+		if count == listedNotesRunes {
+			r.ListedNotes = strings.TrimSpace(notes[:i]) + listedNotesEnd
+			r.Body = emptyString
+			return
+		}
+		count++
+	}
+	r.ListedNotes = strings.Clone(notes)
+	r.Body = emptyString
+}
+
 func (p *ReleaseListPage) summarize() {
 	for i := range p.Items {
 		p.Items[i].summarizeAssets()
-		p.Items[i].Body = emptyString
+		p.Items[i].summarizeNotes()
 	}
 }
 

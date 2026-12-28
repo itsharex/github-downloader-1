@@ -58,24 +58,24 @@ const installPermission = "installPermission"
 
 func (p *phone) watchInstall() {
 	n := mygo.Native(devicePlugin)
-	mygo.App.OnDidBecomeActive(func() {
-		r := p.installation.Get()
-		if r.Status != permission {
-			return
-		}
+	refreshPermission := func() {
 		go func() {
 			var granted bool
-			if err := n.Call(context.Background(), installPermission, nil, &granted); err != nil {
-				p.failure(err)
-				return
-			}
+			err := n.Call(context.Background(), installPermission, nil, &granted)
 			mygo.RunOnMain(func() {
-				if granted && r == p.installation.Get() {
-					p.installation.Set(installResult{})
+				switch {
+				case err != nil:
+					p.permissionText.Set(labelPermissionUnknown)
+				case granted:
+					p.permissionText.Set(labelGranted)
+				default:
+					p.permissionText.Set(labelNotGranted)
 				}
 			})
 		}()
-	})
+	}
+	mygo.App.OnDidBecomeActive(refreshPermission)
+	refreshPermission()
 	n.On(installEvent, func(data []byte) {
 		var r installResult
 		if err := json.Unmarshal(data, &r); err != nil {
@@ -107,11 +107,14 @@ func (p *phone) installResult(r installResult) {
 	case permission, writingAPK, confirmingAPK, continueAPK, emptyString:
 		return
 	case successAPK, canceledAPK:
-		if view := p.activeView(); view != nil {
-			view.Toast(p.tr(installLabels[r.Status]))
-		}
+		// Android can report the result while the installer is still in front.
+		p.queueToast(ui.Toast{ID: installEvent, Title: p.tr(installLabels[r.Status]), Timeout: iconToastTime})
 	default:
-		p.toastError(p.tr(installLabels[r.Status]))
+		key, known := installLabels[r.Status]
+		if !known {
+			key = labelInstallUnknown
+		}
+		p.actionToast(installEvent, p.tr(key))
 	}
 }
 
@@ -125,6 +128,10 @@ const (
 )
 
 func (p *phone) installButton(ctx context.Context, t downloader.Task, layout installLayout) {
+	p.installAction(ctx, t, layout, nil)
+}
+
+func (p *phone) installAction(ctx context.Context, t downloader.Task, layout installLayout, missing *ui.Signal[bool]) {
 	if t.State != downloader.StateCompleted || t.Media.URI == emptyString || t.FinalSHA256 == emptyString || !assetmatch.StandaloneAPK(github.Asset{Name: t.Media.OriginalName}, t.Resource.Repo, t.Resource.Tag) {
 		return
 	}
@@ -135,6 +142,7 @@ func (p *phone) installButton(ctx context.Context, t downloader.Task, layout ins
 		return emptyString
 	}
 	disabled := func() bool { s := p.installation.Get().Status; return s == writingAPK || s == confirmingAPK }
+	askPermission := ui.NewSignal(false)
 	title := func() string {
 		switch status() {
 		case writingAPK, confirmingAPK, continueAPK:
@@ -146,6 +154,7 @@ func (p *phone) installButton(ctx context.Context, t downloader.Task, layout ins
 		if ctx.Err() != nil || disabled() {
 			return
 		}
+		p.clearActionError(installEvent)
 		w := p.top[p.tabs.Selected()]
 		req := struct {
 			Task, Digest string
@@ -157,14 +166,23 @@ func (p *phone) installButton(ctx context.Context, t downloader.Task, layout ins
 		go func() {
 			err := p.app.Downloads.CheckInstall(ctx, t)
 			mygo.RunOnMain(func() {
-				if err != nil || ctx.Err() != nil || p.top[p.tabs.Selected()] != w {
-					result := changedAPK
-					if errors.Is(err, downloader.ErrInvalidAPK) {
-						result = invalidAPK
-					} else if ctx.Err() != nil || p.top[p.tabs.Selected()] != w {
-						result = canceledAPK
+				if ctx.Err() != nil || p.top[p.tabs.Selected()] != w {
+					p.installation.Set(installResult{})
+					return
+				}
+				if err != nil {
+					switch {
+					case errors.Is(err, downloader.ErrMediaMissing):
+						if missing != nil {
+							missing.Set(true)
+						}
+						p.installResult(installResult{t.ID, changedAPK})
+					case errors.Is(err, downloader.ErrInvalidAPK):
+						p.installResult(installResult{t.ID, invalidAPK})
+					default:
+						p.installation.Set(installResult{})
+						p.actionToast(installEvent, p.tr(labelUnclear))
 					}
-					p.installResult(installResult{t.ID, result})
 					return
 				}
 				go func() {
@@ -173,9 +191,19 @@ func (p *phone) installButton(ctx context.Context, t downloader.Task, layout ins
 						r = installResult{t.ID, failedAPK}
 					}
 					mygo.RunOnMain(func() {
-						if p.installation.Get() == op {
-							p.installResult(r)
+						if p.installation.Get() != op {
+							return
 						}
+						// Permission is a prompt for this tap, never a task state
+						// to replay when the same APK appears on another page.
+						if r.Status == permission {
+							p.installation.Set(installResult{})
+							if ctx.Err() == nil && p.top[p.tabs.Selected()] == w {
+								askPermission.Set(true)
+							}
+							return
+						}
+						p.installResult(r)
 					})
 				}()
 			})
@@ -191,10 +219,7 @@ func (p *phone) installButton(ctx context.Context, t downloader.Task, layout ins
 	case installFull:
 		primary(title).Style(s.Width(s.Fill)).Disabled(disabled).OnClick(invoke)
 	}
-	ui.Show(func() bool { return status() == permission }, func() {
-		open := ui.NewSignal(true)
-		p.installPermissionDialog(open, func() { go func() { p.failure(mygo.Native(devicePlugin).Call(ctx, installSettings, nil, nil)) }() })
-	})
+	p.installPermissionDialog(askPermission, func() { p.openSystemSettings(ctx, installSettings) })
 }
 
 const (
@@ -225,7 +250,7 @@ func (p *phone) installPermissionDialog(open *ui.Signal[bool], settings func()) 
 			ui.Text(p.tr(labelPermissionPath)).Style(transferText)
 		})
 		ui.Row().Style(line, s.Wrap(true), s.Justify(s.End), s.Gap(apkGapSM), s.PaddingTop(apkGapXS)).Children(func() {
-			ui.Row().Style(s.MinHeight(toolSize), s.HitSlopY(smallGap), s.Align(s.Center), s.PaddingX(pad)).Role(ui.RoleButton).Label(p.tr(labelPermitLater)).OnClick(func() { open.Set(false); p.installation.Set(installResult{}) }).Children(func() {
+			ui.Row().Style(pillPress, s.MinHeight(toolSize), s.HitSlopY(smallGap), s.Align(s.Center), s.PaddingX(pad)).Role(ui.RoleButton).Label(p.tr(labelPermitLater)).OnClick(func() { open.Set(false) }).Children(func() {
 				ui.Text(p.tr(labelPermitLater)).Style(detailBody, s.FontWeight(s.Medium))
 			})
 			primary(p.tr(labelInstallSettings)).Style(s.MinHeight(toolSize), s.HitSlopY(smallGap), s.PaddingX(pad), s.FontWeight(s.Semibold)).OnClick(func() { open.Set(false); settings() })

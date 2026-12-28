@@ -4,42 +4,46 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"strings"
-	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/lifei6671/github-downloader/internal/downloader"
 	"github.com/lifei6671/github-downloader/internal/network"
-	"github.com/lifei6671/github-downloader/internal/ui/icons"
 )
 
 // docs/design/android/downloads/task-detail-light.html
 const (
-	taskNeutralLight     = "#F0F2F6"
-	taskExpandIcon       = "arrow-down-s"
-	taskOfficial         = "official"
-	taskRecovery         = "task_recovery"
-	taskCertificate      = "check_certificate"
-	taskRelay            = "task_relay"
-	taskRemoved          = "relay_removed"
-	taskEnter            = 220 * time.Millisecond
-	taskExit             = 180 * time.Millisecond
-	taskExpandedRotation = 180
+	taskBusyOpacity   = .55
+	taskNeutralLight  = "#F0F2F6"
+	taskTransferTitle = "android_transfer_details"
+	taskFileTitle     = "android_transfer_file"
+	taskAppTitle      = "android_transfer_app"
+	taskCopyFailed    = "android_transfer_copy_failed"
+	taskCopyHash      = "task_copy_hash"
+	taskCopyIcon      = "clipboard"
+	taskOfficial      = "official"
+	taskRecovery      = "task_recovery"
+	taskRelay         = "task_relay"
+	taskRemoved       = "relay_removed"
 )
 
 var taskNeutral = s.LightDark(s.Hex(taskNeutralLight), s.Hex(ruleDark))
 
 func taskButton[V ui.StringValue, I ui.SVGValue](title V, icon I, bg, fg s.Color) ui.Element {
-	return ui.Row().Style(flex, s.Gap(apkGapXS), s.PaddingX(apkGapSM), s.PaddingY(apkGapSM), s.MinHeight(toolSize), s.Radius(pill), s.Background(bg), s.HitSlopY(smallGap), s.Align(s.Center), s.Justify(s.Center)).Role(ui.RoleButton).Label(title).Children(func() {
-		ui.Icon(icon).Style(s.Width(titleSize), s.Height(titleSize), s.TextColor(fg))
-		ui.Text(title).Style(s.Shrink(one), scaledFont(bodySize), s.LineHeight(apkLabelLine), s.FontWeight(s.Medium), s.TextColor(fg))
+	return ui.Row().Style(flex, s.Gap(apkGapXS), s.PaddingX(apkGapSM), s.PaddingY(apkGapSM), s.MinHeight(searchFieldHeight), s.Radius(gap), s.Background(bg), pillPress, s.Disabled(s.Opacity(taskBusyOpacity)), s.HitSlopY((touch-searchFieldHeight)/twoLines), s.Align(s.Center), s.Justify(s.Center)).Role(ui.RoleButton).Label(title).Children(func() {
+		ui.Icon(icon).ContentTransition(resultChange).Style(s.Width(titleSize), s.Height(titleSize), s.TextColor(fg))
+		ui.Text(title).ContentTransition(resultChange).Style(s.Shrink(one), scaledFont(bodySize), s.LineHeight(apkLabelLine), s.FontWeight(s.Medium), s.TextColor(fg))
 	})
 }
 
 func (p *phone) taskProblem(r transferRow, compact bool) string {
 	t := r.task
+	if key := mobileTLSLabel(network.TLSFailure(t.Error)); key != emptyString {
+		return p.tr(key)
+	}
 	switch {
+	case t.Error == network.ErrBudget.Error():
+		return p.tr(labelRate)
 	case t.IntegrityFailure():
 		return p.tr(labelBadDigest)
 	case t.Error == downloader.ReasonCertificate:
@@ -70,49 +74,35 @@ func (p *phone) taskProblem(r transferRow, compact bool) string {
 
 func (p *phone) taskHeader(row *ui.Signal[transferRow]) {
 	t := row.Get().task
-	app := ui.NewMemo(func() project { return p.taskProject(t) })
-	ui.Row().Style(line).Children(func() {
-		ui.Image(func() ui.ImageSource { return app.Get().icon }).Style(s.Width(logoSize), s.Height(logoSize), s.Radius(gap))
-		ui.Column().Style(flex, s.Gap(apkGapXS)).Children(func() {
-			ui.Text(func() string { return strings.TrimSpace(app.Get().name + historySpacing + t.Resource.Tag) }).Style(detailSectionTitle)
-			ui.Text(func() string { return fileName(row.Get().task) }).Style(apkMetadata, s.SingleLine(false))
+	pr := ui.NewMemo(func() project { return p.taskProject(t) })
+	ui.Row().Style(line, s.Gap(apkGapSM)).Children(func() {
+		app := ui.Row().Style(line, flex)
+		if t.Resource.Owner != emptyString && t.Resource.Repo != emptyString {
+			app.Role(ui.RoleButton).Label(p.tr(taskAppTitle)).Style(rowPress).OnClick(func() { p.details(pr.Get()) })
+		}
+		app.Children(func() {
+			ui.Image(func() ui.ImageSource { return pr.Get().icon }).Style(s.Width(logoSize), s.Height(logoSize), s.Radius(gap))
+			ui.Column().Style(flex, s.Gap(apkGapXS)).Children(func() {
+				ui.Text(func() string { return pr.Get().name }).Style(appName).TruncateMiddle()
+				if t.Resource.Tag != emptyString {
+					ui.Text(t.Resource.Tag).Style(apkMetadata, s.SingleLine(true)).TruncateMiddle()
+				}
+			})
+			if t.Resource.Owner != emptyString && t.Resource.Repo != emptyString {
+				iconGlyph(chevron, pad, secondary)
+			}
 		})
+		// The manager mockup owns the failure badge. The detail page
+		// retains its controls and displays the failure in the action toast.
+		ui.Show(func() bool { return !downloadsFailed.matches(row.Get().stage()) }, func() { p.taskBadge(row) })
 	})
 	ui.Column().Style(s.Width(s.Fill), s.Gap(apkGapSM)).Children(func() {
-		ui.Row().Style(line, s.Wrap(true), s.Justify(s.SpaceBetween)).Children(func() {
-			ui.Text(func() string {
-				r := row.Get()
-				if r.stage() == transferWaiting && r.ticket.WiFi {
-					return p.tr(labelTaskWaitWifi)
-				}
-				return p.tr(transferTitles[r.stage()])
-			}).Style(transferText, s.FontWeight(s.Medium), s.TextColor(func() s.Color { return row.Get().stage().color() }))
-			ui.Text(func() string {
-				r := row.Get()
-				if r.stage() != transferRunning {
-					return r.percent()
-				}
-				return strings.TrimSpace(r.percent() + historySpacing + p.taskRate(r))
-			}).Style(apkMetadata, s.TextColor(ink))
-		})
+		ui.Text(func() string { return fileName(row.Get().task) }).Style(transferText, s.SingleLine(false))
 		taskProgress(row, apkGapSM)
-		ui.Row().Style(line, s.Wrap(true), s.Justify(s.SpaceBetween)).Children(func() {
-			ui.Text(func() string { return fmt.Sprintf(p.tr(labelTaskReceived), p.attachmentSize(row.Get().received())) }).Style(apkMetadata)
-			ui.Show(func() bool { return row.Get().task.Resource.Size > first }, func() {
-				ui.Text(func() string {
-					return fmt.Sprintf(p.tr(labelTaskTotal), p.attachmentSize(row.Get().task.Resource.Size))
-				}).Style(apkMetadata)
-			})
-		})
-		ui.Show(func() bool {
-			r := row.Get()
-			stage := r.stage()
-			return stage == transferFailed || stage == transferSaveFailed || stage == transferReview || stage == transferUnknown
-		}, func() {
-			ui.Text(func() string { return p.taskProblem(row.Get(), false) }).Style(transferText, s.TextColor(transferRed))
-		})
+		p.taskStats(row)
 	})
 }
+
 func (p *phone) taskSource(source string) string {
 	if source == taskOfficial {
 		return p.tr(taskOfficial)
@@ -132,62 +122,102 @@ func (p *phone) taskSource(source string) string {
 }
 
 func (p *phone) taskInformation(row *ui.Signal[transferRow]) {
-	ui.Column().Style(s.Width(s.Fill)).Children(func() {
-		divider()
-		ui.Row().Style(line, s.Wrap(true), s.Justify(s.SpaceBetween), s.PaddingY(gap)).Children(func() {
-			ui.Text(p.tr(labelIntegrity)).Style(detailBody)
-			ui.Text(func() string {
-				t := row.Get().task
-				switch {
-				case t.IntegrityFailure():
-					return p.tr(labelBadDigest)
-				case t.Verified():
-					return p.tr(labelDone)
-				case t.CatalogVerified():
-					return p.tr(labelTaskCatalogVerified)
-				case t.State == downloader.StateCompleted || t.Resource.SHA256 == emptyString && t.ExpectedSHA256 == emptyString:
-					return p.tr(labelTaskUnverified)
-				default:
-					return p.tr(labelTaskVerifyLater)
-				}
-			}).Style(transferText, s.TextColor(ink), s.FontWeight(s.Medium))
+	ui.DynamicOn(func() bool { return row.Get().done() }, func(done bool) {
+		if done {
+			p.taskIntegrity(row)
+		}
+		ui.Column().Style(glassCard, s.Padding(pad), s.Gap(gap)).Children(func() {
+			title := taskTransferTitle
+			if done {
+				title = taskFileTitle
+			}
+			ui.Row().Style(line).Children(func() {
+				iconGlyph(folderIcon, titleSize, blue)
+				ui.Text(p.tr(title)).Style(detailSectionTitle, flex)
+			})
+			divider()
+			ui.Row().Style(line).Children(func() {
+				ui.Text(p.tr(labelTaskChannel)).Style(transferText)
+				ui.Text(func() string { return p.taskSource(row.Get().task.Source) }).Style(transferText, flex, s.TextAlign(s.End), s.TextColor(ink))
+			})
+			ui.Row().Style(line).Children(func() {
+				ui.Text(p.tr(labelTaskFolder)).Style(transferText)
+				ui.Text(p.tr(labelTaskPath)).Style(transferText, flex, s.TextAlign(s.End), s.TextColor(ink))
+			})
+			ui.Column().Style(s.Width(s.Fill), s.Gap(apkGapXS)).Children(func() {
+				ui.Text(p.tr(labelTaskRelease)).Style(transferText)
+				ui.Text(func() string { return row.Get().task.Resource.URL }).Style(apkMetadata, s.SingleLine(false))
+			})
 		})
-		divider()
-		ui.Column().Style(s.Width(s.Fill), s.PaddingY(gap), s.Gap(apkGapXS)).Children(func() {
-			ui.Text(p.tr(labelTaskFolder)).Style(detailBody)
-			ui.Text(p.tr(labelTaskPath)).Style(transferText, s.TextColor(ink))
-		})
-		divider()
+		if !done {
+			p.taskIntegrity(row)
+		}
 	})
-	expanded := ui.NewSignal(false)
-	ui.Column().Style(s.Width(s.Fill), s.Radius(pad), s.Background(panel)).Children(func() {
-		ui.Row().Style(line, s.PaddingX(pad), s.PaddingY(gap), s.HitSlopY(detailButtonSlop)).Role(ui.RoleButton).Label(p.tr(labelSources)).OnClick(func() { expanded.Set(!expanded.Get()) }).Children(func() {
-			ui.Text(p.tr(labelSources)).Style(detailBody, flex, s.TextColor(ink), s.FontWeight(s.Semibold))
-			ui.Icon(icons.Must(taskExpandIcon)).Style(s.Width(titleSize), s.Height(titleSize), s.TextColor(secondary), ui.Animate(&ui.Transition{Pose: true, Animation: ui.Animation{Duration: taskEnter, Ease: ui.EaseOut}}), s.Dynamic(func() s.Attr {
-				if expanded.Get() {
-					return s.Rotate(taskExpandedRotation)
-				}
-				return s.Rotate(first)
-			}))
+}
+
+func taskIntegrityLabel(t downloader.Task) string {
+	switch {
+	case t.IntegrityFailure():
+		return labelBadDigest
+	case t.Verified():
+		return labelDone
+	case t.CatalogVerified():
+		return labelTaskCatalogVerified
+	case t.State == downloader.StateCompleted || t.Resource.SHA256 == emptyString && t.ExpectedSHA256 == emptyString:
+		return labelTaskUnverified
+	default:
+		return labelTaskVerifyLater
+	}
+}
+
+func (p *phone) taskIntegrity(row *ui.Signal[transferRow]) {
+	ui.Column().Style(glassCard, s.Padding(pad), s.Gap(gap)).Children(func() {
+		ui.Row().Style(line).Children(func() {
+			iconGlyph(shieldIcon, titleSize, blue)
+			ui.Text(p.tr(labelIntegrity)).Style(detailSectionTitle, flex)
 		})
-		ui.Show(expanded.Get, func() {
-			ui.Column().Style(s.Width(s.Fill), s.PaddingX(pad), s.PaddingBottom(pad), s.Gap(gap), s.Shrink(first), ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: taskEnter, Ease: ui.EaseOut}, ExitDuration: taskExit}), s.Enter(s.Collapse(true)), s.Exit(s.Collapse(true))).Children(func() {
-				divider()
-				ui.Column().Style(s.Width(s.Fill), s.Gap(apkGapXS)).Children(func() {
-					ui.Text(p.tr(labelTaskChannel)).Style(transferText)
-					ui.Text(func() string { return p.taskSource(row.Get().task.Source) }).Style(transferText, s.TextColor(ink))
-				})
-				ui.Column().Style(s.Width(s.Fill), s.Gap(apkGapXS)).Children(func() {
-					ui.Text(p.tr(labelTaskRelease)).Style(transferText)
-					ui.Text(func() string { return row.Get().task.Resource.URL }).Style(apkMetadata, s.SingleLine(false))
-				})
-				ui.Show(func() bool { return row.Get().done() && row.Get().task.FinalSHA256 != emptyString }, func() {
-					ui.Column().Style(s.Width(s.Fill), s.Gap(apkGapXS)).Children(func() {
-						ui.Text(p.tr(labelTaskHash)).Style(transferText)
-						ui.Text(func() string { return row.Get().task.FinalSHA256 }).Style(apkMetadata, s.SingleLine(false))
+		ui.DynamicOn(func() string { return taskIntegrityLabel(row.Get().task) }, func(key string) {
+			fg := secondary
+			switch key {
+			case labelDone, labelTaskCatalogVerified:
+				fg = successInk
+			case labelBadDigest:
+				fg = transferRed
+			case labelTaskUnverified:
+				fg = transferAmber
+			}
+			ui.Text(p.tr(key)).Style(transferText, s.TextColor(fg), s.FontWeight(s.Semibold))
+		})
+		// A catalog digest is not an official release digest.
+		ui.Show(func() bool { return row.Get().task.Resource.SHA256 != emptyString }, func() {
+			divider()
+			ui.Text(p.tr(labelDigest)).Style(transferText)
+			ui.Text(func() string { return row.Get().task.Resource.SHA256 }).Style(apkMetadata, s.SingleLine(false))
+		})
+		ui.Show(func() bool { return row.Get().done() && row.Get().task.FinalSHA256 != emptyString }, func() {
+			divider()
+			feedback := p.actionFeedback(taskCopyHash)
+			feedback.confirm = true
+			ui.Row().Style(line).Children(func() {
+				ui.Text(p.tr(labelTaskHash)).Style(transferText, flex)
+				iconButton(p.tr(taskCopyHash), toolSize, func() {
+					p.clearActionError(taskCopyHash)
+					feedback.run(func(done func(string)) {
+						feedback.view.WriteClipboardThen(row.Get().task.FinalSHA256, func(err error) {
+							if err != nil {
+								done(p.tr(taskCopyFailed))
+								return
+							}
+							done(emptyString)
+						})
+					})
+				}).Disabled(feedback.busy).Children(func() {
+					ui.DynamicOn(feedback.transient, func(phase iconPhase) {
+						feedbackGlyph(titleSize, phase, func() { iconGlyph(taskCopyIcon, titleSize, blue) })
 					})
 				})
 			})
+			ui.Text(func() string { return row.Get().task.FinalSHA256 }).Style(apkMetadata, s.SingleLine(false))
 		})
 	})
 }

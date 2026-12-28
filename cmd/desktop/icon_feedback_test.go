@@ -33,18 +33,17 @@ func TestIconFeedbackWaitsForResultAndRejectsRepeat(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	view.Advance(iconHold)
+	view.Advance(iconWait)
 	if calls != one || !f.busy() {
 		t.Fatal(calls, f.phase.Get())
 	}
 	finish(emptyString)
 	view.Frame()
-	if f.phase.Get() != iconConfirmed || f.transient() != iconReady {
+	if f.phase.Get() != iconReady || f.transient() != iconReady {
 		t.Fatal(f.phase.Get())
 	}
-	view.Advance(iconHold)
-	if f.phase.Get() != iconReady {
-		t.Fatal(f.phase.Get())
+	if err := view.Click(feedbackTap); err != nil || calls != twoTaps {
+		t.Fatal(err, calls)
 	}
 }
 
@@ -66,7 +65,7 @@ func TestIconFeedbackToastAndRetry(t *testing.T) {
 		t.Fatal(f.phase.Get(), view.Texts())
 	}
 	view.Advance(iconWait)
-	if f.phase.Get() != iconFailed || !view.HasText(message) {
+	if f.phase.Get() != iconReady || !view.HasText(message) {
 		t.Fatal(f.phase.Get(), view.Texts())
 	}
 	result = emptyString
@@ -75,7 +74,7 @@ func TestIconFeedbackToastAndRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	view.Advance(iconFade)
-	if f.phase.Get() != iconConfirmed || view.HasText(message) {
+	if f.phase.Get() != iconReady || view.HasText(message) {
 		t.Fatal(f.phase.Get(), view.Texts())
 	}
 }
@@ -150,5 +149,45 @@ func TestActionFailureSurvivesClosingViewOnce(t *testing.T) {
 	view.Close()
 	if len(messages) != one || messages[first] != message {
 		t.Fatal(messages)
+	}
+}
+
+func TestCopyFeedbackConfirmsOnlySuccessAndAllowsImmediateRetry(t *testing.T) {
+	var feedback *iconFeedback
+	var finish func(string)
+	view := ui.NewTester(func() {
+		feedback = newIconFeedback()
+		feedback.confirm = true
+		ui.Button(feedbackTap).OnClick(func() { feedback.run(func(done func(string)) { finish = done }) })
+	}, feedbackWidth, feedbackHeight)
+	defer view.Close()
+	click := func() {
+		t.Helper()
+		if err := view.Click(feedbackTap); err != nil {
+			t.Fatal(err)
+		}
+	}
+	click()
+	finish(emptyString)
+	view.Advance(iconWait)
+	if feedback.busy() || feedback.transient() != iconConfirmed {
+		t.Fatal(feedback.transient())
+	}
+	click()
+	view.Advance(iconResultHold)
+	if !feedback.busy() {
+		t.Fatal(feedback.transient())
+	}
+	finish(feedbackClose)
+	view.Frame()
+	if feedback.transient() != iconReady || !view.HasText(feedbackClose) {
+		t.Fatal(feedback.transient(), view.Texts())
+	}
+	click()
+	finish(emptyString)
+	view.Advance(iconWait)
+	view.Advance(iconResultHold)
+	if feedback.transient() != iconReady || view.HasText(feedbackClose) {
+		t.Fatal(feedback.transient(), view.Texts())
 	}
 }

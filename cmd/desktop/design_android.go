@@ -12,19 +12,19 @@ const (
 	successDark    = "#104821"
 	successLight   = "#146C2E"
 	successFill    = "#C4EED0"
-	panelLight     = "#F6F7FA"
+	panelLight     = "#F7F9FF"
 	secondaryLight = "#475569"
 	inkLight       = "#111827"
 	blueSoftLight  = "#EBF1FF"
-	ruleLight      = "#E5E7EB"
-	canvasDark     = "#111318"
-	panelDark      = "#181B22"
-	secondaryDark  = "#9CA3AF"
+	ruleLight      = "#E0E7F5"
+	canvasDark     = "#101526"
+	panelDark      = "#1D253D"
+	secondaryDark  = "#B9C5E0"
 	inkDark        = "#F3F4F6"
 	blueDark       = "#93B4FF"
 	onBlueDark     = "#00297B"
-	blueSoftDark   = "#1A2947"
-	ruleDark       = "#2B303C"
+	blueSoftDark   = "#253F6B"
+	ruleDark       = "#34415D"
 
 	shieldIcon  = "shield-check"
 	gearIcon    = "settings-3"
@@ -49,7 +49,7 @@ const (
 var (
 	successInk  = s.LightDark(s.Hex(successLight), s.Hex(successFill))
 	successTint = s.LightDark(s.Hex(successFill), s.Hex(successDark))
-	canvas      = s.LightDark(s.Hex(onCobalt), s.Hex(canvasDark))
+	canvas      = s.LightDark(s.Hex(canvasLight), s.Hex(canvasDark))
 	panel       = s.LightDark(s.Hex(panelLight), s.Hex(panelDark))
 	secondary   = s.LightDark(s.Hex(secondaryLight), s.Hex(secondaryDark))
 	ink         = s.LightDark(s.Hex(inkLight), s.Hex(inkDark))
@@ -85,30 +85,27 @@ func compact(text string, filled bool, click func()) ui.Element {
 		ui.Text(text).Style(scaledFont(captionSize), s.FontWeight(s.Bold), s.TextColor(fg), s.SingleLine(true))
 	})
 }
-func logo(src ui.ImageSource) {
-	if src == nil {
-		src = icons.Must(gitIcon)
-	}
-	ui.Image(func() ui.ImageSource { return src }).Style(s.Width(logoSize), s.Height(logoSize), s.Radius(gap))
-}
 
 const gitIcon = "github"
 
 const (
 	pressTint         = 0.10
+	pressOpacity      = 0.76
+	rowPressedScale   = 0.985
+	cardPressedScale  = 0.97
 	pillPressedScale  = 0.96
-	iconPressedScale  = 0.84
-	iconWarning       = "error-warning"
+	iconPressedScale  = 0.90
 	iconConfirmedMark = "checkbox-circle"
-	iconRemovedMark   = "indeterminate-circle"
 )
 
 var (
-	iconMotion = ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: iconFade}})
+	resultChange = ui.ContentTransition{Animation: ui.Animation{Duration: iconFade, Ease: ui.EaseOut}}
+	iconMotion   = ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: iconFade, Ease: ui.EaseOut}})
 	// Paint only the pressed target. Keep its bounds and its siblings fixed.
-	rowPress   = s.Of(s.Pressed(s.Background(canvas.Mix(ink, pressTint))), iconMotion)
-	panelPress = s.Of(s.Pressed(s.Background(panel.Mix(ink, pressTint))), iconMotion)
-	pillPress  = s.Of(s.Pressed(s.Scale(pillPressedScale)), iconMotion)
+	rowPress   = s.Of(s.Pressed(s.Scale(rowPressedScale), s.Background(canvas.Mix(ink, pressTint))), iconMotion)
+	cardPress  = s.Of(s.Pressed(s.Scale(cardPressedScale), s.Background(panel.Mix(ink, pressTint))), iconMotion)
+	panelPress = s.Of(s.Pressed(s.Scale(rowPressedScale), s.Background(panel.Mix(ink, pressTint))), iconMotion)
+	pillPress  = s.Of(s.Pressed(s.Scale(pillPressedScale), s.Opacity(pressOpacity)), iconMotion)
 )
 
 // Navigation and dismiss buttons acknowledge the press without delaying
@@ -133,12 +130,20 @@ func feedbackGlyph(size int, phase iconPhase, idle func()) {
 			loadingIndicator(float32(size))
 		case iconConfirmed:
 			iconGlyph(iconConfirmedMark, size, successInk)
-		case iconRemoved:
-			iconGlyph(iconRemovedMark, size, blue)
-		case iconFailed:
-			iconGlyph(iconWarning, size, transferRed)
 		case iconReady:
 			idle()
 		}
+	})
+}
+
+func retryAction(label string, retry func()) {
+	compact(label, false, retry).Style(s.AlignSelf(s.Center), s.MinHeight(touch), s.HitSlopY(first), sectionEntrance(first))
+}
+
+func selectionRow(selected *ui.Signal[bool], label string, disabled func() bool) {
+	ui.CheckboxBase(selected).Label(label).Disabled(disabled).Style(line, panelPress, s.MinHeight(touch),
+		s.PaddingX(gap), s.Radius(apkGapSM), s.Gap(gap), s.Background(panel), s.Disabled(s.Opacity(pressOpacity))).Children(func() {
+		settingCheck(selected)
+		ui.Text(label).Style(settingTitle, flex)
 	})
 }

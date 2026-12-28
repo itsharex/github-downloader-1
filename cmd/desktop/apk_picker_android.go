@@ -15,10 +15,10 @@ const (
 	apkGapSM        = 8
 	apkIndicator    = 36
 	apkVisibleRows  = 4
-	apkRowHeight    = 64
+	apkRowHeight    = 76
 	apkHeaderHeight = 80
-	apkFooterHeight = 70
-	apkMinHeight    = 282
+	apkFooterHeight = 104
+	apkMinHeight    = 302
 	apkTitleLine    = 24.0 / titleSize
 	apkSubtitleLine = 16.0 / captionSize
 	apkLabelLine    = 20.0 / bodySize
@@ -48,9 +48,13 @@ func (p *phone) apkHeader(name, tag string, show *ui.Signal[bool]) {
 		ui.Row().Style(line, s.Gap(apkGapSM)).Children(func() {
 			ui.Column().Style(flex, s.Gap(apkGapXS)).Children(func() {
 				ui.Text(p.tr(labelSelectApk)).Style(heading, s.TextColor(ink), s.FontWeight(s.Semibold), s.LineHeight(apkTitleLine))
-				ui.Text(fmt.Sprintf(p.tr(labelPickVariant), name, tag)).Style(muted, s.LineHeight(apkSubtitleLine))
+				subtitle := fmt.Sprintf(p.tr(labelPickVariant), name, tag)
+				if len(p.info.ABIs) > first {
+					subtitle = fmt.Sprintf(p.tr(labelDeviceArch), p.info.ABIs[first])
+				}
+				ui.Text(subtitle).Style(muted, s.LineHeight(apkSubtitleLine))
 			})
-			p.tool(closeIcon, labelClose, func() { show.Set(false) })
+			iconButton(p.tr(labelClose), toolSize, func() { show.Set(false) }).Style(glassCard, s.Width(toolSize), s.Radius(pill)).Children(func() { iconGlyph(closeIcon, iconSide, secondary) })
 		})
 	})
 }
@@ -58,22 +62,20 @@ func (p *phone) apkHeader(name, tag string, show *ui.Signal[bool]) {
 func (p *phone) apkOption(r github.Release, a github.Asset, recommended int64) {
 	f := assetmatch.ParseFeatures(a.Name, r.Tag)
 	c := assetmatch.AndroidCandidate(a, r.Repo, r.Tag, p.info.ABIs, p.info.API)
-	ui.Column().Style(flex, s.Gap(apkGapXS), s.PaddingY(gap)).Children(func() {
+	ui.Column().Style(flex, s.Gap(apkGapXS)).Children(func() {
+		ui.Text(a.Name).Style(appName, scaledFont(bodySize), s.LineHeight(apkLabelLine)).TruncateMiddle()
 		ui.Row().Style(line, s.Wrap(true), s.Gap(apkGapSM)).Children(func() {
-			if c.APK {
-				ui.Text(apkTitle(p.lang.Get(), f)).Style(scaledFont(bodySize), s.TextColor(ink), s.FontWeight(s.Semibold), s.LineHeight(apkLabelLine))
-			}
 			if a.Size >= first {
-				ui.Text(p.attachmentSize(a.Size)).Style(apkMetadata)
+				ui.Text(p.attachmentSize(a.Size)).Style(muted)
 			}
-			if recommended == a.ID || c.APK && c.Rank >= first && c.Rank < len(p.info.ABIs) {
-				badge := labelArchMatch
-				if recommended == a.ID {
-					badge = labelRecommended
-				}
-				ui.Text(p.tr(badge)).Style(muted, s.LineHeight(apkMonoLine), s.FontWeight(s.Medium), s.TextColor(apkBadgeInk), s.Background(blueSoft), s.PaddingX(apkGapSM), s.PaddingY(apkGapXS), s.Radius(apkGapXS))
+			if c.APK {
+				ui.Text(apkTitle(p.lang.Get(), f)).Style(muted)
+			}
+			if recommended == a.ID {
+				historyBadge(p.tr(labelDetailRecommended), blueSoft, blue)
+			} else if c.APK && c.Rank >= first && c.Rank < len(p.info.ABIs) {
+				historyBadge(p.tr(labelArchMatch), panel, secondary)
 			}
 		})
-		ui.Text(a.Name).Style(apkMetadata).TruncateMiddle()
 	})
 }

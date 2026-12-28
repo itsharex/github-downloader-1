@@ -1,14 +1,11 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"embed"
 	"encoding/json"
 	"errors"
-	"image/color"
-	"image/png"
 	"log"
 	"slices"
 	"time"
@@ -22,7 +19,6 @@ import (
 	mt "github.com/lifei6671/github-downloader/internal/mobiletransfer"
 	"github.com/lifei6671/github-downloader/internal/network"
 	"github.com/lifei6671/github-downloader/internal/store"
-	"github.com/lifei6671/github-downloader/internal/ui/icons"
 	"github.com/lifei6671/github-downloader/locales"
 )
 
@@ -39,13 +35,8 @@ const (
 	mediaMethod                   = "media"
 	notificationsMethod           = "notifications"
 	eventBuffer                   = 128
-	iconPixels                    = 72
 	iconMarket                    = "store-2"
 	iconDownloads                 = "download"
-	homeTab                       = 0
-	libraryTab                    = 1
-	downloadsTab                  = 2
-	tabCount                      = 3
 	iconLibrary                   = "grid"
 	bytesPerKB                    = 1024
 	pad                           = 16
@@ -65,7 +56,7 @@ const (
 )
 
 const barColorsMethod = "barColors"
-const cobalt = "#164ECA"
+const cobalt = "#004AC6"
 const onCobalt = "#FFFFFF"
 
 var (
@@ -83,12 +74,17 @@ type deviceInfo struct {
 }
 
 type phone struct {
-	pendingErrors []ui.Toast
-	libraryEdits  map[string]func(bool)
-	transfers     transferActions
-	panes         [tabCount]detailPane
-	policy        *ui.Signal[store.MobilePolicy]
-	automatic     bool
+	quickPick                   map[*mygo.Window]func(project, *ui.Signal[bool])
+	scrollTop                   [tabCount]func()
+	firstChild                  [tabCount]*mygo.Window
+	recentSearch                *ui.Signal[[]string]
+	activeCount, permissionText *ui.Signal[string]
+	pendingToasts               []ui.Toast
+	libraryEdits                map[string]func(bool)
+	transfers                   transferActions
+	panes                       [tabCount]detailPane
+	policy                      *ui.Signal[store.MobilePolicy]
+	automatic                   bool
 
 	shelf                           *ui.Signal[*libraryList]
 	checking                        *ui.Signal[bool]
@@ -108,8 +104,9 @@ type phone struct {
 	events                            chan func()
 	savedMobile                       app.MobileSettings // Owned by the serial event loop.
 	tabs                              *mygo.Tabs
+	nav                               navMotion
+	reveal                            map[*mygo.Window]func()
 	top                               [tabCount]*mygo.Window
-	root                              *mygo.Window
 	ready, wifi, market, proxyEnabled *ui.Signal[bool]
 	lang, appearance                  *ui.Signal[string]
 	views                             map[*mygo.Window]*ui.Context
@@ -128,16 +125,18 @@ func (p *phone) tr(key string) string { return locales.T(p.lang.Get(), key) }
 func (p *phone) post(fn func()) { p.events <- fn }
 
 func (p *phone) failure(err error) {
-	if err != nil {
-		mygo.RunOnMain(func() { p.toastError(p.tr(labelUnavailable)) })
+	if err != nil && !errors.Is(err, context.Canceled) {
+		mygo.RunOnMain(func() { p.actionError(p.failureMessage(err, labelUnavailable)) })
 	}
 }
 
 func main() {
 	mygo.App.SetLanguages(languageEnglish, languageChinese)
-	p := &phone{policy: ui.NewSignal(store.MobilePolicy{}), shelf: ui.NewSignal(new(libraryList)), checking: ui.NewSignal(false),
+	p := &phone{nav: newNavMotion(), reveal: make(map[*mygo.Window]func()), policy: ui.NewSignal(store.MobilePolicy{}), shelf: ui.NewSignal(new(libraryList)), checking: ui.NewSignal(false),
 		libraryReady: ui.NewSignal(false), libraryRefreshing: ui.NewSignal(false), marketRefreshing: ui.NewSignal(false),
 		installation: ui.NewSignal(installResult{}),
+		recentSearch: ui.NewSignalFunc([]string{}, nil),
+		activeCount:  ui.NewSignal(emptyString), permissionText: ui.NewSignal(labelLoading),
 		history:      ui.NewSignalFunc(map[string][]downloader.Task{}, nil),
 		events:       make(chan func(), eventBuffer),
 		reported:     make(map[string]int64),
@@ -202,10 +201,10 @@ func main() {
 		mygo.App.OnDidBecomeActive(func() {
 			p.foreground = true
 			if view := p.activeView(); view != nil {
-				for _, notice := range p.pendingErrors {
+				for _, notice := range p.pendingToasts {
 					view.AddToast(notice)
 				}
-				p.pendingErrors = nil
+				p.pendingToasts = nil
 			}
 			p.foregroundMaintenance()
 		})
@@ -218,73 +217,67 @@ func main() {
 			p.post(func() { p.controller.Background() })
 		})
 		var tabs []mygo.TabItem
-		for i, item := range []struct {
-			key  string
-			icon *ui.SVG
-			body func()
-		}{{labelMarket, icons.Must(iconMarket), p.home}, {labelLibrary, icons.Filled(iconLibrary), p.library}, {labelTransfers, icons.Must(iconDownloads), p.downloads}} {
-			var buf bytes.Buffer
-			if err := png.Encode(&buf, item.icon.Image(iconPixels, iconPixels, color.Black)); err != nil {
-				log.Fatal(err)
-			}
-			title := p.tr(item.key)
+		for i, body := range []func(){p.home, p.searchHome, p.library, p.downloads, p.settingsPage} {
 			var w *mygo.Window
-			w = mygo.NewWindow(mygo.WindowOptions{Hidden: true, Title: title, Content: ui.View(func() {
+			w = mygo.NewWindow(mygo.WindowOptions{Hidden: true, Content: ui.View(func() {
 				p.mobileTheme(w)
-				pane := &p.panes[i]
-				pane.selection = ui.NewSignal((*panePage)(nil))
-				size := ui.Current().Size()
-				pane.wide = func() bool { return size.Get().Width >= twoPaneWidth }
-				ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(canvas)).Children(func() {
-					scroll := ui.ScrollView().Style(s.Background(canvas), flex, s.Height(s.Fill))
-					if i == homeTab {
-						scroll = scroll.PullToRefresh(p.marketRefreshing, func() {
-							if p.ready.Get() && p.market.Get() && !p.loading.Get() {
-								p.loadMarket(app.MarketRefresh)
-							} else {
-								p.marketRefreshing.Set(false)
-							}
-						})
-					}
-					if i == libraryTab {
-						scroll = scroll.PullToRefresh(p.libraryRefreshing, func() { p.checkLibrary(first, true) })
-					}
-					scroll.Children(func() {
-						size, safe := scroll.Size(), ui.Current().SafeArea()
-						list := ui.Column().Style(s.PaddingX(pad), s.PaddingY(smallGap), s.Gap(gap), s.MinHeight(func() float32 { return size.Get().Height - safe.Get().Bottom }))
+				p.glassWindow(i, w, false, func() {
+					pane := &p.panes[i]
+					pane.selection = ui.NewSignal((*panePage)(nil))
+					size := ui.Current().Size()
+					pane.wide = func() bool { return i != settingsTab && size.Get().Width >= twoPaneWidth }
+					ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+						scroll := ui.ScrollView().Style(flex, s.Height(s.Fill))
+						p.scrollTop[i] = func() { scroll.ScrollTo(first, first, ui.Animation{Duration: iconFade}) }
 						if i == homeTab {
-							watchPageEnd(scroll, list, func() {
-								if p.nextMarketPage != nil && !p.loading.Get() {
-									p.nextMarketPage()
+							scroll = scroll.PullToRefresh(p.marketRefreshing, func() {
+								if p.ready.Get() && p.market.Get() && !p.loading.Get() {
+									p.loadMarket(app.MarketRefresh)
+								} else {
+									p.marketRefreshing.Set(false)
 								}
 							})
 						}
-						list.Children(func() {
-							ui.Show(p.ready.Get, func() {
-								ui.For(func() []string { return []string{p.lang.Get()} }, func(k string) string { return k }, func(string) { item.body() })
-							}, func() { delayedLoading(loadingRow) })
+						if i == libraryTab {
+							scroll = scroll.PullToRefresh(p.libraryRefreshing, func() { p.checkLibrary(first, true, nil) })
+						}
+						scroll.Children(func() {
+							size, safe := scroll.Size(), ui.Current().SafeArea()
+							list := ui.Column().Style(s.PaddingX(pad), s.PaddingTop(smallGap), s.PaddingBottom(navReserve), s.MaxWidth(pageMax), s.Width(s.Fill), s.AlignSelf(s.Center), s.Gap(gap), s.MinHeight(func() float32 { return size.Get().Height - safe.Get().Bottom }))
+							if i == homeTab {
+								watchPageEnd(scroll, list, func() {
+									if p.nextMarketPage != nil && !p.loading.Get() {
+										p.nextMarketPage()
+									}
+								})
+							}
+							list.Children(func() {
+								ui.Show(p.ready.Get, func() {
+									ui.For(func() []string { return []string{p.lang.Get()} }, func(k string) string { return k }, func(string) { body() })
+								}, func() { delayedLoading(loadingRow) })
+							})
 						})
-					})
-					ui.Show(pane.wide, func() {
-						ui.Row().Style(s.Width(hairline), s.Height(s.Fill), s.Background(rule))
-						ui.Column().Style(flex, s.Height(s.Fill)).Children(func() {
-							ui.DynamicOn(pane.selection.Get, func(selected *panePage) {
-								if selected != nil {
-									ctx, cancel := context.WithCancel(context.Background())
-									ui.OnCleanup(cancel)
-									page(func() {
-										ui.Row().Style(line).Children(func() {
-											ui.Text(selected.title).Style(heading, flex, s.SingleLine(true))
-											p.tool(closeIcon, labelClose, func() { p.leaveInstall(); pane.selection.Set(nil) })
+						ui.Show(pane.wide, func() {
+							ui.Row().Style(s.Width(hairline), s.Height(s.Fill), s.Background(rule))
+							ui.Column().Style(flex, s.Height(s.Fill)).Children(func() {
+								ui.DynamicOn(pane.selection.Get, func(selected *panePage) {
+									if selected != nil {
+										ctx, cancel := context.WithCancel(context.Background())
+										ui.OnCleanup(cancel)
+										ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), sectionEntrance(pad)).Children(func() {
+											ui.Row().Style(line, s.PaddingX(pad), s.PaddingTop(smallGap)).Children(func() {
+												ui.Text(selected.title).Style(heading, flex, s.SingleLine(true))
+												p.tool(closeIcon, labelClose, func() { p.leaveInstall(); pane.selection.Set(nil) })
+											})
+											ui.Column().Style(fillRemaining).Children(func() { selected.body(ctx, pane.window) })
 										})
-										selected.body(ctx, pane.window)
-									})
-								} else {
-									ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(gap)).Children(func() {
-										ui.Icon(item.icon).Style(s.Width(logoSize), s.Height(logoSize), s.TextColor(blue))
-										ui.Text(func() string { return p.tr(labelChooseDetail) }).Style(muted)
-									})
-								}
+									} else {
+										ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(gap)).Children(func() {
+											ui.Icon(tabGlyph(i)).Style(s.Width(logoSize), s.Height(logoSize), s.TextColor(blue))
+											ui.Text(func() string { return p.tr(labelChooseDetail) }).Style(muted)
+										})
+									}
+								})
 							})
 						})
 					})
@@ -292,15 +285,14 @@ func main() {
 			})})
 			p.panes[i].window = w
 			p.top[i] = w
-			tabs = append(tabs, mygo.TabItem{Window: w, Title: title, Icon: buf.Bytes()})
+			tabs = append(tabs, mygo.TabItem{Window: w})
 		}
-		p.root = p.top[homeTab]
 		var err error
 		p.tabs, err = mygo.NewTabs(tabs...)
 		if err != nil {
 			log.Fatal(err)
 		}
-		p.tabs.OnSelect(func(int) { p.leaveInstall() })
+		p.tabs.OnSelect(p.tabChanged)
 		mygo.Theme.OnUpdated(p.tintTabs)
 		go func() { p.failure(p.run(context.Background())) }()
 	})
@@ -309,15 +301,21 @@ func main() {
 	}
 }
 
+var toastMotion = s.Of(s.Enter(s.Translate(first, gap), s.Opacity(first)), s.Exit(s.Translate(first, smallGap), s.Opacity(first)), ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: pageFade, Ease: ui.EaseOut}, ExitDuration: iconFade, ExitEase: ui.EaseIn}))
+
 func (p *phone) mobileTheme(w *mygo.Window) {
 	c := ui.Current()
 	p.views[w] = c
 	ui.OnCleanup(func() { delete(p.views, w) })
+	p.mountQuickPick(w)
 	safe := c.SafeArea()
 	ui.ToastViewportBase(func(v ui.Element) {
-		v.Style(s.Position(s.Absolute), s.Top(func() float32 { return safe.Get().Top + touch + pad }), s.Left(pad), s.Right(pad), s.Align(s.Center), s.Gap(apkGapSM))
+		// Toast layers cover the full surface, including the keyboard inset.
+		v.Style(s.Position(s.Absolute), s.Bottom(func() float32 {
+			return max(toastBottom, safe.Get().Bottom+gap)
+		}), s.Left(pad), s.Right(pad), s.Align(s.Center), s.Gap(apkGapSM))
 	}, func(t ui.ToastParts) {
-		t.Root.Style(s.Width(s.Fill), s.MaxWidth(pageMax), s.Padding(pad), s.Radius(radius), s.Background(ink)).Children(func() {
+		t.Root.Style(toastMotion, s.Width(s.Fill), s.MaxWidth(pageMax), s.Padding(pad), s.Radius(radius), s.Background(ink)).Children(func() {
 			ui.Text(t.Title).Style(s.Width(s.Fill), scaledFont(bodySize), s.LineHeight(apkLabelLine), s.TextColor(canvas))
 		})
 	})
@@ -326,7 +324,7 @@ func (p *phone) mobileTheme(w *mygo.Window) {
 		light := ui.LightTheme().WithPreferences(pref).WithAccent(s.Hex(cobalt))
 		dark := ui.DarkTheme().WithPreferences(pref).WithAccent(s.Hex(blueDark))
 		// Android also uses the window fill to tint native toolbars during navigation.
-		light.Background, dark.Background = s.Hex(onCobalt), s.Hex(canvasDark)
+		light.Background, dark.Background = s.Hex(canvasLight), s.Hex(canvasDark)
 		// The outgoing screen loses focus at the start of a push. Keep its
 		// accent until it slides away, without changing actual disabled states.
 		light.InactiveAccent, dark.InactiveAccent = s.Color{}, s.Color{}
@@ -348,9 +346,9 @@ func page(body func()) {
 }
 
 func pageLayout(body func(scroll, list ui.Element)) {
-	scroll := ui.ScrollView().Style(s.Background(canvas), s.Width(s.Fill), s.Height(s.Fill))
+	scroll := ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill))
 	scroll.Children(func() {
-		list := ui.Column().Style(s.Padding(pad), s.Gap(gap), s.Width(s.Fill), s.MaxWidth(pageMax), s.AlignSelf(s.Center))
+		list := ui.Column().Style(s.Padding(pad), s.PaddingBottom(navReserve), s.Gap(gap), s.Width(s.Fill), s.MaxWidth(pageMax), s.AlignSelf(s.Center))
 		list.Children(func() { body(scroll, list) })
 	})
 }
@@ -365,10 +363,6 @@ func (p *phone) pushList(title string, build func(context.Context, ui.Element, u
 	})
 }
 
-func toastError(view *ui.Context, text string) {
-	view.AddToast(ui.Toast{ID: text, Title: text, Type: fieldError, Timeout: iconToastTime})
-}
-
 func (p *phone) activeView() *ui.Context {
 	if p.tabs == nil || !p.foreground {
 		return nil
@@ -376,27 +370,25 @@ func (p *phone) activeView() *ui.Context {
 	return p.views[p.top[p.tabs.Selected()]]
 }
 
-func (p *phone) toastError(text string) {
-	if view := p.activeView(); view != nil {
-		toastError(view, text)
-	}
-}
-
 // A command may finish after its original window has closed.
 func (p *phone) actionError(text string) { p.actionToast(text, text) }
 
 func (p *phone) actionToast(id, text string) {
-	notice := ui.Toast{ID: id, Title: text, Type: fieldError, Timeout: iconToastTime}
+	p.queueToast(ui.Toast{ID: id, Title: text, Type: fieldError, Timeout: iconToastTime})
+}
+
+func (p *phone) queueToast(notice ui.Toast) {
 	if view := p.activeView(); view != nil {
 		view.AddToast(notice)
-	} else if !slices.ContainsFunc(p.pendingErrors, func(t ui.Toast) bool { return t.ID == id }) {
-		p.pendingErrors = append(p.pendingErrors, notice)
+	} else if !slices.ContainsFunc(p.pendingToasts, func(t ui.Toast) bool { return t.ID == notice.ID }) {
+		p.pendingToasts = append(p.pendingToasts, notice)
 	}
 }
 
 // Dismiss only this action's previous error when the user retries it.
 func (p *phone) clearActionError(id string) {
 	if id != emptyString {
+		p.pendingToasts = slices.DeleteFunc(p.pendingToasts, func(t ui.Toast) bool { return t.ID == id })
 		for _, view := range p.views {
 			view.CloseToast(id)
 		}
@@ -423,7 +415,7 @@ type detailPane struct {
 }
 
 func (p *phone) inspect(title string, build func(context.Context, *mygo.Window)) {
-	if !p.inspectPane(title, build) {
+	if !p.inspectPane(title, func(ctx context.Context, w *mygo.Window) { page(func() { build(ctx, w) }) }) {
 		p.push(title, build)
 	}
 }
@@ -459,7 +451,7 @@ func (p *phone) pushWindow(title string, build func(context.Context, *mygo.Windo
 	parent := p.top[i]
 	ctx, cancel := context.WithCancel(context.Background())
 	var child *mygo.Window
-	child = mygo.NewWindow(mygo.WindowOptions{Title: title, HideTabsWhenPushed: true, Hidden: true, Content: ui.View(func() { p.mobileTheme(child); build(ctx, child) })})
+	child = mygo.NewWindow(mygo.WindowOptions{Title: title, Hidden: true, Content: ui.View(func() { p.mobileTheme(child); p.glassWindow(i, child, true, func() { build(ctx, child) }) })})
 	// NewWindow substitutes the app name for an empty title. Search and app details draw their own headers.
 	if title == emptyString {
 		child.SetTitle(emptyString)
@@ -467,10 +459,22 @@ func (p *phone) pushWindow(title string, build func(context.Context, *mygo.Windo
 	child.OnClosed(func() {
 		p.leaveInstall()
 		cancel()
-		if p.top[i] == child {
+		// Android reports a multi-pop from the bottom of the removed stack.
+		if p.firstChild[i] == child {
+			p.firstChild[i] = nil
+			p.top[i] = p.panes[i].window
+		} else if p.top[i] == child {
 			p.top[i] = parent
+		} else {
+			return
+		}
+		if resume := p.reveal[p.top[i]]; resume != nil && p.nav.target.Peek() == i {
+			resume()
 		}
 	})
+	if parent == p.panes[i].window {
+		p.firstChild[i] = child
+	}
 	p.top[i] = child
 	parent.Push(child)
 }
@@ -529,6 +533,7 @@ func (p *phone) run(ctx context.Context) error {
 	}
 	p.savedMobile = app.MobileSettings{WiFi: wifi, Policy: policy, Fallback: a.Network.FallbackEnabled()}
 	startup.WiFiOnly = wifi
+	startup.MaxActive = a.Preferences().MaxActive
 	p.controller, err = mt.Open(ctx, a.Store, a.Downloads, p.info.Directory, startup, mediaCall, p.send, p.post, p.update)
 	if err != nil {
 		return err
@@ -561,9 +566,9 @@ func (p *phone) run(ctx context.Context) error {
 }
 
 func button[V ui.StringValue](label V) ui.Element {
-	return ui.Button(label).Style(actionStyle)
+	return ui.Button(label).Style(actionStyle, pillPress)
 }
 
 func primary[V ui.StringValue](label V) ui.Element {
-	return ui.PrimaryButton(label).Style(actionStyle, s.Background(blue), s.TextColor(onBlue))
+	return ui.PrimaryButton(label).Style(actionStyle, pillPress, s.Background(blue), s.TextColor(onBlue))
 }

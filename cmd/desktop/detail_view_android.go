@@ -9,30 +9,34 @@ import (
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/mobile"
+	"github.com/lifei6671/github-downloader/internal/app"
 	"github.com/lifei6671/github-downloader/internal/assetmatch"
+	"github.com/lifei6671/github-downloader/internal/downloader"
 	"github.com/lifei6671/github-downloader/internal/github"
 	"github.com/lifei6671/github-downloader/internal/ui/icons"
 )
 
 // docs/design/android/app-detail/overview-light.html
 const (
-	detailStarIcon        = "star"
-	detailStackIcon       = "stack"
-	detailInstallIcon     = "mobile-download"
-	detailForbidIcon      = "forbid"
-	detailExternalIcon    = "external-link"
-	detailRefreshIcon     = "refresh"
-	detailNameSize        = 22
-	detailTitleLine       = 28.0 / detailNameSize
-	detailButtonHeight    = 44
-	detailButtonSlop      = (touch - detailButtonHeight) / twoLines
-	detailWarningSize     = 40
-	detailWarningBg       = "#FFDCBE"
-	detailWarningInk      = "#2C1600"
-	detailNoteDot         = 5
-	detailSeparatorSize   = 3
-	detailDockSpace       = 80
-	detailVisibleFraction = 0.1
+	detailStarIcon         = "star"
+	detailInstallIcon      = "mobile-download"
+	detailForbidIcon       = "forbid"
+	detailRefreshIcon      = "refresh"
+	detailNameSize         = 20
+	detailTitleLine        = 28.0 / detailNameSize
+	detailButtonHeight     = 44
+	detailButtonSlop       = (touch - detailButtonHeight) / twoLines
+	detailWarningSize      = 40
+	detailWarningBg        = "#FFDCBE"
+	detailWarningInk       = "#2C1600"
+	detailReleases         = "/releases"
+	detailSeparatorSize    = 3
+	labelDetailStart       = "android_detail_start"
+	labelDetailRecommended = "android_detail_recommended"
+	labelDetailAssets      = "android_detail_assets"
+	labelDetailEmpty       = "android_detail_empty"
+	labelDetailVisit       = "android_detail_releases"
 )
 
 var (
@@ -41,7 +45,7 @@ var (
 )
 
 func detailHeader(pr project, name string, meta *ui.Signal[github.Repository]) {
-	ui.Row().Style(line, s.Gap(pad), s.Align(s.Start)).Children(func() {
+	ui.Row().Style(line, s.Gap(pad), s.Align(s.Center)).Children(func() {
 		if pr.icon == nil {
 			ui.Row().Style(s.Width(detailLogo), s.Height(detailLogo), s.Radius(titleSize), s.Background(panel), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 				ui.Icon(icons.Must(gitIcon)).Style(s.Width(toolSize), s.Height(toolSize), s.TextColor(secondary))
@@ -51,7 +55,7 @@ func detailHeader(pr project, name string, meta *ui.Signal[github.Repository]) {
 		}
 		ui.Column().Style(flex, s.Gap(apkGapXS)).Children(func() {
 			ui.Text(name).Style(s.TextColor(ink), scaledFont(detailNameSize), s.LineHeight(detailTitleLine), s.FontWeight(s.Semibold), s.MaxLines(twoLines))
-			ui.Text(pr.query.Owner+sep+pr.query.Repo).Style(detailBody, s.TextColor(blue))
+			ui.Text(pr.query.Owner+sep+pr.query.Repo).Style(muted, s.SingleLine(true)).TruncateMiddle()
 			license := func() string {
 				id := meta.Get().License.SPDX
 				if id == detailUnknownLicense {
@@ -60,8 +64,14 @@ func detailHeader(pr project, name string, meta *ui.Signal[github.Repository]) {
 				return id
 			}
 			hasStars := func() bool { return meta.Get().Stars != nil }
-			ui.Show(func() bool { return hasStars() || license() != emptyString }, func() {
-				ui.Row().Style(line, s.Gap(apkGapXS), s.PaddingTop(apkGapXS), s.Wrap(true)).Children(func() {
+			ui.Show(func() bool { return pr.category != emptyString || hasStars() || license() != emptyString }, func() {
+				// A late SPDX label must not move the segment bar or scroll origin.
+				ui.Row().Style(line, s.Gap(apkGapXS), s.PaddingTop(apkGapXS), s.MinHeight(func() float32 {
+					return apkGapXS + apkGapSM + captionSize*apkSubtitleLine*ui.Current().Preferences().TextScale
+				}), s.Wrap(true)).Children(func() {
+					if pr.category != emptyString {
+						historyBadge(pr.category, blueSoft, blue)
+					}
 					ui.Show(hasStars, func() {
 						ui.Icon(icons.Must(detailStarIcon)).Style(s.Width(pad), s.Height(pad), s.TextColor(secondary))
 						ui.Text(func() string {
@@ -72,7 +82,7 @@ func detailHeader(pr project, name string, meta *ui.Signal[github.Repository]) {
 						}).Style(muted, s.LineHeight(apkSubtitleLine), s.FontWeight(s.Medium))
 					})
 					ui.Show(func() bool { return license() != emptyString }, func() {
-						ui.Text(license).Style(muted, s.PaddingLeft(apkGapSM), s.SingleLine(true), s.FontWeight(s.Medium))
+						ui.Text(license).Style(muted, s.LineHeight(apkSubtitleLine), s.Background(panel), s.PaddingX(apkGapSM), s.PaddingY(apkGapXS), s.Radius(apkGapSM), s.SingleLine(true), s.FontWeight(s.Medium))
 					})
 				})
 			})
@@ -86,53 +96,48 @@ func detailHeader(pr project, name string, meta *ui.Signal[github.Repository]) {
 func detailPrimary[V ui.StringValue](icon string, title V) ui.Element {
 	return primary(emptyString).Label(title).Style(s.Width(s.Fill), s.MinHeight(detailButtonHeight), s.HitSlopY(detailButtonSlop), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center), s.Gap(apkGapSM)).Children(func() {
 		ui.Icon(icons.Must(icon)).Style(s.Width(titleSize), s.Height(titleSize), s.TextColor(onBlue))
-		ui.Text(title).Style(s.TextColor(onBlue), scaledFont(bodySize), s.FontWeight(s.Semibold), s.LineHeight(apkLabelLine))
+		ui.Text(title).ContentTransition(resultChange).Style(s.TextColor(onBlue), scaledFont(bodySize), s.FontWeight(s.Semibold), s.LineHeight(apkLabelLine))
 	})
 }
 
 func (p *phone) detailPickerLink(choose func()) {
-	ui.Row().Style(s.Align(s.Center), s.Gap(apkGapXS), s.HitSlopY(gap)).Role(ui.RoleButton).Label(p.tr(labelFiles)).OnClick(choose).Children(func() {
+	ui.Row().Style(s.Align(s.Center), s.Gap(apkGapXS), s.HitSlopY(gap), pillPress).Role(ui.RoleButton).Label(p.tr(labelFiles)).OnClick(choose).Children(func() {
 		ui.Text(p.tr(labelFiles)).Style(muted, s.TextColor(blue), s.FontWeight(s.Medium))
 		ui.Icon(icons.Must(chevron)).Style(s.Width(pad), s.Height(pad), s.TextColor(blue))
 	})
 }
 
-func (p *phone) detailVersion(r github.Release, ready bool, arch, size string, hasFiles bool, choose func()) {
-	ui.Row().Style(line, s.Gap(apkGapSM)).Children(func() {
-		if ready {
-			historyBadge(p.tr(labelReadyAPK), successTint, successInk)
-		}
-		ui.Row().Style(flex, s.Align(s.Center), s.Gap(apkGapSM), s.Wrap(true)).Children(func() {
-			version := ui.Text(r.Tag).Style(s.TextColor(ink), s.SingleLine(true), s.Shrink(one)).TruncateMiddle()
-			if ready {
-				version.Style(apkMetadata, s.TextColor(ink))
-			} else {
-				version.Style(scaledFont(bodySize), s.LineHeight(apkLabelLine), s.FontWeight(s.Semibold))
-			}
-			separator := func() {
-				ui.Row().Style(s.Width(detailSeparatorSize), s.Height(detailSeparatorSize), s.Radius(detailSeparatorSize), s.Background(rule))
-			}
-			if arch != emptyString {
-				separator()
-				ui.Text(arch).Style(muted, s.TextColor(ink), s.FontWeight(s.Medium))
-			}
-			if size != emptyString {
-				if !ready {
-					separator()
-				}
-				ui.Text(size).Style(apkMetadata)
-			}
-		})
-		if hasFiles {
-			p.detailPickerLink(choose)
-		}
+func detailDownloadButton(title string, action func()) {
+	ui.Row().Role(ui.RoleButton).Label(title).OnClick(action).Style(pillPress, s.Background(blue), s.Radius(pill), s.MinHeight(toolSize), s.PaddingX(pad), s.HitSlopY((touch-toolSize)/twoLines), s.Align(s.Center), s.Gap(apkGapXS)).Children(func() {
+		iconGlyph(iconDownloads, pad, onBlue)
+		ui.Text(title).Style(scaledFont(bodySize), s.TextColor(onBlue), s.FontWeight(s.Semibold))
 	})
-	if r.Prerelease {
-		ui.Text(p.tr(labelPre)).Style(muted)
-	}
 }
 
-func (p *phone) noAPK(r github.Release, complete bool, versions, visit func()) {
+func (p *phone) detailVersion(r github.Release, ready, direct bool, versions func()) {
+	ui.Column().Style(flex, s.Gap(apkGapXS)).Children(func() {
+		ui.Row().Style(line, s.Gap(apkGapSM), s.Wrap(true)).Children(func() {
+			ui.Text(r.Tag).Style(appName, s.Shrink(one)).TruncateMiddle()
+			if !r.PublishedAt.IsZero() {
+				ui.Text(r.PublishedAt.UTC().Format(time.DateOnly)).Style(muted)
+			}
+			if ready {
+				historyBadge(p.tr(labelReadyAPK), successTint, successInk)
+			}
+			if r.Prerelease {
+				historyBadge(p.tr(labelPre), blueSoft, blue)
+			}
+		})
+		if !direct {
+			ui.Row().Role(ui.RoleButton).Label(p.tr(labelVersions)).OnClick(versions).Style(pillPress, s.Align(s.Center), s.Gap(apkGapXS), s.HitSlopY(gap)).Children(func() {
+				ui.Text(p.tr(labelVersions)).Style(muted, s.TextColor(blue), s.FontWeight(s.Medium))
+				iconGlyph(chevron, pad, blue)
+			})
+		}
+	})
+}
+
+func (p *phone) noAPK(r github.Release, complete bool, versions, visit, bookmark func()) {
 	title, hint := labelNoMatch, labelNoMatchHint
 	if !complete {
 		title, hint = labelMissingAPK, labelIncompleteHint
@@ -155,41 +160,143 @@ func (p *phone) noAPK(r github.Release, complete bool, versions, visit func()) {
 			}
 			ui.Text(tag).Style(apkMetadata).TruncateMiddle()
 		})
+		bookmark()
 	})
 	ui.Text(p.tr(hint)).Style(detailBody)
 	ui.Row().Style(line, s.Gap(apkGapSM)).Children(func() {
 		primary(p.tr(labelViewHistory)).Style(flex, s.MinHeight(toolSize), s.HitSlopY(smallGap), s.FontWeight(s.Semibold)).OnClick(versions)
-		button(p.tr(labelVisitShort)).Style(s.BorderWidth(first), s.Background(rule), s.TextColor(ink), s.MinHeight(toolSize), s.HitSlopY(smallGap), s.PaddingX(pad)).OnClick(visit)
+		button(p.tr(labelDetailVisit)).Style(s.BorderWidth(first), s.Background(rule), s.TextColor(ink), s.MinHeight(toolSize), s.HitSlopY(smallGap), s.PaddingX(pad)).OnClick(visit)
 	})
 }
 
-func (p *phone) detailSections(description string, r github.Release) {
-	if description != emptyString {
-		ui.Column().Style(s.Width(s.Fill), s.Gap(apkGapSM)).Children(func() {
-			ui.Text(p.tr(labelIntro)).Style(detailSectionTitle)
-			ui.Text(description).Style(detailBody)
+const (
+	detailHeaderLimit = .42
+	pageFade          = 180 * time.Millisecond
+	pageFadeStart     = .36
+	sectionOffset     = 24
+	sectionLead       = 205 * time.Millisecond
+)
+
+var fillRemaining = s.Of(s.Width(s.Fill), s.Height(first), s.Grow(one))
+
+func sectionEntrance(x float32) s.Attr {
+	return s.Of(s.Enter(s.Translate(x, first), s.Opacity(first)),
+		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: pageFade, Ease: ui.EaseOut}}))
+}
+
+func (p *phone) releaseRefresh(busy *ui.Signal[bool], refresh func()) {
+	iconButton(p.tr(labelRefresh), toolSize, refresh).Style(glassCard, s.Width(toolSize), s.Radius(pill)).Disabled(busy.Get).Children(func() {
+		ui.Show(busy.Get, func() { loadingIndicator(iconSide) }, func() { iconGlyph(detailRefreshIcon, settingIconSize, blue) })
+	})
+}
+
+func (p *phone) detailSections(ctx context.Context, w *mygo.Window, tab *ui.Signal[detailTab], reader *detailReader, list *ui.Signal[*app.MobilePreview], busy *ui.Signal[bool], refresh func()) {
+	// Two independently eased edges keep their actual positions on reversal.
+	lead := ui.NewAnimated(float32(tab.Peek()), ui.Animation{Duration: sectionLead, Ease: ui.EaseOut})
+	tail := ui.NewAnimated(float32(tab.Peek()), ui.Animation{Duration: navTravel, Ease: ui.EaseInOut})
+	var direction float32
+	var fetchedNotes bool
+	var positions [detailTabCount]*ui.ScrollState
+	positions[detailIntro] = reader.viewer.ReadingPosition()
+	positions[detailChangelog], positions[detailAssets] = ui.NewScrollState(), ui.NewScrollState()
+	ui.Row().Style(glassCard, line, s.Gap(apkGapXS), s.Padding(apkGapXS)).Children(func() {
+		indicator := ui.Box().Style(s.Position(s.Absolute), s.Left(apkGapXS), s.Top(apkGapXS), s.Bottom(apkGapXS), s.Right(apkGapXS))
+		ui.Watch(func() [twoLines]float32 { return [twoLines]float32{lead.Get(), tail.Get()} }, func(_, _ [twoLines]float32) { indicator.Repaint() })
+		indicator.Draw(func(canvas *ui.Painter, dock ui.Rect) {
+			rect := sectionHighlight(dock, apkGapXS, lead.Peek(), tail.Peek())
+			canvas.Fill(rect, canvas.Theme().Resolve(blueSoft), gap)
+			canvas.Border(rect, canvas.Theme().Resolve(blue.Mix(blueSoft, navSelectionMix)), hairline, gap)
 		})
+		for section := range detailTabCount {
+			title := func() string {
+				switch section {
+				case detailIntro:
+					return p.tr(labelIntro)
+				case detailChangelog:
+					return p.tr(labelNotes)
+				default:
+					return countText(p.tr(labelDetailAssets), len(list.Get().Release.Assets))
+				}
+			}
+			selected := func() bool { return tab.Get() == section }
+			choose := func() {
+				if selected() {
+					return
+				}
+				direction = sectionOffset
+				if section < tab.Peek() {
+					direction = -sectionOffset
+				}
+				lead.Set(float32(section))
+				tail.Set(float32(section))
+				tab.Set(section)
+				v := list.Peek()
+				if section == detailChangelog && !fetchedNotes && v.Release.Body == emptyString && v.Release.Provider == app.MarketSnapshotProvider && !busy.Peek() {
+					fetchedNotes = true
+					refresh()
+				}
+			}
+			ui.Row().Role(ui.RoleButton).Label(title).AccessSelected(selected).OnClick(choose).Style(flex, pillPress, s.Radius(gap), s.MinHeight(toolSize), s.HitSlopY(smallGap), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+				ui.Text(title).Style(scaledFont(captionSize), s.TextColor(func() s.Color {
+					center := (lead.Get() + tail.Get()) * navHalf
+					delta := float32(section) - center
+					return secondary.Mix(blue, max(first, one-max(delta, -delta)))
+				}), s.FontWeight(s.Semibold), s.MaxLines(twoLines))
+			})
+		}
+	})
+	ui.DynamicOn(tab.Get, func(section detailTab) {
+		ui.ScrollView().TrackScroll(positions[section]).Style(fillRemaining, sectionEntrance(direction)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(gap), s.PaddingBottom(navReserve)).Children(func() {
+				if section == detailIntro {
+					reader.intro()
+					return
+				}
+				drawRefresh := func() { p.releaseRefresh(busy, refresh) }
+				ui.DynamicOn(list.Get, func(v *app.MobilePreview) {
+					if section == detailChangelog {
+						reader.notes(v.Release, drawRefresh, busy)
+						return
+					}
+					ui.Row().Style(line, s.Justify(s.End)).Children(drawRefresh)
+					p.detailAttachments(ctx, w, *v)
+				})
+			})
+		})
+	})
+}
+
+func (p *phone) detailAttachments(ctx context.Context, w *mygo.Window, v app.MobilePreview) {
+	r := v.Release
+	if len(r.Assets) == first {
+		ui.Text(p.tr(labelNoAsset)).Style(muted)
+		return
 	}
-	if notes := detailNotes(r.Body); len(notes) > first {
-		ui.Column().Style(s.Width(s.Fill), s.Gap(apkGapSM), rowPress).Role(ui.RoleButton).Label(p.tr(labelNotes)).OnClick(func() {
-			p.push(p.tr(labelNotes), func(context.Context, *mygo.Window) { ui.Text(r.Body).Style(detailBody) })
-		}).Children(func() {
-			ui.Row().Style(line).Children(func() {
-				ui.Text(p.tr(labelNotes)).Style(detailSectionTitle, flex)
-				if !r.PublishedAt.IsZero() {
-					ui.Text(r.PublishedAt.UTC().Format(time.DateOnly)).Style(apkMetadata)
-				}
+	chosen := ui.NewSignal[*github.Asset](nil)
+	ui.DynamicOn(chosen.Get, func(a *github.Asset) {
+		if a == nil {
+			return
+		}
+		show := ui.NewSignal(true)
+		mobile.Sheet(show, mobile.SheetOptions{DetentsFunc: pickerDetents, Background: canvas, Label: p.tr(labelDetailAssets)}, func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(gap), s.Padding(pad), s.Overflow(s.Scroll)).Children(func() {
+				p.sheetHeader(p.tr(labelDetailAssets), show)
+				ui.Text(a.Name).Style(detailSectionTitle, s.SingleLine(false))
+				p.pick(ctx, w, v, *a, downloader.Selection{}, show)
 			})
-			ui.Column().Style(s.Width(s.Fill), s.Gap(apkGapXS)).Children(func() {
-				for _, note := range notes {
-					ui.Row().Style(s.Width(s.Fill), s.Gap(gap), s.Align(s.Start)).Children(func() {
-						ui.Column().Style(s.PaddingTop(apkGapSM)).Children(func() {
-							ui.Row().Style(s.Width(detailNoteDot), s.Height(detailNoteDot), s.Radius(detailNoteDot), s.Background(secondary))
-						})
-						ui.Text(note).Style(detailBody, flex, s.MaxLines(notesLines))
-					})
+		})
+	})
+	for _, a := range mobileAttachments(r, p.info.ABIs, p.info.API) {
+		ui.Row().Style(glassCard, line, s.Padding(gap), rowPress).Role(ui.RoleButton).Label(a.Name).OnClick(func() { item := a; chosen.Set(&item) }).Children(func() {
+			iconGlyph(attachmentIcon, iconSide, blue)
+			ui.Column().Style(flex, s.Gap(apkGapXS)).Children(func() {
+				ui.Text(a.Name).Style(appName, scaledFont(bodySize)).TruncateMiddle()
+				if a.Size >= first {
+					ui.Text(p.attachmentSize(a.Size)).Style(muted)
 				}
+				p.assetTrust(a)
 			})
+			iconGlyph(iconDownloads, iconSide, blue)
 		})
 	}
 }
@@ -209,29 +316,4 @@ func (p *phone) detailRow(icon, key, end string, count *ui.Signal[int], click fu
 	})
 	divider()
 	return row
-}
-
-func (p *phone) detailDock(releaseCard ui.Element, name, subtitle string, show, other, history *ui.Signal[bool]) {
-	visible := releaseCard.InView(ui.InViewOptions{Amount: detailVisibleFraction})
-	seen := ui.NewSignal(false)
-	ui.Watch(visible.Get, func(in, prev bool) {
-		if in {
-			seen.Set(true)
-		}
-	})
-	ui.Show(func() bool { return seen.Get() && !visible.Get() && !show.Get() && !other.Get() && !history.Get() }, func() {
-		ui.Overlay(func() {
-			c := ui.Current()
-			ui.Column().Style(s.Position(s.Absolute), s.Left(first), s.Right(first), s.Bottom(first), s.Background(canvas), s.PaddingBottom(func() float32 { return c.SafeArea().Get().Bottom })).Children(func() {
-				divider()
-				ui.Row().Style(line, s.PaddingX(pad), s.PaddingY(gap)).Children(func() {
-					ui.Column().Style(flex).Children(func() {
-						ui.Text(name).Style(appName, scaledFont(bodySize))
-						ui.Text(subtitle).Style(apkMetadata).TruncateMiddle()
-					})
-					primary(p.tr(labelSelectApk)).Style(s.MinHeight(toolSize), s.PaddingX(pad), s.HitSlopY(smallGap)).OnClick(func() { show.Set(true) })
-				})
-			})
-		})
-	})
 }

@@ -20,19 +20,17 @@ const (
 	iconReady iconPhase = iota
 	iconWorking
 	iconConfirmed
-	iconRemoved
-	iconFailed
 )
 
 const (
-	iconFade      = 120 * time.Millisecond
-	iconWait      = 320 * time.Millisecond
-	iconHold      = 1600 * time.Millisecond
-	iconToastTime = 6 * time.Second
+	iconFade       = 120 * time.Millisecond
+	iconResultHold = 1400 * time.Millisecond
+	iconWait       = 320 * time.Millisecond
+	iconToastTime  = 6 * time.Second
 )
 
-// Keep the result with the control that initiated it, even when the task
-// underneath changes state. Only its owning view may publish a result.
+// Status comes from the underlying task. Only a pending operation replaces
+// the control, and an error is reported once after the control is restored.
 type iconFeedback struct {
 	view    *ui.Context
 	phase   *ui.Signal[iconPhase]
@@ -41,6 +39,7 @@ type iconFeedback struct {
 	toast   string
 	report  func(string)
 	pending string
+	confirm bool
 }
 
 func newIconFeedback() *iconFeedback {
@@ -58,11 +57,6 @@ func newIconFeedback() *iconFeedback {
 }
 
 func (f *iconFeedback) transient() iconPhase {
-	// The system sheet and the updated transfer controls are their own
-	// confirmations. Only the bookmark needs a distinct success glyph.
-	if f.phase.Get() == iconConfirmed {
-		return iconReady
-	}
 	return f.phase.Get()
 }
 
@@ -83,7 +77,7 @@ func (f *iconFeedback) run(start func(finish func(failure string))) {
 		f.toast = emptyString
 	}
 	f.phase.Set(iconWorking)
-	earliest := f.view.Now().Add(iconWait)
+	earliest := f.view.Now().Add(iconFade)
 	start(func(failure string) {
 		if f.closed {
 			if failure != emptyString && f.report != nil {
@@ -95,18 +89,21 @@ func (f *iconFeedback) run(start func(finish func(failure string))) {
 			f.pending = failure
 		}
 		show := func() {
+			f.stop = nil
+			if failure == emptyString && f.confirm {
+				f.phase.Set(iconConfirmed)
+				f.stop = f.view.After(iconResultHold, func() { f.stop = nil; f.phase.Set(iconReady) })
+				return
+			}
+			f.phase.Set(iconReady)
 			if failure != emptyString {
-				f.phase.Set(iconFailed)
 				if f.report != nil {
 					f.pending = emptyString
 					f.report(failure)
 				} else {
 					f.toast = f.view.AddToast(ui.Toast{Title: failure, Type: fieldError, Timeout: iconToastTime})
 				}
-			} else {
-				f.phase.Set(iconConfirmed)
 			}
-			f.stop = f.view.After(iconHold, func() { f.phase.Set(iconReady); f.stop = nil })
 		}
 		if left := earliest.Sub(f.view.Now()); left > first && !f.view.Preferences().ReduceMotion {
 			f.stop = f.view.After(left, show)

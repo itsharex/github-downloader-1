@@ -29,57 +29,8 @@ func (p *phone) manage(e *app.MobileEntry) {
 		}
 		return e
 	}
-	// Publish the new controls only after the shelf reflects the write.
-	save := func(fn func() error, done func(string)) {
-		go func() {
-			err := fn()
-			mygo.RunOnMain(func() {
-				if err != nil {
-					delete(p.libraryEdits, path)
-					done(p.tr(labelLibraryFailed))
-					return
-				}
-				p.libraryEdits[path] = func(loaded bool) {
-					if !loaded {
-						done(p.tr(labelLibraryRefresh))
-						return
-					}
-					done(emptyString)
-				}
-				p.reloadLibrary()
-			})
-		}()
-	}
 	p.projectPage(func(ctx context.Context) {
-		// A favorite here pins the existing entry. Unpinning must keep its history.
-		mark := p.actionFeedback(path)
-		pinned := func() bool { return current().Pinned }
-		label := func() string {
-			if pinned() {
-				return p.tr(labelUnpin)
-			}
-			return p.tr(labelFavorite)
-		}
-		iconButton(label, searchFieldHeight, func() {
-			if ctx.Err() != nil || mark.busy() || mark.closed || !p.beginLibraryEdit(path) {
-				return
-			}
-			next := !pinned()
-			mark.run(func(done func(string)) {
-				save(func() error { return db.SetPinned(ctx, e.ID, next) }, done)
-			})
-		}).Disabled(mark.busy).AccessSelected(pinned).Children(func() {
-			ui.DynamicOn(mark.phase.Get, func(phase iconPhase) {
-				if phase == iconConfirmed && !pinned() {
-					phase = iconRemoved
-				}
-				feedbackGlyph(settingIconSize, phase, func() {
-					ui.Show(pinned, func() {
-						ui.Icon(icons.Filled(detailStarIcon)).Style(settingGlyph, s.TextColor(blue))
-					}, func() { iconGlyph(detailStarIcon, settingIconSize, ink) })
-				})
-			})
-		})
+		p.pinAction(ctx, current)
 		p.shareAction(repoRoot + e.Repo)
 	}, func(ctx context.Context, w *mygo.Window) {
 		busy := ui.NewSignal(false)
@@ -89,7 +40,7 @@ func (p *phone) manage(e *app.MobileEntry) {
 				return
 			}
 			busy.Set(true)
-			save(fn, func(problem string) {
+			p.saveLibraryEntry(path, fn, func(problem string) {
 				busy.Set(false)
 				if problem != emptyString {
 					p.actionToast(path, problem)
@@ -101,11 +52,12 @@ func (p *phone) manage(e *app.MobileEntry) {
 			})
 		}
 		change := func(fn func() error) { commit(fn, false) }
-		ui.Column().Style(s.Width(s.Fill), s.MarginTop(apkGapXS-pad), s.Gap(pill)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(pad)).Children(func() {
 			pr := p.libraryProject(e)
 			detailHeader(pr, pr.name, ui.NewSignal(github.Repository{Stars: pr.stars}))
+			confirmed, done := confirmation(p.checking)
 			ui.DynamicOn(current, func(row *app.MobileEntry) {
-				p.entryInfo(row)
+				p.entryInfo(row, confirmed, done)
 				p.managementRows(ctx, row, busy, change)
 				if len(row.History) > first {
 					p.downloadHistory(ctx, row, busy, change)
@@ -118,7 +70,7 @@ func (p *phone) manage(e *app.MobileEntry) {
 						p.confirm(func() { remove.Set(false) }, func() { commit(func() error { return db.RemoveEntry(ctx, e.ID) }, true) })
 					})
 				}, func() {
-					ui.Row().Style(line, s.MinHeight(touch), s.Justify(s.Center), s.Gap(apkGapSM)).Role(ui.RoleButton).Label(p.tr(labelRemoveApp)).Disabled(busy.Get).OnClick(func() { remove.Set(true) }).Children(func() {
+					ui.Row().Style(line, rowPress, s.MinHeight(touch), s.Justify(s.Center), s.Gap(apkGapSM)).Role(ui.RoleButton).Label(p.tr(labelRemoveApp)).Disabled(busy.Get).OnClick(func() { remove.Set(true) }).Children(func() {
 						iconGlyph(manageRemoveIcon, titleSize, transferRed)
 						ui.Text(p.tr(labelRemoveApp)).Style(detailBody, s.TextColor(transferRed), s.FontWeight(s.Medium))
 					})
@@ -137,7 +89,7 @@ func (p *phone) managementRows(ctx context.Context, row *app.MobileEntry, busy *
 			if row.Tracking {
 				action = labelStopTrack
 			}
-			ui.Row().Style(line, s.MinHeight(touch)).Role(ui.RoleButton).Label(p.tr(action)).AccessSelected(row.Tracking).Disabled(busy.Get).OnClick(func() {
+			ui.Row().Style(line, rowPress, s.MinHeight(touch)).Role(ui.RoleButton).Label(p.tr(action)).AccessSelected(row.Tracking).Disabled(busy.Get).OnClick(func() {
 				change(func() error { return db.SetTracking(ctx, row.ID, !row.Tracking) })
 			}).Children(func() {
 				iconGlyph(notifyIcon, titleSize, secondary)
@@ -173,11 +125,11 @@ func (p *phone) managementRows(ctx context.Context, row *app.MobileEntry, busy *
 	})
 }
 
-func (p *phone) entryInfo(e *app.MobileEntry) {
+func (p *phone) entryInfo(e *app.MobileEntry, confirmed func() bool, done func()) {
 	if e.RepositoryID == first || !e.Tracking {
 		return
 	}
-	ui.Column().Style(card, s.Radius(pad), s.Gap(gap)).Children(func() {
+	ui.Column().Style(glassCard, s.Padding(pad), s.Gap(gap)).Children(func() {
 		tag, base, latest := managementVersions(e)
 		ui.Row().Style(line, s.Gap(apkGapSM), s.Wrap(true)).Children(func() {
 			if tag != emptyString {
@@ -185,8 +137,6 @@ func (p *phone) entryInfo(e *app.MobileEntry) {
 			}
 			status := p.tr(versionLabels[e.State])
 			switch {
-			case e.Problem != emptyString:
-				ui.Text(p.tr(checkLabels[e.Problem])).Style(detailBody, s.TextColor(transferRed))
 			case e.State == library.AndroidCurrent:
 				if tag != emptyString && tag == e.Base && tag == e.Latest {
 					status = p.tr(labelLatestDownloaded)
@@ -230,10 +180,13 @@ func (p *phone) entryInfo(e *app.MobileEntry) {
 			if p.checking.Get() {
 				return p.tr(labelChecking)
 			}
+			if confirmed() {
+				return p.tr(labelCheckSuccess)
+			}
 			return p.tr(labelCheckVersion)
 		}).Disabled(p.checking.Get).OnClick(func() {
 			if !p.checking.Get() {
-				p.checkLibrary(e.ID, true)
+				p.checkLibrary(e.ID, true, done)
 			}
 		})
 	})
@@ -286,5 +239,56 @@ func (p *phone) downloadHistory(ctx context.Context, e *app.MobileEntry, busy *u
 				divider()
 			}
 		}
+	})
+}
+
+// Publish the new controls only after the shelf reflects the write.
+func (p *phone) saveLibraryEntry(path string, fn func() error, done func(string)) {
+	go func() {
+		err := fn()
+		mygo.RunOnMain(func() {
+			if err != nil {
+				delete(p.libraryEdits, path)
+				done(p.tr(labelLibraryFailed))
+				return
+			}
+			p.libraryEdits[path] = func(loaded bool) {
+				if !loaded {
+					done(p.tr(labelLibraryRefresh))
+					return
+				}
+				done(emptyString)
+			}
+			p.reloadLibrary()
+		})
+	}()
+}
+
+func (p *phone) pinAction(ctx context.Context, current func() *app.MobileEntry) {
+	path := strings.ToLower(current().Repo)
+	mark := p.actionFeedback(path)
+	pinned := func() bool { return current().Pinned }
+	label := func() string {
+		if pinned() {
+			return p.tr(shelfUnpin)
+		}
+		return p.tr(shelfPin)
+	}
+	iconButton(label, toolSize, func() {
+		if ctx.Err() != nil || mark.busy() || mark.closed || !p.beginLibraryEdit(path) {
+			return
+		}
+		id, next := current().ID, !pinned()
+		mark.run(func(done func(string)) {
+			p.saveLibraryEntry(path, func() error { return p.app.Store.SetPinned(ctx, id, next) }, done)
+		})
+	}).Disabled(mark.busy).AccessSelected(pinned).Children(func() {
+		ui.DynamicOn(mark.transient, func(phase iconPhase) {
+			feedbackGlyph(iconSide, phase, func() {
+				ui.Show(pinned, func() {
+					ui.Icon(icons.Filled(shelfPinIcon)).Style(s.Width(iconSide), s.Height(iconSide), s.TextColor(transferAmber))
+				}, func() { iconGlyph(shelfPinIcon, iconSide, secondary) })
+			})
+		})
 	})
 }

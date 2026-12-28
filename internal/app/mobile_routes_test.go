@@ -201,3 +201,42 @@ func TestMobileCustomSourceAdmission(t *testing.T) {
 		t.Fatal(badMobileOrigin)
 	}
 }
+
+func TestMobileParallelPreference(t *testing.T) {
+	ctx, dir := t.Context(), t.TempDir()
+	a, err := OpenMobile(ctx, dir, mobileDB)
+	mustCatalog(t, err)
+	defer func() {
+		if a != nil {
+			mustCatalog(t, a.Close())
+		}
+	}()
+	p := a.Preferences()
+	if p.MaxActive != MinActive {
+		t.Fatal(p.MaxActive)
+	}
+	for _, count := range []int{MobileSingle, DefaultMaxActive, MinActive} {
+		p.MaxActive = count
+		mustCatalog(t, a.SaveMobile(ctx, p, MobileSettings{}))
+		p = a.Preferences()
+		p.Theme = themeDark
+		mustCatalog(t, a.SaveMobile(ctx, p, MobileSettings{WiFi: true}))
+		mustCatalog(t, a.Close())
+		a, err = OpenMobile(ctx, dir, mobileDB)
+		mustCatalog(t, err)
+		p = a.Preferences()
+		if p.MaxActive != count {
+			t.Fatal(count, p.MaxActive)
+		}
+	}
+	for _, count := range []int{UnlimitedActive, DefaultMaxActive + unitStep} {
+		p.MaxActive = count
+		if a.SaveMobile(ctx, p, MobileSettings{}) == nil {
+			t.Fatal(count)
+		}
+	}
+	p.MaxActive = MobileSingle
+	if p.valid(false) {
+		t.Fatal(p.MaxActive)
+	}
+}

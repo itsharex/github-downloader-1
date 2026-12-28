@@ -140,7 +140,8 @@ type Release struct {
 	// ListedAPKs holds file names for displaying release history only. A nil
 	// list means the page supplied no asset information. Never use it to
 	// select a download or establish that an asset scan is complete.
-	ListedAPKs []string `json:"-"`
+	ListedNotes string   `json:"-"`
+	ListedAPKs  []string `json:"-"`
 	// Only a completed, paginated asset scan may set this local cache flag.
 	AssetsScanned bool `json:"assets_scanned,omitempty"`
 	// LegacyOrder marks a display-only snapshot selected by publication time.

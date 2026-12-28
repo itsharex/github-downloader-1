@@ -1,12 +1,32 @@
 package main
 
 import (
+	"slices"
 	"testing"
 	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/lifei6671/github-downloader/internal/app"
 )
+
+const (
+	searchTestURL        = "https://github.com/owner/project/releases/tag/v1.0"
+	searchTestPath       = "owner/project"
+	searchTestRepeat     = "AI"
+	searchTestInvalid    = "invalid/path/here"
+	searchTestRecentFail = "unexpected recent searches %q"
+)
+
+func TestRecentSearchesOnlyKeepSubmittedNames(t *testing.T) {
+	terms := []string{searchTestTerm, searchTestNextTerm}
+	for _, raw := range []string{searchTestURL, searchTestRepeat, searchTestInvalid, emptyString} {
+		terms = recentSearches(terms, app.ClassifySearch(raw))
+	}
+	if !slices.Equal(terms, []string{searchTestRepeat, searchTestPath, searchTestNextTerm}) {
+		t.Fatalf(searchTestRecentFail, terms)
+	}
+}
 
 const (
 	searchTestAttempts = 2

@@ -20,17 +20,19 @@ import (
 )
 
 const (
-	labelInterrupted    = "android_transfer_interrupted"
-	labelStartFailed    = "android_start_failed"
-	labelCancelFailed   = "android_cancel_failed"
-	labelCancelCleanup  = "android_cancel_cleanup"
-	labelLibraryRefresh = "android_library_refresh"
-	labelLibraryFailed  = "android_library_failed"
-	labelBatchFailed    = "android_batch_failed"
-	labelTaskChanged    = "android_task_changed"
-	labelCheckFailed    = "android_file_check_failed"
-	reportInterval      = bytesPerKB * bytesPerKB
-	savedFolder         = "Download/GitTrove/"
+	labelRecordsClearFailed   = "android_records_clear_failed"
+	labelRecordsRefreshFailed = "android_records_refresh_failed"
+	labelTransferShareFailed  = "android_transfer_share_failed"
+	labelStartFailed          = "android_start_failed"
+	labelCancelFailed         = "android_cancel_failed"
+	labelCancelCleanup        = "android_cancel_cleanup"
+	labelLibraryRefresh       = "android_library_refresh"
+	labelLibraryFailed        = "android_library_failed"
+	labelBatchFailed          = "android_batch_failed"
+	labelTaskChanged          = "android_task_changed"
+	labelCheckFailed          = "android_file_check_failed"
+	reportInterval            = bytesPerKB * bytesPerKB
+	savedFolder               = "Download/GitTrove/"
 )
 
 func (r transferRow) label(lang string) string {
@@ -116,8 +118,8 @@ func (p *phone) update(t downloader.Task, ticket mt.Ticket, action mt.Action) {
 			previous := row.Get()
 			if previous.task.ID == t.ID {
 				row.Set(r)
-				if action == mt.Finish && (previous.active() || previous.saving()) && (r.stage() == transferFailed || r.stage() == transferSaveFailed) {
-					p.actionToast(t.Resource.URL, p.tr(labelInterrupted))
+				if action == mt.Finish && (previous.active() || previous.saving()) && downloadsFailed.matches(r.stage()) {
+					p.actionToast(t.Resource.URL, p.taskProblem(r, false))
 				}
 				return
 			}
@@ -139,7 +141,7 @@ func (p *phone) badge() {
 	if count > first {
 		text = strconv.Itoa(count)
 	}
-	p.tabs.SetBadge(downloadsTab, text)
+	p.activeCount.Set(text)
 }
 
 func (p *phone) notification(e mt.Event) {
@@ -152,16 +154,27 @@ func (p *phone) notification(e mt.Event) {
 	}
 }
 
-func (p *phone) prune(err error) {
-	p.failure(err)
+// A clear can partially succeed. Reconcile tasks even on a write error, but
+// never discard the last known saved packages if reading their history fails.
+func (p *phone) prune(clearErr error, done func(bool)) {
 	tasks := p.app.Downloads.Tasks()
-	history, err := p.app.Downloads.SavedMedia(context.Background())
-	p.failure(err)
+	history, readErr := p.app.Downloads.SavedMedia(context.Background())
 	mygo.RunOnMain(func() {
-		p.history.Set(history)
+		if readErr == nil {
+			p.history.Set(history)
+		}
 		p.tasks.Set(slices.DeleteFunc(slices.Clone(p.tasks.Get()), func(r *ui.Signal[transferRow]) bool {
 			return !slices.ContainsFunc(tasks, func(t downloader.Task) bool { return t.ID == r.Get().task.ID })
 		}))
+		done(clearErr == nil)
+		switch {
+		case errors.Is(clearErr, downloader.ErrPublishing):
+			p.actionError(p.tr(labelTaskChanged))
+		case clearErr != nil:
+			p.actionError(p.tr(labelRecordsClearFailed))
+		case readErr != nil:
+			p.actionError(p.tr(labelRecordsRefreshFailed))
+		}
 	})
 }
 
@@ -173,7 +186,8 @@ func fileName(t downloader.Task) string {
 }
 
 func (p *phone) confirm(keep, yes func()) {
-	ui.Row().Style(line).Children(func() {
+	ui.Shortcut(first, ui.KeyBack, keep)
+	ui.Row().Style(line, sectionEntrance(first)).Children(func() {
 		primary(p.tr(labelKeep)).OnClick(keep)
 		button(p.tr(labelConfirm)).OnClick(yes)
 	})
@@ -190,21 +204,18 @@ func (p *phone) beginTransfer(resource downloader.Resource) bool {
 // Keep the last published snapshot until the controller commits the action.
 func (p *phone) taskAction(r transferRow, done func(string), run func(context.Context) string) {
 	if !p.beginTransfer(r.task.Resource) {
+		done(p.tr(labelTaskChanged))
 		return
 	}
 	p.post(func() {
 		key := run(context.Background())
 		mygo.RunOnMain(func() {
 			delete(p.transfers, r.task.Resource)
-			if done != nil {
-				text := emptyString
-				if key != emptyString {
-					text = p.tr(key)
-				}
-				done(text)
-			} else if key != emptyString {
-				p.actionToast(r.task.Resource.URL, p.tr(key))
+			text := emptyString
+			if key != emptyString {
+				text = p.tr(key)
 			}
+			done(text)
 		})
 	})
 }
@@ -229,7 +240,7 @@ func (p *phone) resumeTask(r transferRow, restart bool, done func(string)) {
 
 func (p *phone) pauseTask(r transferRow, done func(string)) {
 	if !r.active() || !r.cancelable() {
-		p.actionToast(r.task.Resource.URL, p.tr(labelPauseFailed))
+		done(p.tr(labelPauseFailed))
 		return
 	}
 	p.taskAction(r, done, func(context.Context) string {
@@ -240,8 +251,8 @@ func (p *phone) pauseTask(r transferRow, done func(string)) {
 	})
 }
 
-func (p *phone) checkTask(r transferRow, end bool) {
-	p.taskAction(r, nil, func(bg context.Context) string {
+func (p *phone) checkTask(r transferRow, end bool, done func(string)) {
+	p.taskAction(r, done, func(bg context.Context) string {
 		if err := p.controller.Check(bg, r.task, end); err != nil {
 			return labelCheckFailed
 		}
@@ -249,8 +260,8 @@ func (p *phone) checkTask(r transferRow, end bool) {
 	})
 }
 
-func (p *phone) downloadAgain(t downloader.Task) {
-	p.taskAction(transferRow{task: t}, nil, func(bg context.Context) string {
+func (p *phone) downloadAgain(t downloader.Task, done func(string)) {
+	p.taskAction(transferRow{task: t}, done, func(bg context.Context) string {
 		if err := p.app.CheckMobileTransfer(bg, t); err != nil {
 			return labelTransferChanged
 		}
@@ -263,11 +274,13 @@ func (p *phone) downloadAgain(t downloader.Task) {
 
 func (p *phone) taskPage(row *ui.Signal[transferRow], cancel bool) {
 	p.inspect(p.tr(labelTaskDetails), func(ctx context.Context, w *mygo.Window) {
-
 		shown := row.Get()
+		feedback := p.actionFeedback(shown.task.Resource.URL)
+		forgetting := ui.NewSignal(false)
+		busy := func() bool { return feedback.busy() || forgetting.Get() }
 		ask := ui.NewSignal(emptyString)
 		request := func(key string) {
-			if p.transfers.busy(row.Get().task.Resource) {
+			if busy() || p.transfers.busy(row.Get().task.Resource) {
 				return
 			}
 			shown = row.Get()
@@ -287,8 +300,8 @@ func (p *phone) taskPage(row *ui.Signal[transferRow], cancel bool) {
 				p.actionError(p.tr(labelTaskChanged))
 			}
 		})
-		ui.Column().Style(s.Width(s.Fill), s.Gap(pill)).Children(func() {
-			ui.Column().Style(card, s.Gap(pad), s.Radius(pad)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(pad)).Children(func() {
+			ui.Column().Style(glassCard, s.Padding(pad), s.Gap(pad), s.Radius(pill)).Children(func() {
 				p.taskHeader(row)
 				ui.Show(valid, func() {
 					ui.Text(func() string {
@@ -307,37 +320,56 @@ func (p *phone) taskPage(row *ui.Signal[transferRow], cancel bool) {
 						}
 						r, key := shown, ask.Get()
 						ask.Set(emptyString)
-						switch key {
-						case labelWarnEnd:
-							p.checkTask(r, true)
-						case labelWarnCancel:
-							p.taskAction(r, nil, func(ctx context.Context) string {
-								if err := p.controller.Cancel(ctx, r.task, r.ticket); err != nil {
-									if errors.Is(err, downloader.ErrCancelCleanup) {
-										return labelCancelCleanup
+						feedback.run(func(done func(string)) {
+							switch key {
+							case labelWarnEnd:
+								p.checkTask(r, true, done)
+							case labelWarnCancel:
+								p.taskAction(r, done, func(ctx context.Context) string {
+									if err := p.controller.Cancel(ctx, r.task, r.ticket); err != nil {
+										if errors.Is(err, downloader.ErrCancelCleanup) {
+											return labelCancelCleanup
+										}
+										return labelCancelFailed
 									}
-									return labelCancelFailed
-								}
-								return emptyString
-							})
-						case labelWarnRestart:
-							p.resumeTask(r, true, nil)
-						case labelWarnAgain:
-							p.downloadAgain(r.task)
-						}
+									return emptyString
+								})
+							case labelWarnRestart:
+								p.resumeTask(r, true, done)
+							case labelWarnAgain:
+								p.downloadAgain(r.task, done)
+							}
+						})
 					})
 				}, func() {
 					ui.Show(func() bool { return row.Get().done() }, func() {
-						p.saved(ctx, row.Get().task)
+						p.saved(ctx, row.Get().task, feedback)
 					})
 					ui.Show(func() bool {
 						r := row.Get()
 						return !r.done() && !r.saving() && r.task.State != downloader.StateCanceled
 					}, func() {
-						p.taskControls(row, request)
+						p.taskControls(row, request, feedback, busy)
 					})
 					ui.Show(func() bool { t := row.Get().task; return t.State == downloader.StateUnknown && !t.Media.Cleanup }, func() {
-						button(p.tr(labelForget)).OnClick(func() { t := row.Get().task; p.post(func() { p.prune(p.controller.Forget(bg, t)) }); p.closeDetail(w) })
+						button(p.tr(labelForget)).Disabled(busy).OnClick(func() {
+							if busy() {
+								return
+							}
+							t := row.Get().task
+							forgetting.Set(true)
+							p.post(func() {
+								p.prune(p.controller.Forget(bg, t), func(cleared bool) {
+									if ctx.Err() != nil {
+										return
+									}
+									forgetting.Set(false)
+									if cleared {
+										p.closeDetail(w)
+									}
+								})
+							})
+						})
 					})
 				})
 			})
@@ -346,7 +378,7 @@ func (p *phone) taskPage(row *ui.Signal[transferRow], cancel bool) {
 	})
 }
 
-func (p *phone) taskControls(row *ui.Signal[transferRow], request func(string)) {
+func (p *phone) taskControls(row *ui.Signal[transferRow], request func(string), feedback *iconFeedback, busy func() bool) {
 	var taps transferTaps
 	ui.Row().Style(line, s.Gap(apkGapSM)).Children(func() {
 		ui.Show(func() bool { return row.Get().task.Error != downloader.ReasonPrivateCopy }, func() {
@@ -355,7 +387,7 @@ func (p *phone) taskControls(row *ui.Signal[transferRow], request func(string)) 
 				if r.active() {
 					return p.tr(labelPause)
 				}
-				if r.stage() == transferFailed {
+				if downloadsFailed.matches(r.stage()) {
 					return p.tr(labelRetryLoad)
 				}
 				return r.label(p.lang.Get())
@@ -368,22 +400,26 @@ func (p *phone) taskControls(row *ui.Signal[transferRow], request func(string)) 
 					return icons.Must(playIcon)
 				}
 				return icons.Must(retryIcon)
-			}, blue, onBlue).OnClick(func() {
+			}, blue, onBlue).Disabled(busy).OnClick(func() {
 				r := row.Get()
 				if !taps.accept(time.Now()) || p.transfers.busy(r.task.Resource) {
 					return
 				}
 
-				switch {
-				case r.active():
-					p.pauseTask(r, nil)
-				case r.task.State == downloader.StateUnknown:
+				if r.task.State == downloader.StateUnknown {
 					request(labelWarnAgain)
-				case r.task.Media.Review || r.task.Media.Intent:
-					p.checkTask(r, false)
-				default:
-					p.resumeTask(r, false, nil)
+					return
 				}
+				feedback.run(func(done func(string)) {
+					switch {
+					case r.active():
+						p.pauseTask(r, done)
+					case r.task.Media.Review || r.task.Media.Intent:
+						p.checkTask(r, false, done)
+					default:
+						p.resumeTask(r, false, done)
+					}
+				})
 			})
 		})
 		ui.Show(func() bool { r := row.Get(); return r.cancelable() || r.task.Media.Review && !r.saving() }, func() {
@@ -392,7 +428,7 @@ func (p *phone) taskControls(row *ui.Signal[transferRow], request func(string)) 
 					return p.tr(labelEnd)
 				}
 				return p.tr(labelTaskCancel)
-			}, icons.Must(closeIcon), taskNeutral, ink).OnClick(func() {
+			}, icons.Must(closeIcon), taskNeutral, ink).Disabled(busy).OnClick(func() {
 				if row.Get().task.Media.Review {
 					request(labelWarnEnd)
 				} else {
@@ -404,12 +440,11 @@ func (p *phone) taskControls(row *ui.Signal[transferRow], request func(string)) 
 	ui.Show(func() bool {
 		r := row.Get()
 		return r.cancelable() && !r.active() && r.task.Committed > first && r.task.Error == network.ErrNoRange.Error()
-	}, func() { button(p.tr(labelRestart)).OnClick(func() { request(labelWarnRestart) }) })
+	}, func() { button(p.tr(labelRestart)).Disabled(busy).OnClick(func() { request(labelWarnRestart) }) })
 }
 
-func (p *phone) saved(ctx context.Context, t downloader.Task) {
+func (p *phone) saved(ctx context.Context, t downloader.Task, feedback *iconFeedback) {
 	view := ui.Current()
-	p.installButton(ctx, t, installDetail)
 	busy, missing := ui.NewSignal(false), ui.NewSignal(false)
 	check := func(share bool) {
 		if busy.Get() {
@@ -427,9 +462,11 @@ func (p *phone) saved(ctx context.Context, t downloader.Task) {
 				switch {
 				case errors.Is(err, downloader.ErrMediaMissing):
 					missing.Set(true)
-					toastError(view, p.tr(labelMissing))
+					p.actionError(p.tr(labelMissing))
+				case share && err != nil && !errors.Is(err, downloader.ErrMediaUnclear):
+					p.actionError(p.tr(labelTransferShareFailed))
 				case err != nil:
-					toastError(view, p.tr(labelUnclear))
+					p.actionError(p.tr(labelUnclear))
 				case !share:
 					view.Toast(savedFolder + t.Media.Name)
 				}
@@ -437,8 +474,24 @@ func (p *phone) saved(ctx context.Context, t downloader.Task) {
 		}()
 	}
 	ui.Show(missing.Get, func() {
-		primary(p.tr(labelAgain)).OnClick(func() { p.downloadAgain(t) })
+		feedback.confirm = true
+		title := func() string {
+			switch feedback.transient() {
+			case iconWorking:
+				return p.tr(labelChecking)
+			case iconConfirmed:
+				return p.tr(labelQueued)
+			default:
+				return p.tr(labelAgain)
+			}
+		}
+		detailPrimary(iconDownloads, title).Style(sectionEntrance(first)).Disabled(feedback.busy).OnClick(func() {
+			p.clearActionError(installEvent)
+			p.clearActionError(p.tr(labelMissing))
+			feedback.run(func(done func(string)) { p.downloadAgain(t, done) })
+		})
 	}, func() {
+		p.installAction(ctx, t, installDetail, missing)
 		ui.Row().Style(line, s.Gap(apkGapSM)).Children(func() {
 			taskButton(p.tr(labelLocation), icons.Must(folderIcon), taskNeutral, ink).Disabled(busy.Get).OnClick(func() { check(false) })
 			taskButton(p.tr(labelShare), icons.Must(shareSymbol), taskNeutral, ink).Disabled(busy.Get).OnClick(func() { check(true) })

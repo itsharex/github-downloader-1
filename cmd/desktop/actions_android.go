@@ -74,7 +74,9 @@ func (p *phone) refreshAlerts(list *libraryList) {
 				}
 				for _, e := range p.shelf.Get().rows {
 					if e.UpdateKey(time.Now()) == key {
-						p.tabs.Select(libraryTab)
+						if p.tabs.Selected() != libraryTab {
+							p.selectTab(libraryTab)
+						}
 						p.manage(e)
 						return
 					}
@@ -228,12 +230,18 @@ func (p *phone) batch(entries []*app.MobileEntry) {
 					if row.status.Get() == labelChooseApps {
 						return row.plan.File.Name
 					}
+					if row.status.Get() == labelFailed {
+						return emptyString
+					}
 					return p.tr(row.status.Get())
-				}).Style(muted)
-				ui.Show(func() bool { return row.status.Get() == labelChooseApps && !finished.Get() }, func() { ui.Toggle(row.selected, p.tr(labelGet)).Disabled(func() bool { return !ready.Get() }) })
+				}).ContentTransition(resultChange).Style(muted)
+				ui.Show(func() bool { return row.status.Get() == labelChooseApps && !finished.Get() }, func() {
+					selectionRow(row.selected, p.tr(labelGet), func() bool { return !ready.Get() })
+				})
 			})
 		}
 		go func() {
+			var previewErr error
 			for _, r := range rows {
 				if ctx.Err() != nil {
 					return
@@ -241,7 +249,13 @@ func (p *phone) batch(entries []*app.MobileEntry) {
 				req, cancel := context.WithTimeout(ctx, timeout)
 				plan, err := p.app.PlanMobile(req, *r.entry, false, catalog.choice(r.entry.RepositoryID))
 				cancel()
+				if previewErr == nil && batchStatus(err) == labelFailed {
+					previewErr = err
+				}
 				mygo.RunOnMain(func() {
+					if ctx.Err() != nil {
+						return
+					}
 					if err != nil {
 						r.status.Set(batchStatus(err))
 					} else {
@@ -251,7 +265,15 @@ func (p *phone) batch(entries []*app.MobileEntry) {
 					}
 				})
 			}
-			mygo.RunOnMain(func() { ready.Set(true) })
+			mygo.RunOnMain(func() {
+				if ctx.Err() != nil {
+					return
+				}
+				ready.Set(true)
+				if previewErr != nil {
+					p.actionError(p.failureMessage(previewErr, labelBatchPreviewFailed))
+				}
+			})
 		}()
 		selected := func() []*batchRow {
 			var out []*batchRow
@@ -262,23 +284,25 @@ func (p *phone) batch(entries []*app.MobileEntry) {
 			}
 			return out
 		}
-		ui.Show(finished.Get, func() {
-			retry := func() []*app.MobileEntry {
-				var out []*app.MobileEntry
-				for _, r := range rows {
-					if r.status.Get() == labelFailed || r.status.Get() == labelUnprocessed {
-						for _, e := range p.shelf.Get().rows {
-							if e.ID == r.entry.ID && e.AddedAt == r.entry.AddedAt {
-								out = append(out, e)
-								break
-							}
+		showLoading(func() bool { return !ready.Get() })
+		retry := func() []*app.MobileEntry {
+			var out []*app.MobileEntry
+			for _, r := range rows {
+				if r.status.Get() == labelFailed || r.status.Get() == labelUnprocessed {
+					for _, e := range p.shelf.Get().rows {
+						if e.ID == r.entry.ID && e.AddedAt == r.entry.AddedAt {
+							out = append(out, e)
+							break
 						}
 					}
 				}
-				return out
 			}
-			ui.Show(func() bool { return ready.Get() && len(retry()) > first }, func() { button(p.tr(labelRepreview)).OnClick(func() { p.batch(retry()) }) })
-		}, func() {
+			return out
+		}
+		ui.Show(func() bool { return ready.Get() && len(retry()) > first }, func() {
+			button(p.tr(labelRepreview)).Style(sectionEntrance(first)).OnClick(func() { p.batch(retry()) })
+		})
+		ui.Show(func() bool { return !finished.Get() }, func() {
 			primary(p.tr(labelStart)).Disabled(func() bool { return !ready.Get() || len(selected()) == first }).OnClick(func() {
 				if !ready.Get() || finished.Get() {
 					return
@@ -317,9 +341,16 @@ func (p *phone) batch(entries []*app.MobileEntry) {
 						if err != nil && ctx.Err() == nil {
 							failed = true
 						}
-						mygo.RunOnMain(func() { r.status.Set(batchStatus(err)) })
+						mygo.RunOnMain(func() {
+							if ctx.Err() == nil {
+								r.status.Set(batchStatus(err))
+							}
+						})
 					}
 					mygo.RunOnMain(func() {
+						if ctx.Err() != nil {
+							return
+						}
 						ready.Set(true)
 						if failed {
 							p.actionError(p.tr(labelBatchFailed))

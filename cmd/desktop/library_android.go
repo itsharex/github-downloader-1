@@ -20,10 +20,10 @@ import (
 )
 
 const (
-	bookmarkBadgeSize = 12
 	libraryInterval   = 15 * time.Minute
 	allCategories     = -1
 	sortCheck         = "check"
+	shelfAlreadyAdded = "app_exists"
 	checkFormat       = "01-02 15:04"
 )
 
@@ -36,7 +36,6 @@ type libraryList struct {
 var versionLabels = map[library.AndroidState]string{
 	emptyString: labelCheckPending, library.AndroidAvailable: labelAvailable, library.AndroidMissing: labelNoApk, library.AndroidEmpty: labelNoRelease, library.AndroidReview: labelReviewVersion, library.AndroidUpdate: labelUpdates, library.AndroidChanged: labelVersionChanged, library.AndroidCurrent: labelCurrent,
 }
-var checkLabels = map[app.MobileProblem]string{app.MobileUnavailable: labelProblem, app.MobileDeferred: labelDeferred, app.MobileManual: labelManual, app.MobileLimited: labelLimited}
 
 func (p *phone) target() library.AndroidTarget {
 	return library.AndroidTarget{API: p.info.API, ABIs: p.info.ABIs}
@@ -87,9 +86,9 @@ func (p *phone) reloadLibrary() {
 		for i := range entries {
 			list.rows = append(list.rows, &entries[i])
 		}
-
 	}()
 }
+
 func (p *phone) interruptCheck() {
 	if p.cancelCheck != nil {
 		p.cancelCheck()
@@ -127,17 +126,21 @@ func (p *phone) maintain() {
 	now := time.Now()
 	if !now.Before(p.nextMaintenance) {
 		p.nextMaintenance = now.Add(libraryInterval)
-		p.checkLibrary(first, false)
+		p.checkLibrary(first, false, nil)
 	}
 	p.maintenance = time.AfterFunc(time.Until(p.nextMaintenance), func() { mygo.RunOnMain(p.maintain) })
 }
-func (p *phone) checkLibrary(id int64, manual bool) {
+func (p *phone) checkLibrary(id int64, manual bool, confirmed func()) {
 	if !p.ready.Get() || !p.foreground {
 		p.libraryRefreshing.Set(false)
 		return
 	}
 	if manual {
+		// Only a real pull owns the scroll view's refresh indicator. A toolbar
+		// check has its own spinner and must not shift the list down.
+		pulled := p.libraryRefreshing.Get()
 		p.interruptCheck()
+		p.libraryRefreshing.Set(pulled)
 	} else if p.checking.Get() {
 		return
 	}
@@ -146,7 +149,6 @@ func (p *phone) checkLibrary(id int64, manual bool) {
 		view = p.activeView()
 	}
 	p.checking.Set(true)
-	p.libraryRefreshing.Set(manual && id == first)
 	p.checkGeneration++
 	generation := p.checkGeneration
 	ctx, cancel := context.WithCancel(context.Background())
@@ -163,8 +165,10 @@ func (p *phone) checkLibrary(id int64, manual bool) {
 			p.libraryRefreshing.Set(false)
 			p.reloadLibrary()
 			p.runAutomatic()
-			if view != nil && view == p.activeView() && err != nil && !errors.Is(err, context.Canceled) {
-				toastError(view, p.problem(err))
+			if manual && err != nil && !errors.Is(err, context.Canceled) {
+				p.actionError(p.failureMessage(err, labelProblem))
+			} else if err == nil && confirmed != nil && view != nil && view == p.activeView() {
+				confirmed()
 			}
 		})
 	}()
@@ -182,7 +186,7 @@ func (p *phone) beginLibraryEdit(path string) bool {
 	return true
 }
 
-func (p *phone) detailActions(ctx context.Context, pr project, url string, repositoryID *ui.Signal[int64]) {
+func (p *phone) bookmarkAction(pr project, repositoryID *ui.Signal[int64]) {
 	path := strings.ToLower(pr.query.Owner + sep + pr.query.Repo)
 	mark := p.actionFeedback(path)
 	entryID := func() int64 { return bookmarkEntryID(p.shelf.Get().rows, repositoryID.Get(), path) }
@@ -193,10 +197,9 @@ func (p *phone) detailActions(ctx context.Context, pr project, url string, repos
 		}
 		return p.tr(labelAddLibrary)
 	}
-	var removing bool
 	toggle := func(done func(string)) {
 		id := entryID()
-		removing = id != first
+		removing := id != first
 		expectedID := repositoryID.Get()
 		go func() {
 			req, cancel := context.WithTimeout(context.Background(), timeout)
@@ -232,52 +235,23 @@ func (p *phone) detailActions(ctx context.Context, pr project, url string, repos
 			})
 		}()
 	}
-	result := func() iconPhase {
-		if mark.phase.Get() == iconConfirmed && removing {
-			return iconRemoved
-		}
-		return mark.phase.Get()
-	}
-	ui.Watch(result, func(phase, _ iconPhase) {
-		switch phase {
-		case iconConfirmed:
-			mark.view.Announce(p.tr(labelInLibrary))
-		case iconRemoved:
-			mark.view.Announce(p.tr(labelBookmarkRemoved))
-		}
-	})
 	iconButton(label, searchFieldHeight, func() {
-		if ctx.Err() == nil && !mark.busy() && !mark.closed && p.beginLibraryEdit(path) {
+		if !mark.busy() && !mark.closed && p.beginLibraryEdit(path) {
 			mark.run(toggle)
 		}
 	}).Disabled(mark.busy).AccessSelected(added).Children(func() {
-		ui.DynamicOn(result, func(phase iconPhase) {
+		ui.DynamicOn(mark.transient, func(phase iconPhase) {
 			feedbackGlyph(settingIconSize, phase, func() {
-				badge := icons.Must(plusIcon)
-				check := icons.Must(sortCheck)
-				color := func() s.Color {
-					if added() {
-						return blue
-					}
-					return ink
-				}
-				ui.Icon(icons.Must(bookmarkIcon)).Style(settingGlyph, s.TextColor(color))
-				ui.Icon(func() *ui.SVG {
-					if added() {
-						return check
-					}
-					return badge
-				}).Style(
-					s.Position(s.Absolute), s.Right(first), s.Top(first), s.Width(bookmarkBadgeSize), s.Height(bookmarkBadgeSize), s.Background(canvas), s.Radius(pill), s.TextColor(color))
+				ui.Show(added, func() { iconGlyph(sortCheck, settingIconSize, blue) }, func() { iconGlyph(plusIcon, settingIconSize, blue) })
 			})
 		})
 	})
-	p.shareAction(url)
 }
 
 func (p *phone) shareAction(url string) {
-	share := newIconFeedback()
+	share := p.actionFeedback(labelShareFailed)
 	iconButton(p.tr(labelShareRepo), searchFieldHeight, func() {
+		p.clearActionError(labelShareFailed)
 		share.run(func(done func(string)) {
 			if err := mygo.Share(mygo.ShareOptions{URL: url}); err != nil {
 				done(p.tr(labelShareFailed))
@@ -285,7 +259,7 @@ func (p *phone) shareAction(url string) {
 			}
 			done(emptyString)
 		})
-	}).Disabled(share.busy).Children(func() {
+	}).Style(glassCard, s.Width(searchFieldHeight), s.Radius(pill)).Disabled(share.busy).Children(func() {
 		ui.DynamicOn(share.transient, func(phase iconPhase) {
 			feedbackGlyph(settingIconSize, phase, func() { iconGlyph(shareSymbol, settingIconSize, ink) })
 		})
@@ -294,7 +268,7 @@ func (p *phone) shareAction(url string) {
 
 func (p *phone) addRepo() {
 	p.push(p.tr(labelAddRepo), func(ctx context.Context, w *mygo.Window) {
-		text, view := ui.NewSignal(emptyString), ui.Current()
+		text := ui.NewSignal(emptyString)
 		ui.TextInput(text).Label(p.tr(labelAddress)).Placeholder(p.tr(labelAddress)).Style(s.MinHeight(touch), s.Width(s.Fill))
 
 		busy := ui.NewSignal(false)
@@ -306,7 +280,7 @@ func (p *phone) addRepo() {
 		}).Disabled(busy.Get).OnClick(func() {
 			q, err := github.Parse(text.Get())
 			if err != nil || q.AssetURL != emptyString {
-				toastError(view, p.tr(labelInvalid))
+				p.actionError(p.tr(labelInvalid))
 				return
 			}
 			path := strings.ToLower(q.Owner + sep + q.Repo)
@@ -319,6 +293,18 @@ func (p *phone) addRepo() {
 				defer cancel()
 				_, err := p.app.Library.AddVerified(req, q, first, first)
 				mygo.RunOnMain(func() {
+					if err != nil {
+						delete(p.libraryEdits, path)
+						busy.Set(false)
+						if ctx.Err() == nil {
+							key := bookmarkFailure(err)
+							if errors.Is(err, library.ErrAlreadyAdded) {
+								key = shelfAlreadyAdded
+							}
+							p.actionToast(path, p.tr(key))
+						}
+						return
+					}
 					p.libraryEdits[path] = func(loaded bool) {
 						busy.Set(false)
 						if !loaded {
@@ -326,14 +312,7 @@ func (p *phone) addRepo() {
 						}
 					}
 					p.reloadLibrary()
-					if ctx.Err() != nil {
-						return
-					}
-					if errors.Is(err, library.ErrAlreadyAdded) {
-						view.Toast(p.tr(labelInLibrary))
-					} else if err != nil {
-						p.actionToast(path, p.tr(bookmarkFailure(err)))
-					} else {
+					if ctx.Err() == nil {
 						w.Pop()
 					}
 				})
@@ -368,6 +347,7 @@ func (p *phone) library() {
 	category := ui.NewSignal(store.Category{ID: allCategories, Name: p.tr(labelCategory)})
 	order := ui.NewSignal(byUpdate)
 	search := ui.NewSignal(false)
+	closeSearch := func() { search.Set(false); text.Set(emptyString) }
 	matches := func(key string) []*app.MobileEntry {
 		var rows []*app.MobileEntry
 		query := strings.ToLower(strings.TrimSpace(text.Get()))
@@ -375,48 +355,66 @@ func (p *phone) library() {
 			if !strings.Contains(strings.ToLower(e.Repo), query) && !strings.Contains(strings.ToLower(projectLabel(e.Repo, emptyString)), query) {
 				continue
 			}
-			if category.Get().ID != allCategories && category.Get().ID != e.CategoryID || key == labelPinned && !e.Pinned || key == labelUpdates && e.State != library.AndroidUpdate {
+			if category.Get().ID != allCategories && category.Get().ID != e.CategoryID || key == shelfPinned && !e.Pinned || key == shelfUpdates && e.State != library.AndroidUpdate {
 				continue
 			}
 			rows = append(rows, e)
 		}
 		return rows
 	}
-	// Keep the title and filters in view while the app list scrolls.
-	ui.Column().Style(s.Position(s.Sticky), s.Top(first), s.Background(canvas), s.Width(s.Fill), s.MarginTop(-smallGap), s.PaddingTop(apkGapXS), s.MarginBottom(-gap), s.PaddingBottom(gap), s.Gap(gap)).Children(func() {
-		ui.Row().Style(line, s.MinHeight(libraryBarHeight), s.Gap(apkGapXS)).Children(func() {
-			ui.Text(p.tr(labelLibrary)).Style(flex, scaledFont(titleSize), s.TextColor(ink), s.FontWeight(s.Semibold), s.LineHeight(apkTitleLine))
+	hasApps := func() bool { return len(p.shelf.Get().rows) != first }
+	listHeader(p.tr(labelLibrary), func() int { return len(p.shelf.Get().rows) }, func() {
+		ui.Show(hasApps, func() {
 			ui.Show(search.Get, func() {
-				p.tool(closeIcon, labelClose, func() { search.Set(false); text.Set(emptyString) })
+				p.tool(closeIcon, labelClose, closeSearch)
 			}, func() { p.tool(searchIcon, labelLibrarySearch, func() { search.Set(true) }) })
-			p.tool(plusIcon, labelAddRepo, p.addRepo)
-			p.tool(gearIcon, labelSettings, p.settings)
-		})
-		ui.Show(search.Get, func() {
-			ui.TextInput(text).Placeholder(p.tr(labelLibrarySearch)).Label(p.tr(labelLibrarySearch)).Style(s.Width(s.Fill), s.MinHeight(toolSize), s.BorderWidth(first), s.Background(panel), s.Radius(pill), s.PaddingX(pad)).AutoFocus()
-		})
-		ui.ScrollView().Scrollbars(false).Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Width(s.Fill), s.Gap(apkGapXS), s.PaddingY(gap), s.MarginY(-gap)).Children(func() {
-			for _, k := range []string{labelAllApps, labelUpdates, labelPinned} {
-				active := func() bool { return filter.Get() == k }
-				fill := func() s.Color {
-					if active() {
-						return blue
+			confirmed, done := confirmation(p.checking)
+			ui.Row().Style(s.Align(s.Center), s.Background(blueSoft), s.MinHeight(libraryPillHeight), s.Radius(pill), s.PaddingX(gap), s.Gap(apkGapXS), s.HitSlopY((touch-libraryPillHeight)/twoLines), pillPress).Role(ui.RoleButton).Label(p.tr(shelfCheck)).Disabled(p.checking.Get).OnClick(func() {
+				p.checkLibrary(first, true, done)
+			}).Children(func() {
+				ui.DynamicOn(func() iconPhase {
+					if p.checking.Get() {
+						return iconWorking
 					}
-					return panel
-				}
-				color := func() s.Color {
-					if active() {
-						return onBlue
+					if confirmed() {
+						return iconConfirmed
 					}
-					return secondary
+					return iconReady
+				}, func(phase iconPhase) { feedbackGlyph(pad, phase, func() { iconGlyph(detailRefreshIcon, pad, blue) }) })
+				ui.Text(p.tr(shelfCheck)).Style(muted, s.TextColor(blue), s.FontWeight(s.Semibold))
+			})
+		}, func() {
+			libraryPill(p.tr(shelfAdd), blueSoft, blue, gap, p.addRepo)
+		})
+	}, func() {
+		ui.Show(hasApps, func() {
+			ui.Show(search.Get, func() {
+				ui.Row().Style(line, sectionEntrance(first)).Children(func() {
+					ui.TextInput(text).Placeholder(p.tr(labelLibrarySearch)).Label(p.tr(labelLibrarySearch)).Style(flex, s.MinHeight(toolSize), s.BorderWidth(first), s.Background(panel), s.Radius(pill), s.PaddingX(pad)).AutoFocus()
+					p.tool(plusIcon, labelAddRepo, p.addRepo)
+				})
+			})
+			rail(listFilterGap, func() {
+				for _, k := range []string{labelAllApps, shelfUpdates, shelfPinned} {
+					filterChip(func() string {
+						if k == shelfUpdates {
+							return countText(p.tr(k), len(matches(k)))
+						}
+						return p.tr(k)
+					}, func() bool { return filter.Get() == k }, func() { filter.Set(k) })
 				}
-				libraryPill(func() string { return countText(p.tr(k), len(matches(k))) }, fill, color, gap, func() { filter.Set(k) }).Selected(active)
-			}
+			})
 		})
 	})
 	visible := ui.NewMemoFunc(func() []*app.MobileEntry {
 		rows := matches(filter.Get())
 		slices.SortStableFunc(rows, func(a, b *app.MobileEntry) int {
+			if a.Pinned != b.Pinned {
+				if a.Pinned {
+					return -one
+				}
+				return one
+			}
 			switch order.Get() {
 			case byAdded:
 				if !a.AddedAt.Equal(b.AddedAt) {
@@ -439,12 +437,19 @@ func (p *phone) library() {
 				}
 				return one
 			}
+			if order.Get() == byUpdate && !a.Success.Equal(b.Success) {
+				return b.Success.Compare(a.Success)
+			}
 			return cmp.Compare(strings.ToLower(a.Repo), strings.ToLower(b.Repo))
 		})
 		return rows
 	}, slices.Equal[[]*app.MobileEntry])
 	selecting := ui.NewSignal(false)
 	selected := ui.NewSignalFunc(map[int64]bool{}, nil)
+	toggleSelection := func() {
+		selecting.Set(!selecting.Get())
+		selected.Set(map[int64]bool{})
+	}
 	toggleID := func(id int64) { m := selected.Get(); m[id] = !m[id]; selected.Set(m) }
 	frozen := func() []*app.MobileEntry {
 		var out []*app.MobileEntry
@@ -456,7 +461,14 @@ func (p *phone) library() {
 		return out
 	}
 	ui.Show(func() bool { return search.Get() || selecting.Get() }, func() {
-		ui.Row().Style(line, s.Wrap(true), s.Gap(apkGapSM)).Children(func() {
+		ui.Shortcut(first, ui.KeyBack, func() {
+			if selecting.Get() {
+				toggleSelection()
+			} else {
+				closeSearch()
+			}
+		})
+		ui.Row().Style(line, s.Wrap(true), s.Gap(apkGapSM), sectionEntrance(first)).Children(func() {
 			ui.Show(search.Get, func() {
 				libraryPill(p.tr(labelFilter), panel, ink, gap, func() {
 					p.push(p.tr(labelFilter), func(_ context.Context, w *mygo.Window) {
@@ -465,7 +477,7 @@ func (p *phone) library() {
 							mode mobileSort
 							key  string
 						}{{byUpdate, labelSortUpdate}, {byName, labelSortName}, {byAdded, labelByAdded}, {byDownload, labelByDownload}} {
-							ui.Row().Style(line, s.MinHeight(touch)).Role(ui.RoleButton).OnClick(func() { order.Set(option.mode); w.Pop() }).Children(func() {
+							ui.Row().Style(line, rowPress, s.MinHeight(touch)).Role(ui.RoleButton).OnClick(func() { order.Set(option.mode); w.Pop() }).Children(func() {
 								ui.Text(p.tr(option.key)).Style(flex)
 								if order.Get() == option.mode {
 									ui.Icon(icons.Must(sortCheck)).Style(s.Width(iconSide), s.Height(iconSide), s.TextColor(blue))
@@ -474,22 +486,28 @@ func (p *phone) library() {
 						}
 					})
 				})
-				libraryPill(p.tr(labelCheckDue), panel, ink, gap, func() { p.checkLibrary(first, true) }).Disabled(p.checking.Get)
 			})
 			libraryPill(func() string {
 				if selecting.Get() {
 					return p.tr(labelCancelSelection)
 				}
 				return p.tr(labelChooseApps)
-			}, panel, ink, gap, func() { selecting.Set(!selecting.Get()); selected.Set(map[int64]bool{}) })
+			}, panel, ink, gap, toggleSelection)
 			libraryPill(p.tr(labelBatch), blue, onBlue, gap, func() { p.batch(frozen()) }).Disabled(func() bool { return len(frozen()) == first })
 		})
 	})
 	showLoading(func() bool { return !p.libraryReady.Get() && !p.libraryRefreshing.Get() })
-	ui.Show(func() bool { return p.libraryReady.Get() && len(visible.Get()) == first }, p.libraryEmpty)
-	ui.Column().Style(s.Width(s.Fill)).Children(func() {
+	ui.Show(func() bool { return p.libraryReady.Get() && len(visible.Get()) == first }, func() {
+		ui.Show(hasApps, func() {
+			glassEmpty(shelfEmptyIcon, p.tr(labelLibraryNoMatch), emptyString, p.tr(labelAllApps), func() {
+				text.Set(emptyString)
+				filter.Set(labelAllApps)
+				category.Set(store.Category{ID: allCategories, Name: p.tr(labelCategory)})
+			})
+		}, p.libraryEmpty)
+	})
+	ui.Column().Style(s.Width(s.Fill), s.Gap(gap)).Children(func() {
 		ui.For(visible.Get, func(e *app.MobileEntry) *app.MobileEntry { return e }, func(e *app.MobileEntry) {
-			ui.Show(func() bool { rows := visible.Get(); return len(rows) > first && rows[first] != e }, divider)
 			choose := func() { selecting.Set(true); toggleID(e.ID) }
 			p.libraryCard(e, selecting, selected, choose)
 		})

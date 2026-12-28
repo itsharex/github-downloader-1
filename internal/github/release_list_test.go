@@ -715,3 +715,15 @@ func TestRepositoryHistoryFreshDiskAfterCheck(t *testing.T) {
 		t.Fatal(err, calls, list.Stale, list.FetchedAt)
 	}
 }
+
+func TestReleaseListNotesPreserveUnicodeWithoutFullBody(t *testing.T) {
+	const glyph = "更"
+	want := strings.Repeat(glyph, listedNotesRunes)
+	list := ReleaseListPage{Items: []Release{{Body: want + glyph}}}
+	list.summarize()
+	list.summarize()
+	r := list.Items[firstIndex]
+	if r.ListedNotes != want+listedNotesEnd || r.Body != emptyString {
+		t.Fatal(r)
+	}
+}

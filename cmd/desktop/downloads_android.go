@@ -23,6 +23,7 @@ const (
 	retryIcon          = "refresh"
 	downloadLogo       = 44
 	downloadBar        = 6
+	progressStep       = 200 * time.Millisecond
 	downloadTrackLight = "#E8EBF2"
 	downloadTrackDark  = "#262B36"
 	downloadOutline    = "#6B7280"
@@ -61,89 +62,109 @@ var transferTitles = map[transferStage]string{
 	transferUnknown: labelTaskUncertain, transferCompleted: labelCompleted, transferCanceled: labelStopped,
 }
 
+const (
+	downloadTitle   = "android_download_manager"
+	downloadCount   = "android_download_active"
+	downloadFailure = "android_download_failed"
+	downloadEmpty   = "android_download_empty"
+	downloadIntro   = "android_download_intro"
+	downloadBrowse  = "android_download_browse"
+	downloadIdle    = "android_download_idle"
+	downloadClean   = "android_download_clean"
+)
+
 func (p *phone) downloads() {
-	done := ui.NewSignal(false)
-	rows := func(completed bool) []*ui.Signal[transferRow] {
+	selected := ui.NewSignal(downloadsAll)
+	rows := func(filter downloadFilter) []*ui.Signal[transferRow] {
 		var out []*ui.Signal[transferRow]
 		for _, row := range p.tasks.Get() {
-			r := row.Get()
-			if r.task.State != downloader.StateCanceled && r.task.State != downloader.StateUnknown && r.done() == completed {
+			if filter.matches(row.Get().stage()) {
 				out = append(out, row)
 			}
 		}
 		return out
 	}
-	visible := ui.NewMemoFunc(func() []*ui.Signal[transferRow] { return rows(done.Get()) }, slices.Equal[[]*ui.Signal[transferRow]])
-	ui.Column().Style(s.Width(s.Fill), s.Position(s.Sticky), s.Top(first), s.Background(canvas), s.MarginTop(-smallGap), s.MarginBottom(apkGapXS-gap)).Children(func() {
-		ui.Row().Style(line, s.MinHeight(libraryBarHeight), s.PaddingTop(apkGapXS)).Children(func() {
-			ui.Text(p.tr(labelTransfers)).Style(flex, scaledFont(titleSize), s.LineHeight(apkTitleLine), s.FontWeight(s.Semibold), s.TextColor(ink))
-			p.tool(gearIcon, labelTransferOptions, p.settings)
-		})
-		ui.Row().Style(s.Width(s.Fill)).Role(ui.RoleTabList).Label(p.tr(labelTransfers)).Children(func() {
-			for _, group := range []string{labelActiveGroup, labelCompleted} {
-				finished := group == labelCompleted
-				selected := func() bool { return done.Get() == finished }
-				color := func() s.Color {
-					if selected() {
-						return blue
-					}
-					return secondary
-				}
-				ui.Column().Style(flex, s.Align(s.Center), s.Background(canvas), rowPress).Role(ui.RoleTab).Label(p.tr(group)).AccessSelected(selected).OnClick(func() { done.Set(finished) }).Children(func() {
-					ui.Text(func() string { return countText(p.tr(group), len(rows(finished))) }).Style(scaledFont(bodySize), s.FontWeight(s.Medium), s.LineHeight(apkLabelLine), s.TextColor(color), s.PaddingY(gap))
-					ui.Row().Style(s.Width(s.Fill), s.Height(twoLines), s.Background(func() s.Color {
-						if selected() {
-							return blue
+	empty := ui.NewMemo(func() bool {
+		for _, row := range p.tasks.Get() {
+			if downloadsAll.matches(row.Get().stage()) {
+				return false
+			}
+		}
+		return true
+	})
+	// The empty manager has only Active and Completed. The first task
+	// should be visible even if it immediately fails or needs review.
+	ui.Watch(empty.Get, func(bool, bool) { selected.Set(downloadsAll) })
+	current := func() downloadFilter { return selected.Get().displayed(empty.Get()) }
+	visible := ui.NewMemoFunc(func() []*ui.Signal[transferRow] { return rows(current()) }, slices.Equal[[]*ui.Signal[transferRow]])
+	transferring := ui.NewMemo(func() int {
+		count := first
+		for _, row := range p.tasks.Get() {
+			if row.Get().stage() == transferRunning {
+				count++
+			}
+		}
+		return count
+	})
+	listHeader(p.tr(downloadTitle), nil, func() {
+		ui.Text(func() string { return fmt.Sprintf(p.tr(downloadCount), transferring.Get()) }).ContentTransition(resultChange).Style(muted, s.TextColor(blue), s.Shrink(one))
+	}, func() {
+		rail(listFilterGap, func() {
+			for _, option := range []struct {
+				filter downloadFilter
+				label  string
+			}{{downloadsAll, labelAllApps}, {downloadsActive, labelActiveGroup}, {downloadsDone, labelCompleted}, {downloadsFailed, downloadFailure}} {
+				ui.Show(func() bool { return option.filter.available(empty.Get()) }, func() {
+					filterChip(func() string {
+						title := p.tr(option.label)
+						if option.filter == downloadsAll {
+							return title
 						}
-						return canvas
-					}))
+						return countText(title, len(rows(option.filter)))
+					}, func() bool { return current() == option.filter }, func() { selected.Set(option.filter) })
 				})
 			}
 		})
-		ui.Row().Style(s.MarginX(-pad), s.Height(hairline), s.Background(rule))
 	})
-	ui.Column().Style(s.Width(s.Fill)).Children(func() {
-		ui.Show(func() bool {
-			return len(visible.Get()) == first && (done.Get() || !slices.ContainsFunc(p.tasks.Get(), func(r *ui.Signal[transferRow]) bool { return r.Get().stage() == transferUnknown }))
-		}, func() {
-			ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.PaddingY(pill), s.Gap(apkGapSM)).Children(func() {
-				ui.Icon(icons.Must(iconDownloads)).Style(s.Width(stateIconSize), s.Height(stateIconSize), s.TextColor(secondary))
-				ui.Text(func() string {
-					if done.Get() {
-						return p.tr(labelTaskEmptyDone)
-					}
-					return p.tr(labelNoTasks)
-				}).Style(detailBody, s.FontWeight(s.Semibold), s.TextColor(ink))
-			})
-		})
-		ui.For(visible.Get, func(row *ui.Signal[transferRow]) *ui.Signal[transferRow] { return row }, func(row *ui.Signal[transferRow]) {
-			ui.Show(func() bool { list := visible.Get(); return len(list) > first && list[first] != row }, divider)
-			p.downloadRow(row)
-		})
-		ui.Show(done.Get, func() {
-			ui.Show(func() bool { return len(visible.Get()) > first }, func() {
-				clear := ui.NewSignal(false)
-				ui.Show(clear.Get, func() {
-					ui.Column().Style(card, s.Gap(gap)).Children(func() {
-						ui.Text(p.tr(labelWarnClear)).Style(detailBody)
-						p.confirm(func() { clear.Set(false) }, func() {
-							clear.Set(false)
-							p.post(func() { p.prune(p.app.Downloads.ClearCompleted(context.Background())) })
-						})
-					})
+	ui.Show(func() bool { return len(visible.Get()) == first }, func() {
+		ui.DynamicOn(empty.Get, func(noTasks bool) {
+			ui.DynamicOn(current, func(filter downloadFilter) {
+				if filter == downloadsDone && noTasks {
+					glassEmpty(iconDownloads, p.tr(labelTaskEmptyDone), emptyString, p.tr(labelActiveGroup), func() { selected.Set(downloadsActive) })
+					return
+				}
+				if filter != downloadsAll && !noTasks {
+					empty := map[downloadFilter]string{downloadsActive: downloadIdle, downloadsDone: labelTaskEmptyDone, downloadsFailed: downloadClean}
+					glassEmpty(iconDownloads, p.tr(empty[filter]), emptyString, p.tr(labelAllApps), func() { selected.Set(downloadsAll) })
+					return
+				}
+				ui.Show(p.market.Get, func() {
+					p.emptyStore(iconDownloads, downloadEmpty, downloadIntro, downloadBrowse)
 				}, func() {
-					ui.Row().Style(line, s.Justify(s.Center), s.MinHeight(touch)).Role(ui.RoleButton).Label(p.tr(labelClear)).OnClick(func() { clear.Set(true) }).Children(func() {
-						ui.Text(p.tr(labelClear)).Style(transferText)
-					})
+					glassEmpty(iconDownloads, p.tr(downloadEmpty), emptyString, p.tr(labelLibrary), func() { p.selectTab(libraryTab) })
 				})
 			})
-		}, func() {
-			// A publication with no known result is neither active nor completed.
-			ui.For(func() []*ui.Signal[transferRow] {
-				return slices.DeleteFunc(slices.Clone(p.tasks.Get()), func(r *ui.Signal[transferRow]) bool { return r.Get().stage() != transferUnknown })
-			}, func(r *ui.Signal[transferRow]) *ui.Signal[transferRow] { return r }, func(row *ui.Signal[transferRow]) {
-				divider()
-				p.downloadRow(row)
+		})
+	})
+	ui.Column().Style(s.Width(s.Fill), s.Gap(gap)).Children(func() {
+		ui.For(visible.Get, func(row *ui.Signal[transferRow]) *ui.Signal[transferRow] { return row }, p.downloadRow)
+		ui.Show(func() bool { return selected.Get() == downloadsDone && len(visible.Get()) > first }, func() {
+			clear, clearing := ui.NewSignal(false), ui.NewSignal(false)
+			ui.Show(clear.Get, func() {
+				ui.Column().Style(glassCard, s.Padding(pad), s.Gap(gap)).Children(func() {
+					ui.Text(p.tr(labelWarnClear)).Style(detailBody)
+					p.confirm(func() { clear.Set(false) }, func() {
+						clearing.Set(true)
+						clear.Set(false)
+						p.post(func() {
+							p.prune(p.app.Downloads.ClearCompleted(context.Background()), func(bool) { clearing.Set(false) })
+						})
+					})
+				})
+			}, func() {
+				ui.Row().Style(line, rowPress, s.Justify(s.Center), s.MinHeight(touch)).Role(ui.RoleButton).Label(p.tr(labelClear)).Disabled(clearing.Get).OnClick(func() { clear.Set(true) }).Children(func() {
+					ui.Show(clearing.Get, func() { loadingIndicator(pad) }, func() { ui.Text(p.tr(labelClear)).Style(transferText) })
+				})
 			})
 		})
 	})
@@ -155,51 +176,39 @@ func (p *phone) taskProject(t downloader.Task) project {
 			return item.project
 		}
 	}
-	return project{name: projectLabel(t.Resource.Owner+sep+t.Resource.Repo, t.Resource.Repo), icon: icons.Must(iconDownloads)}
+	return project{query: github.Query{Owner: t.Resource.Owner, Repo: t.Resource.Repo}, id: t.Resource.RepositoryID, name: projectLabel(t.Resource.Owner+sep+t.Resource.Repo, t.Resource.Repo), icon: icons.Must(iconDownloads)}
+}
+
+func (p *phone) taskBadge(row *ui.Signal[transferRow]) {
+	ui.DynamicOn(func() transferStage { return row.Get().stage() }, func(stage transferStage) {
+		fg := stage.color()
+		bg := fg.Alpha(pressTint)
+		if stage == transferCompleted {
+			bg = successTint
+		}
+		ui.Box().Style(sectionEntrance(first)).Children(func() { historyBadge(p.tr(transferTitles[stage]), bg, fg) })
+	})
 }
 
 func (p *phone) downloadRow(row *ui.Signal[transferRow]) {
 	open := func() { p.taskPage(row, false) }
 	t := row.Get().task
 	project := ui.NewMemo(func() project { return p.taskProject(t) })
-	ui.Row().Style(line, s.PaddingY(gap)).Children(func() {
-		ui.Row().Style(line, flex, rowPress).Role(ui.RoleButton).Label(func() string { return fileName(row.Get().task) }).OnClick(open).Children(func() {
-			ui.Image(func() ui.ImageSource { return project.Get().icon }).Style(s.Width(downloadLogo), s.Height(downloadLogo), s.Radius(gap))
-			ui.Column().Style(flex, s.Gap(apkGapXS)).Children(func() {
-				ui.Row().Style(line, s.Gap(apkGapXS)).Children(func() {
-					ui.Text(func() string { return project.Get().name }).Style(detailSectionTitle, s.Shrink(one))
-					ui.Show(func() bool { return row.Get().done() }, func() { historyBadge(p.tr(labelCompleted), successTint, successInk) }, func() {
-						ui.Row().Style(flex)
-						ui.Text(func() string {
-							r := row.Get()
-							if r.stage() == transferRunning && r.task.BytesPerSecond > first {
-								return p.taskRate(r)
-							}
-							return p.tr(transferTitles[r.stage()])
-						}).Style(apkMetadata, s.TextColor(func() s.Color { return row.Get().stage().color() }))
-					})
+	ui.Column().Style(glassCard, s.Padding(listInset), s.Gap(gap)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(gap), rowPress).Role(ui.RoleButton).Label(func() string { return fileName(row.Get().task) }).OnClick(open).Children(func() {
+			ui.Row().Style(line).Children(func() {
+				ui.Image(func() ui.ImageSource { return project.Get().icon }).Style(s.Width(logoSize), s.Height(logoSize), s.Radius(gap))
+				ui.Column().Style(listIdentity).Children(func() {
+					ui.Text(func() string { return project.Get().name }).Style(appName).TruncateMiddle()
+					ui.Text(func() string {
+						return strings.TrimSpace(row.Get().task.Resource.Tag + historySpacing + fileName(row.Get().task))
+					}).Style(apkMetadata, s.SingleLine(true)).TruncateMiddle()
 				})
-				ui.Text(func() string { return fileName(row.Get().task) }).Style(apkMetadata)
-				ui.DynamicOn(func() transferStage { return row.Get().stage() }, func(stage transferStage) {
-					switch stage {
-					case transferCompleted:
-						p.completedSummary(row.Get().task)
-					case transferFailed, transferSaveFailed, transferReview, transferUnknown:
-						ui.Text(func() string { return p.taskProblem(row.Get(), true) }).Style(transferText, s.TextColor(stage.color()))
-					default:
-						taskProgress(row, downloadBar)
-						ui.Row().Style(line, s.Gap(apkGapXS)).Children(func() {
-							color := secondary
-							if stage == transferRunning {
-								color = blue
-							}
-							ui.Text(func() string { return p.taskAmount(row.Get()) }).Style(apkMetadata, flex, s.TextColor(color))
-							if stage != transferVerifying && stage != transferSaving {
-								ui.Text(func() string { return row.Get().percent() }).Style(apkMetadata)
-							}
-						})
-					}
-				})
+				p.taskBadge(row)
+			})
+			ui.Show(func() bool { return downloadsActive.matches(row.Get().stage()) }, func() {
+				taskProgress(row, downloadBar)
+				p.taskStats(row)
 			})
 		})
 		feedback := p.actionFeedback(t.Resource.URL)
@@ -217,19 +226,34 @@ func (p *phone) downloadRow(row *ui.Signal[transferRow]) {
 				}
 			})
 		}
-		ui.DynamicOn(feedback.transient, func(phase iconPhase) {
-			if phase != iconReady {
-				const slop = (touch - toolSize) / twoLines
-				ui.Box().Style(s.Width(toolSize), s.Height(toolSize), s.Radius(pill), s.Background(panel), s.Align(s.Center), s.Justify(s.Center), s.HitSlopX(slop), s.HitSlopY(slop)).OnPress(func(down bool) {
-					if down {
-						taps.accept(time.Now())
-					}
-				}).Children(func() {
-					feedbackGlyph(titleSize, phase, nil)
-				})
+		ui.DynamicOn(func() transferStage { return row.Get().stage() }, func(stage transferStage) {
+			if stage == transferSaving || stage == transferVerifying || stage == transferCanceled {
 				return
 			}
-			ui.DynamicOn(func() transferStage { return row.Get().stage() }, func(stage transferStage) {
+			divider()
+			ui.Row().Style(line, s.Gap(apkGapSM), sectionEntrance(first)).Children(func() {
+				ui.Column().Style(flex).Children(func() {
+					switch stage {
+					case transferCompleted:
+						p.completedSummary(row.Get().task)
+					case transferFailed, transferSaveFailed, transferReview, transferUnknown:
+						ui.Text(func() string { return p.taskProblem(row.Get(), true) }).Style(transferText, s.TextColor(stage.color()))
+					default:
+						ui.Show(func() bool { return row.Get().cancelable() }, func() {
+							libraryPill(p.tr(labelTaskCancel), panel, secondary, gap, func() { p.taskPage(row, true) }).Style(s.AlignSelf(s.End)).Disabled(feedback.busy)
+						})
+					}
+				})
+				// Keep the button in layout during the request. Replacing it with
+				// a narrow spinner would reflow the error text and move nearby rows.
+				action := func(key string, bg, fg s.Color, pause bool) {
+					ui.Box().Style(s.Justify(s.Center), s.Align(s.Center)).Children(func() {
+						libraryPill(p.tr(key), bg, fg, gap, func() { control(pause) }).Disabled(feedback.busy).Style(s.Disabled(s.Opacity(first)))
+						ui.Show(feedback.busy, func() {
+							ui.Box().Style(s.Position(s.Absolute)).Children(func() { loadingIndicator(titleSize) })
+						})
+					})
+				}
 				t := row.Get().task
 				switch stage {
 				case transferCompleted:
@@ -238,27 +262,22 @@ func (p *phone) downloadRow(row *ui.Signal[transferRow]) {
 					} else {
 						libraryPill(p.tr(labelFile), panel, ink, gap, open)
 					}
-				case transferSaving, transferVerifying, transferCanceled:
-				case transferReview, transferUnknown:
-					p.transferTool(chevron, labelOpen, panel, secondary, open)
-				case transferWaiting:
-					p.transferTool(playIcon, labelOpen, panel, ink, open)
+				case transferWaiting, transferReview, transferUnknown:
+					libraryPill(p.tr(labelOpen), panel, ink, gap, open)
 				case transferFailed, transferSaveFailed, transferPaused:
-					if t.Error == downloader.ReasonPrivateCopy || t.Error == network.ErrNoRange.Error() {
-						p.transferTool(chevron, labelOpen, panel, secondary, open)
-						return
-					}
-					resume := func() { control(false) }
-					if stage == transferPaused {
-						p.transferTool(playIcon, labelResume, blueSoft, apkBadgeInk, resume)
-					} else {
-						p.transferTool(retryIcon, labelRetryLoad, s.LightDark(s.Hex(errorDay), s.Hex(errorNight)), s.LightDark(s.Hex(errorInkDay), s.Hex(errorInkNight)), resume)
+					switch {
+					case t.Error == downloader.ReasonPrivateCopy || t.Error == network.ErrNoRange.Error():
+						libraryPill(p.tr(labelOpen), panel, ink, gap, open)
+					case stage == transferPaused:
+						action(labelResume, blueSoft, blue, false)
+					default:
+						action(labelRetryLoad, blue, onBlue, false)
 					}
 				default:
 					if row.Get().active() {
-						p.transferTool(pauseIcon, labelPause, panel, ink, func() { control(true) })
+						action(labelPause, blueSoft, blue, true)
 					} else {
-						p.transferTool(playIcon, labelOpen, blueSoft, apkBadgeInk, open)
+						libraryPill(p.tr(labelOpen), panel, ink, gap, open)
 					}
 				}
 			})
@@ -266,13 +285,29 @@ func (p *phone) downloadRow(row *ui.Signal[transferRow]) {
 	})
 }
 
-func (p *phone) transferTool(icon, key string, bg, fg s.Color, action func()) {
-	iconButton(p.tr(key), toolSize, action).Style(s.Background(bg)).Children(func() { iconGlyph(icon, titleSize, fg) })
+func (p *phone) taskStats(row *ui.Signal[transferRow]) {
+	ui.Row().Style(line, s.Gap(apkGapSM)).Children(func() {
+		ui.Text(func() string { return row.Get().percent() }).Style(transferText, s.FontWeight(s.Semibold), s.TextColor(func() s.Color { return row.Get().stage().color() }))
+		ui.Text(func() string { return p.taskAmount(row.Get()) }).Style(transferText, flex)
+		ui.Show(func() bool { return row.Get().stage() == transferRunning && row.Get().task.BytesPerSecond > first }, func() {
+			ui.Text(func() string { return p.taskRate(row.Get()) }).Style(transferText, s.TextColor(blue), s.FontWeight(s.Semibold))
+		})
+	})
 }
 
 func taskProgress(row *ui.Signal[transferRow], height float32) {
 	ui.Show(func() bool { return row.Get().task.Resource.Size > first }, func() {
-		ui.ProgressBar(func() float64 { return row.Get().fraction() }).Style(s.Width(s.Fill), s.Height(height), s.Radius(pill), s.Background(transferTrack), s.TextColor(func() s.Color {
+		view := ui.Current()
+		value := func() float32 { return float32(row.Get().fraction()) }
+		progress := ui.NewAnimated(value(), ui.Animation{Duration: progressStep, Ease: ui.Linear})
+		ui.Watch(value, func(next, previous float32) {
+			if view.Preferences().ReduceMotion || next < previous || row.Peek().stage() != transferRunning {
+				progress.Jump(next)
+			} else {
+				progress.Set(next)
+			}
+		})
+		ui.ProgressBar(func() float64 { return float64(progress.Get()) }).Style(s.Width(s.Fill), s.Height(height), s.Radius(pill), s.Background(transferTrack), s.TextColor(func() s.Color {
 			stage := row.Get().stage()
 			if stage == transferPaused {
 				return s.Hex(downloadOutline)
@@ -301,8 +336,6 @@ func (p *phone) taskAmount(r transferRow) string {
 		amount += downloadRatio + p.attachmentSize(r.task.Resource.Size)
 	}
 	switch r.stage() {
-	case transferRunning:
-		return p.tr(labelLibraryDownloading) + historySpacing + amount
 	case transferWaiting:
 		if r.ticket.WiFi {
 			return p.tr(labelTaskWaitWifi) + historySpacing + amount

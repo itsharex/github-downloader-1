@@ -24,7 +24,7 @@ type sourceVersion struct {
 func (p *phone) sourcesPage() {
 	p.pushSettings(labelCatalogs, func(ctx context.Context, w *mygo.Window) {
 		rows := ui.NewSignalFunc([]store.CatalogSource{}, nil)
-		input, view := ui.NewSignal(emptyString), ui.Current()
+		input := ui.NewSignal(emptyString)
 		preview := ui.NewSignal((*app.CatalogPreview)(nil))
 		busy := ui.NewSignal(false)
 		run := func(op func(context.Context) error) {
@@ -51,15 +51,14 @@ func (p *phone) sourcesPage() {
 					if readErr == nil {
 						rows.Set(list)
 					}
-					if err == nil {
-						err = readErr
-					}
-					if errors.Is(err, github.ErrCatalog) {
-						toastError(view, p.tr(labelBadSource))
+					if err == nil && readErr != nil {
+						p.actionError(p.tr(labelSourceReadFailed))
+					} else if errors.Is(err, github.ErrCatalog) {
+						p.actionError(p.tr(labelBadSource))
 					} else if errors.Is(err, app.ErrExistingCatalog) {
-						view.Toast(p.tr(labelSourceExists))
+						p.actionError(p.tr(labelSourceExists))
 					} else if err != nil {
-						toastError(view, p.problem(err))
+						p.actionError(p.failureMessage(err, labelSourceFailed))
 					}
 				})
 			}()
@@ -124,14 +123,14 @@ func (p *phone) sourcesPage() {
 			p.post(func() {
 				err := p.app.ChangeCatalog(context.Background(), source, remove)
 				mygo.RunOnMain(func() {
-					if err != nil {
-						p.actionError(p.problem(err))
-					}
 					if ctx.Err() == nil {
 						busy.Set(false)
 						if err == nil {
 							run(nil)
 						}
+					}
+					if err != nil {
+						p.actionError(p.failureMessage(err, labelSourceFailed))
 					}
 				})
 			})
@@ -176,7 +175,7 @@ func (p *phone) sourcesPage() {
 
 func (p *phone) sourcePackages(source store.CatalogSource) {
 	p.pushList(source.Name, func(ctx context.Context, scroll, content ui.Element) {
-		query, screen := ui.NewSignal(emptyString), ui.Current()
+		query := ui.NewSignal(emptyString)
 		busy, loaded := ui.NewSignal(true), ui.NewSignal(false)
 		items := ui.NewSignalFunc([]*marketEntry{}, nil)
 		limit := ui.NewSignal(marketPage)
@@ -217,7 +216,7 @@ func (p *phone) sourcePackages(source store.CatalogSource) {
 				}
 				busy.Set(false)
 				if err != nil {
-					toastError(screen, p.problem(err))
+					p.actionError(p.failureMessage(err, labelSourceReadFailed))
 					return
 				}
 				items.Set(list)
