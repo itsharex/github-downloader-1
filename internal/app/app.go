@@ -21,6 +21,7 @@ import (
 )
 
 type App struct {
+	mobile        bool
 	proxy         proxyState
 	catalog       catalogSync
 	search        projectSearchCache
@@ -49,6 +50,16 @@ func (a *App) AccountAvatar(ctx context.Context, id int64) ([]byte, error) {
 }
 
 func Open(ctx context.Context, dataDir string, systemDNS bool) (*App, error) {
+	return openApp(ctx, dataDir, databaseFilename, systemDNS, false)
+}
+
+// OpenMobile shares the prototype database with the job controller. Android
+// commits history together with publication and must not run desktop path reconciliation.
+func OpenMobile(ctx context.Context, dataDir, filename string) (*App, error) {
+	return openApp(ctx, dataDir, filename, false, true)
+}
+
+func openApp(ctx context.Context, dataDir, filename string, systemDNS, mobile bool) (*App, error) {
 	if dataDir == emptyString {
 		dir, err := os.UserConfigDir()
 		if err != nil {
@@ -56,7 +67,7 @@ func Open(ctx context.Context, dataDir string, systemDNS bool) (*App, error) {
 		}
 		dataDir = filepath.Join(dir, applicationDirName)
 	}
-	db, err := store.Open(filepath.Join(dataDir, databaseFilename))
+	db, err := store.Open(filepath.Join(dataDir, filename))
 	if err != nil {
 		return nil, err
 	}
@@ -82,19 +93,13 @@ func Open(ctx context.Context, dataDir string, systemDNS bool) (*App, error) {
 		return nil, errors.Join(err, db.Close())
 	}
 	client := &github.Client{HTTP: net, Store: db}
-	a := &App{dataDir: dataDir, scanSession: rand.Text(), Store: db, Hosts: hosts, Network: net, GitHub: client, Downloads: engine,
+	a := &App{mobile: mobile, dataDir: dataDir, scanSession: rand.Text(), Store: db, Hosts: hosts, Network: net, GitHub: client, Downloads: engine,
 		Library: library.New(db, client, library.NewIcons(db, net, dataDir)), wake: make(chan struct{}, signalBuffer)}
 	a.Introductions = readme.New(dataDir, client, net)
 	engine.RouteLog = a.recordRoute
 	a.prefs.baseline = systemDNS
 	if err := a.load(ctx); err != nil {
 		return nil, errors.Join(err, a.Close())
-	}
-	if err := a.loadProxy(ctx); err != nil {
-		return nil, errors.Join(err, a.Close())
-	}
-	if err := net.RestoreLocal(ctx); err != nil || len(net.LocalChoices()) > emptyCount {
-		a.RecordEvent(eventRestoreLocal, err)
 	}
 	presets := func(lang string) store.CategoryPresets {
 		return store.CategoryPresets{Previous: legacyCategories(lang), Current: DefaultCategories(lang)}
@@ -106,6 +111,16 @@ func Open(ctx context.Context, dataDir string, systemDNS bool) (*App, error) {
 	if err := db.SeedCategories(ctx, preferred, alternate); err != nil {
 		return nil, errors.Join(err, a.Close())
 	}
+	if mobile {
+		return a, nil
+	}
+	if err := a.loadProxy(ctx); err != nil {
+		return nil, errors.Join(err, a.Close())
+	}
+	if err := net.RestoreLocal(ctx); err != nil || len(net.LocalChoices()) > emptyCount {
+		a.RecordEvent(eventRestoreLocal, err)
+	}
+
 	if err := a.Library.Reconcile(ctx, engine.Tasks()); err != nil {
 		return nil, errors.Join(err, a.Close())
 	}
@@ -120,7 +135,9 @@ func (a *App) EnableAccount(ctx context.Context) {
 	a.GitHub.Account = a.Account
 }
 func (a *App) Close() error {
-	a.ClearProjectSearch()
+	a.search.mu.Lock()
+	a.search.reset()
+	a.search.mu.Unlock()
 	a.closeCatalog()
 	a.Account.Close()
 	a.Downloads.Shutdown()
@@ -169,3 +186,10 @@ const (
 	iconRouter           = "router"
 	iconSettings         = "settings-3"
 )
+
+func (a *App) EnableMobileAccount(ctx context.Context, v auth.MobileVault) {
+	transport := a.Network.NewAccountTransport()
+	transport.OnDialFailure = a.recordAccountDialFailure
+	a.Account = auth.NewMobile(ctx, a.Store, transport, v)
+	a.GitHub.Account = a.Account
+}

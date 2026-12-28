@@ -1,0 +1,106 @@
+--- a/ui/touch.go
++++ b/ui/touch.go
+@@ -1058,1 +1058,7 @@
+-		return xe.more.touch.drags&axis != 0
++		if PullIndicator != nil && axis == panY {
++			// The press delay can expire on the sheet before the list pans.
++			if id, _ := f.panTarget(f.t.x0, f.t.y0, axis); id != 0 && f.pulls(id) && e.within(id, p) {
++				return false
++			}
++		}
++		return xe.more.touch.drags&axis != 0
+@@ -1433,1 +1439,7 @@
+-		if f.pulls(id) && was[1] <= 0 && o.over[1] <= 0 && was[0] == 0 && o.over[0] == 0 {
++		if PullIndicator != nil && f.pulls(id) && (was[1] < 0 || o.over[1] < 0) {
++			// Move painting, hit testing and accessibility together.
++			e.x(id).scrollOf().overY = min(0, o.over[1])
++			e.moved++
++			e.mark(id, dirtyAccess)
++		}
++		if f.pulls(id) && was[1] <= 0 && o.over[1] <= 0 && was[0] == 0 && o.over[0] == 0 {
+@@ -1434,1 +1446,1 @@
+-			// The indicator alone moves.
++			// No stretch layer is needed above the list.
+@@ -1645,1 +1657,1 @@
+-		if o.over[1] < 0 && (f.refreshHold(id) != 0 || o.swipe.fading(now)) {
++		if o.over[1] < 0 && (PullIndicator == nil || !f.e.reduceMotion) && (f.refreshHold(id) != 0 || o.swipe.fading(now)) {
+@@ -2081,1 +2093,6 @@
+-	if overscrollKind == overscrollStretch {
++	if PullIndicator != nil {
++		box.H = pulled
++		PullIndicator(p, box, min(pulled/inlinePull, 1), spinning)
++		return
++	}
++	if overscrollKind == overscrollStretch {
+--- a/ui/touch_swiperefresh.go
++++ b/ui/touch_swiperefresh.go
+@@ -97,1 +97,7 @@
+-// swipes reports whether id's pull to refresh is Android's.
++// PullIndicator optionally draws in the space revealed above the list.
++// Set once before the first window is created.
++var PullIndicator func(*Painter, Rect, float32, bool)
++
++const inlinePull = 52
++
++// swipes reports whether id's pull to refresh is Android's.
+@@ -99,1 +105,1 @@
+-	return overscrollKind == overscrollStretch && f.pulls(id)
++	return PullIndicator == nil && overscrollKind == overscrollStretch && f.pulls(id)
+@@ -105,1 +111,4 @@
+-	if overscrollKind == overscrollStretch {
++	if PullIndicator != nil {
++		return inlinePull
++	}
++	if overscrollKind == overscrollStretch {
+--- a/ui/touch_test.go
++++ b/ui/touch_test.go
+@@ -542,1 +542,48 @@
+-func TestPullToRefresh(t *testing.T) {
++const (
++	pullTestWidth  = 200
++	pullTestHeight = 250
++	pullTestX      = 100
++	pullTestStart  = 20
++	pullTestMove   = 34
++	pullTestEnd    = 198
++	pullTestFrame  = 16 * time.Millisecond
++	pullTestSettle = time.Second
++	pullTestCalls  = 1
++)
++
++func TestInlineRefreshInSheet(t *testing.T) {
++	withOverscroll(t, overscrollStretch)
++	previous := PullIndicator
++	t.Cleanup(func() { PullIndicator = previous })
++	var height float32
++	PullIndicator = func(_ *Painter, space Rect, _ float32, _ bool) { height = space.H }
++	refreshing := NewSignal(false)
++	var fired int
++	var list Element
++	tt := NewTester(func() {
++		Column().Style(style.Width(style.Fill), style.Height(style.Fill)).DragAxis(style.Vertical).OnPointer(func(PointerEvent) {}).OnClick(func() {}).Children(func() {
++			list = ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).PullToRefresh(refreshing, func() { fired++ })
++			list.Children(func() { Box().Style(tall, style.Width(style.Fill)) })
++		})
++	}, pullTestWidth, pullTestHeight)
++	defer tt.Close()
++	// The sheet has already received a press when the finger begins moving.
++	tt.FingerDown(Point{pullTestX, pullTestStart})
++	tt.Advance(pressDelay + pullTestFrame)
++	tt.FingerMove(Point{pullTestX, pullTestMove})
++	tt.Advance(pullTestFrame)
++	tt.FingerMove(Point{pullTestX, pullTestEnd})
++	tt.FingerUp(Point{pullTestX, pullTestEnd})
++	tt.Advance(pullTestSettle)
++	tt.Frame()
++	if _, over := scrollOf(tt, list); fired != pullTestCalls || height != inlinePull || over != -height {
++		t.Fatal(fired, height, over)
++	}
++	refreshing.Set(false)
++	tt.Advance(pullTestSettle)
++	if _, over := scrollOf(tt, list); over != 0 {
++		t.Fatal(over)
++	}
++}
++
++func TestPullToRefresh(t *testing.T) {

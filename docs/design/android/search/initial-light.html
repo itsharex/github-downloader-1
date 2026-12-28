@@ -1,0 +1,159 @@
+<!DOCTYPE html><html lang="zh-CN"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>应用搜索初始态 · 液态玻璃 — GitTrove</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            cobalt: { DEFAULT: '#004BC3', bright: '#1D63ED', tint: '#EBF2FF', ink: '#003A9B' },
+            ink: { DEFAULT: '#12151C', muted: '#495264', subtle: '#586174' },
+            frame: '#E8EDF7'
+          },
+          fontFamily: { sans: ['"Noto Sans SC"', 'system-ui', 'sans-serif'], mono: ['"Spline Sans Mono"', 'monospace'] }
+        }
+      }
+    };
+  </script>
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Spline+Sans+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+  <link href="https://cdn.jsdelivr.net/npm/remixicon@4.5.0/fonts/remixicon.css" rel="stylesheet">
+  <style>
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    .ambient-canvas {
+      background-color: #F7F9FC;
+      background-image:
+        radial-gradient(circle at 14% 10%, rgba(218, 232, 255, 0.56) 0%, rgba(218, 232, 255, 0) 48%),
+        radial-gradient(circle at 86% 16%, rgba(233, 228, 253, 0.46) 0%, rgba(233, 228, 253, 0) 44%),
+        linear-gradient(180deg, #FAFBFD 0%, #F5F8FE 50%, #F7F6FC 100%);
+    }
+    .glass-light {
+      background: linear-gradient(155deg, rgba(255, 255, 255, 0.74) 0%, rgba(255, 255, 255, 0.56) 100%);
+      border: 1px solid rgba(255, 255, 255, 0.92);
+      box-shadow: 0 6px 18px -10px rgba(20, 42, 95, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.98);
+    }
+    .glass-medium {
+      background: rgba(255, 255, 255, 0.68);
+      -webkit-backdrop-filter: blur(14px) saturate(145%);
+      backdrop-filter: blur(14px) saturate(145%);
+      border: 1px solid rgba(255, 255, 255, 0.88);
+      box-shadow: inset 0 1.5px 3px rgba(18, 34, 74, 0.035), 0 3px 10px -6px rgba(16, 36, 94, 0.05);
+    }
+    .glass-strong {
+      background: linear-gradient(165deg, rgba(255, 255, 255, 0.72) 0%, rgba(246, 249, 255, 0.58) 100%);
+      -webkit-backdrop-filter: blur(24px) saturate(175%);
+      backdrop-filter: blur(24px) saturate(175%);
+      border: 1px solid rgba(255, 255, 255, 0.88);
+      box-shadow:
+        0 8px 22px -10px rgba(18, 40, 95, 0.10),
+        0 2px 6px -2px rgba(18, 40, 95, 0.04),
+        inset 0 1px 0 rgba(255, 255, 255, 0.98),
+        inset 0 -1px 0 rgba(255, 255, 255, 0.55);
+    }
+    .glass-pill-active {
+      background: linear-gradient(180deg, rgba(29, 99, 237, 0.13) 0%, rgba(0, 75, 195, 0.09) 100%);
+      border: 1px solid rgba(0, 75, 195, 0.12);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.75);
+    }
+  </style>
+</head>
+<body class="bg-frame text-ink font-sans antialiased">
+  <div class="h-[884px] max-w-md mx-auto ambient-canvas flex flex-col relative overflow-hidden" data-stitch-vh="h-[884px]===h-screen">
+    <div class="h-7 px-4 flex items-center justify-between text-ink-muted shrink-0">
+      <span class="font-medium text-[12px] tabular-nums">9:41</span>
+      <div class="flex items-center gap-1.5 text-[13px]">
+        <i class="ri-bar-chart-2-fill" aria-hidden="true"></i>
+        <i class="ri-wifi-line" aria-hidden="true"></i>
+        <i class="ri-battery-fill" aria-hidden="true"></i>
+      </div>
+    </div>
+
+    <!-- Independent Back + Medium-Glass Search Input -->
+    <header class="px-4 pt-2 pb-3 shrink-0 flex items-center gap-2">
+      <a href="../app-store/home-light.html" aria-label="返回" class="w-9 h-9 rounded-full glass-light flex items-center justify-center text-ink-muted hover:text-ink shrink-0">
+        <i class="ri-arrow-left-line text-[18px]" aria-hidden="true"></i>
+      </a>
+      <form action="local-results-light.html" class="flex-1 h-10 px-3.5 rounded-full glass-medium flex items-center gap-2">
+        <i class="ri-search-line text-[15px] text-cobalt" aria-hidden="true"></i>
+        <input type="search" placeholder="搜索应用名称、owner/repo 或粘贴 GitHub 链接" autofocus class="flex-1 bg-transparent border-none p-0 text-[13px] text-ink placeholder:text-ink-subtle focus:ring-0">
+        <a href="github-loading-light.html" aria-label="联网搜索 GitHub" class="text-ink-subtle hover:text-cobalt">
+          <i class="ri-github-fill text-[16px]" aria-hidden="true"></i>
+        </a>
+      </form>
+    </header>
+
+    <main class="flex-1 overflow-y-auto no-scrollbar px-4 pb-28 flex flex-col gap-5">
+      <!-- Recent Searches -->
+      <section class="flex flex-col gap-2.5">
+        <div class="flex items-center justify-between">
+          <h2 class="text-[12.5px] font-semibold text-ink-subtle">最近搜索</h2>
+          <button type="button" class="text-[12px] text-ink-subtle hover:text-ink">清空</button>
+        </div>
+        <div class="flex flex-wrap gap-2">
+          <a href="local-results-light.html" class="h-8 px-3 rounded-full glass-light text-[12.5px] text-ink-muted inline-flex items-center gap-1.5 hover:text-cobalt">
+            <i class="ri-history-line text-[13px] text-ink-subtle" aria-hidden="true"></i>
+            <span>Breezy Weather</span>
+          </a>
+          <a href="local-results-light.html" class="h-8 px-3 rounded-full glass-light text-[12.5px] text-ink-muted inline-flex items-center gap-1.5 hover:text-cobalt">
+            <i class="ri-history-line text-[13px] text-ink-subtle" aria-hidden="true"></i>
+            <span>localsend/localsend</span>
+          </a>
+          <a href="local-results-light.html" class="h-8 px-3 rounded-full glass-light text-[12.5px] text-ink-muted inline-flex items-center gap-1.5 hover:text-cobalt">
+            <i class="ri-history-line text-[13px] text-ink-subtle" aria-hidden="true"></i>
+            <span>Termux</span>
+          </a>
+        </div>
+      </section>
+
+      <!-- Direct GitHub Search Tip -->
+      <section class="rounded-2xl glass-light p-4 flex items-start gap-3">
+        <div class="w-9 h-9 rounded-xl bg-cobalt-tint/90 text-cobalt flex items-center justify-center shrink-0">
+          <i class="ri-github-fill text-[18px]" aria-hidden="true"></i>
+        </div>
+        <div class="flex flex-col gap-1">
+          <h3 class="text-[14px] font-semibold text-ink">支持 GitHub 全网检索</h3>
+          <p class="text-[12.5px] text-ink-muted leading-relaxed">输入应用名将优先匹配内置应用目录；若未收录，可直接点击键盘搜索或右侧 GitHub 图标联网检索公开 Android 发行版。</p>
+        </div>
+      </section>
+    </main>
+
+    <!-- Persistent Split Liquid Glass Bottom Navigation -->
+    <nav aria-label="全局导航" class="fixed bottom-0 left-0 right-0 max-w-md mx-auto z-30 px-4 pb-1.5 pointer-events-none">
+      <div class="flex items-center gap-2.5">
+        <div class="pointer-events-auto flex-1 rounded-full glass-strong p-1 grid grid-cols-4 gap-0.5">
+          <a href="../app-store/home-light.html" class="h-12 rounded-full text-ink-muted hover:text-ink hover:bg-white/40 flex flex-col items-center justify-center gap-0.5 transition-colors">
+            <i class="ri-store-2-line text-[17px]" aria-hidden="true"></i>
+            <span class="text-[10.5px] font-medium whitespace-nowrap">应用商城</span>
+          </a>
+          <a href="home-light.html" aria-current="page" class="h-12 rounded-full glass-pill-active text-cobalt flex flex-col items-center justify-center gap-0.5">
+            <i class="ri-search-2-line text-[17px]" aria-hidden="true"></i>
+            <span class="text-[10.5px] font-semibold whitespace-nowrap">搜索</span>
+          </a>
+          <a href="../my-apps/list-light.html" class="h-12 rounded-full text-ink-muted hover:text-ink hover:bg-white/40 flex flex-col items-center justify-center gap-0.5 transition-colors">
+            <i class="ri-apps-2-line text-[17px]" aria-hidden="true"></i>
+            <span class="text-[10.5px] font-medium whitespace-nowrap">我的应用</span>
+          </a>
+          <a href="../downloads/manager-light.html" class="h-12 rounded-full text-ink-muted hover:text-ink hover:bg-white/40 flex flex-col items-center justify-center gap-0.5 transition-colors">
+            <span class="relative inline-flex">
+              <i class="ri-download-2-line text-[17px]" aria-hidden="true"></i>
+              <span class="absolute -top-0.5 -right-2.5 min-w-4 h-4 px-1 rounded-full bg-cobalt text-white text-[10px] leading-4 text-center tabular-nums font-semibold">1</span>
+            </span>
+            <span class="text-[10.5px] font-medium whitespace-nowrap">下载</span>
+          </a>
+        </div>
+        <a href="../settings/general-light.html" aria-label="设置" class="pointer-events-auto w-[60px] h-[60px] shrink-0 rounded-full glass-strong text-ink-muted hover:text-cobalt flex flex-col items-center justify-center gap-0.5 transition-colors">
+          <i class="ri-settings-4-line text-[19px]" aria-hidden="true"></i>
+          <span class="text-[10.5px] font-medium leading-none">设置</span>
+        </a>
+      </div>
+      <div class="h-4 flex items-center justify-center">
+        <div class="w-28 h-1 rounded-full bg-slate-400/50"></div>
+      </div>
+    </nav>
+  </div>
+
+
+</body></html>

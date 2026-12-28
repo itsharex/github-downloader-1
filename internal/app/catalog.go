@@ -684,6 +684,11 @@ func (a *App) syncCatalog(ctx context.Context, s store.CatalogSource, r *catalog
 			p.binding.Enabled = true
 		}
 	}
+	var artwork []byte
+	if e == nil && market && a.mobile && s.ID != unsetID && p.items != nil && p.binding.Commit != s.Commit {
+		artwork, e = a.mobileMarketArtwork(ctx, p.binding, p.iconIndex)
+		network.RouteResult(ctx, network.MarketIconsDone, e)
+	}
 	defer close(r.done)
 	if market {
 		start := time.Now()
@@ -749,7 +754,11 @@ func (a *App) syncCatalog(ctx context.Context, s store.CatalogSource, r *catalog
 		a.catalog.changes.Add(singleItem)
 		return
 	}
-	r.err = a.Store.ReplaceCatalog(ctx, p.binding, p.items)
+	if artwork != nil {
+		r.err = a.Store.ReplaceMarket(ctx, p.binding, p.items, artwork)
+	} else {
+		r.err = a.Store.ReplaceCatalog(ctx, p.binding, p.items)
+	}
 	if market && r.err == nil {
 		a.acceptMarketIndexLocked(p)
 	}

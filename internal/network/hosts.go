@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -326,3 +327,25 @@ const (
 
 	maxMappingRows = 2048
 )
+
+func (s *Service) bindMappingClient() {
+	// Mapping refresh has its own TLS client. Never let net.Dialer resolve
+	// its hostname via the process resolver.
+	tr := s.Hosts.client.Transport.(*http.Transport)
+	tr.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(address)
+		if err != nil {
+			return nil, err
+		}
+		addrs, err := s.lookup(ctx, lookupNetworkIP, host)
+		if err != nil {
+			return nil, err
+		}
+		for _, ip := range addrs {
+			if publicIP(ip.Unmap()) {
+				return s.dialSocket(ctx, network, net.JoinHostPort(ip.String(), port))
+			}
+		}
+		return nil, ErrInvalidIP
+	}
+}

@@ -1,0 +1,474 @@
+<!DOCTYPE html><html lang="zh-CN"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>全部分类选择面板（浅色液态玻璃）— GitTrove</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            cobalt: {
+              DEFAULT: '#004BC3',
+              bright: '#1D63ED',
+              tint: '#EBF2FF',
+              ink: '#003A9B',
+            },
+            ink: {
+              DEFAULT: '#12151C',
+              muted: '#495264',
+              subtle: '#586174',
+            },
+            frame: '#E8EDF7',
+            mist: '#F4F7FC',
+          },
+          fontFamily: {
+            sans: ['"Noto Sans SC"', 'system-ui', 'sans-serif'],
+            mono: ['"Spline Sans Mono"', 'monospace'],
+          }
+        }
+      }
+    };
+  </script>
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Spline+Sans+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+  <link href="https://cdn.jsdelivr.net/npm/remixicon@4.5.0/fonts/remixicon.css" rel="stylesheet">
+  <style>
+    [hidden] { display: none !important; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+    .ambient-canvas {
+      background-color: #F7F9FC;
+      background-image:
+        radial-gradient(circle at 14% 10%, rgba(218, 232, 255, 0.56) 0%, rgba(218, 232, 255, 0) 48%),
+        radial-gradient(circle at 86% 16%, rgba(233, 228, 253, 0.46) 0%, rgba(233, 228, 253, 0) 44%),
+        radial-gradient(circle at 80% 78%, rgba(220, 235, 255, 0.42) 0%, rgba(220, 235, 255, 0) 48%),
+        radial-gradient(circle at 16% 86%, rgba(235, 231, 252, 0.38) 0%, rgba(235, 231, 252, 0) 46%),
+        linear-gradient(180deg, #FAFBFD 0%, #F5F8FE 50%, #F7F6FC 100%);
+    }
+
+    .tabs-fade-mask {
+      -webkit-mask-image: linear-gradient(to right, #000 88%, transparent 100%);
+      mask-image: linear-gradient(to right, #000 88%, transparent 100%);
+    }
+
+    .glass-light {
+      background: linear-gradient(155deg, rgba(255, 255, 255, 0.74) 0%, rgba(255, 255, 255, 0.56) 100%);
+      border: 1px solid rgba(255, 255, 255, 0.92);
+      box-shadow:
+        0 6px 18px -10px rgba(20, 42, 95, 0.07),
+        0 1px 2px rgba(20, 42, 95, 0.025),
+        inset 0 1px 0 rgba(255, 255, 255, 0.98);
+    }
+
+    .glass-medium {
+      background: rgba(255, 255, 255, 0.62);
+      -webkit-backdrop-filter: blur(14px) saturate(145%);
+      backdrop-filter: blur(14px) saturate(145%);
+      border: 1px solid rgba(255, 255, 255, 0.86);
+      box-shadow:
+        inset 0 1.5px 3px rgba(18, 34, 74, 0.035),
+        inset 0 -1px 0 rgba(255, 255, 255, 0.75),
+        0 3px 10px -6px rgba(16, 36, 94, 0.05);
+    }
+
+    .glass-strong {
+      background: linear-gradient(165deg, rgba(255, 255, 255, 0.72) 0%, rgba(246, 249, 255, 0.58) 100%);
+      -webkit-backdrop-filter: blur(24px) saturate(175%);
+      backdrop-filter: blur(24px) saturate(175%);
+      border: 1px solid rgba(255, 255, 255, 0.88);
+      box-shadow:
+        0 8px 22px -10px rgba(18, 40, 95, 0.10),
+        0 2px 6px -2px rgba(18, 40, 95, 0.04),
+        inset 0 1px 0 rgba(255, 255, 255, 0.98),
+        inset 0 -1px 0 rgba(255, 255, 255, 0.55);
+    }
+
+    .glass-pill-active {
+      background: linear-gradient(180deg, rgba(29, 99, 237, 0.13) 0%, rgba(0, 75, 195, 0.09) 100%);
+      border: 1px solid rgba(0, 75, 195, 0.12);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.75);
+    }
+
+    /* High-opacity frosted cool-white liquid glass sheet for clean readability over app cards */
+    .glass-sheet-light {
+      background: linear-gradient(175deg, rgba(250, 252, 255, 0.92) 0%, rgba(242, 246, 255, 0.88) 100%);
+      -webkit-backdrop-filter: blur(28px) saturate(165%);
+      backdrop-filter: blur(28px) saturate(165%);
+      border-top: 1px solid rgba(255, 255, 255, 0.96);
+      box-shadow:
+        0 -14px 40px -12px rgba(16, 36, 94, 0.18),
+        inset 0 1px 0 rgba(255, 255, 255, 0.98);
+    }
+
+    .cat-tile-light {
+      background: linear-gradient(160deg, rgba(255, 255, 255, 0.78) 0%, rgba(255, 255, 255, 0.56) 100%);
+      border: 1px solid rgba(255, 255, 255, 0.90);
+      box-shadow:
+        0 2px 8px -4px rgba(18, 40, 95, 0.06),
+        inset 0 1px 0 rgba(255, 255, 255, 0.95);
+    }
+    .cat-tile-light:hover {
+      background: rgba(255, 255, 255, 0.88);
+      border-color: rgba(0, 75, 195, 0.22);
+    }
+
+    .cat-tile-selected-light {
+      background: linear-gradient(165deg, rgba(235, 242, 255, 0.96) 0%, rgba(219, 232, 255, 0.88) 100%);
+      border: 1.5px solid rgba(0, 75, 195, 0.34);
+      box-shadow:
+        0 4px 12px -4px rgba(0, 75, 195, 0.18),
+        inset 0 1px 0 rgba(255, 255, 255, 0.96);
+    }
+
+    @media (prefers-reduced-transparency: reduce) {
+      .glass-light, .glass-medium, .glass-strong, .glass-sheet-light {
+        background: rgba(255, 255, 255, 0.97);
+        -webkit-backdrop-filter: none;
+        backdrop-filter: none;
+      }
+    }
+  </style>
+</head>
+<body class="bg-frame text-ink font-sans antialiased">
+  <div class="min-h-[884px] h-[884px] max-w-md mx-auto ambient-canvas flex flex-col relative overflow-hidden" data-stitch-vh="min-h-[884px]===min-h-screen|||h-[884px]===h-screen">
+    <!-- Android Status Bar -->
+    <div class="h-7 px-4 flex items-center justify-between text-ink-muted shrink-0">
+      <span class="font-medium text-[12px] tabular-nums">9:41</span>
+      <div class="flex items-center gap-1.5 text-[13px]">
+        <i class="ri-bar-chart-2-fill" aria-hidden="true"></i>
+        <i class="ri-wifi-line" aria-hidden="true"></i>
+        <i class="ri-battery-fill" aria-hidden="true"></i>
+      </div>
+    </div>
+
+    <!-- Background Store Home Header (Preserved Benchmark) -->
+    <header class="px-4 pt-2 pb-2.5 shrink-0 z-10">
+      <div class="flex items-center justify-between mb-2.5">
+        <div class="flex items-center gap-2">
+          <div class="w-7 h-7 rounded-lg bg-cobalt flex items-center justify-center shrink-0">
+            <svg class="w-3.5 h-3.5 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3"></circle>
+              <path d="M12 3v3M12 18v3M4.93 4.93l2.12 2.12M16.95 16.95l2.12 2.12M3 12h3M18 12h3"></path>
+            </svg>
+          </div>
+          <span class="text-[19px] font-bold tracking-tight text-ink">GitTrove</span>
+        </div>
+      </div>
+      <div class="h-10 px-3.5 rounded-full glass-medium flex items-center gap-2 text-ink-muted">
+        <i class="ri-search-line text-[15px] text-ink-subtle" aria-hidden="true"></i>
+        <span class="flex-1 text-[13px] text-ink-subtle truncate">搜索应用名称或 GitHub 仓库</span>
+        <i class="ri-github-fill text-[15px] text-ink-subtle" aria-hidden="true"></i>
+      </div>
+    </header>
+
+    <!-- Background Store Home Content (Preserved Benchmark) -->
+    <main class="flex-1 overflow-y-auto no-scrollbar pb-28 flex flex-col">
+      <section aria-label="应用分类" class="px-4 pt-1 pb-3 flex flex-col gap-2.5">
+        <div class="flex items-center gap-1.5">
+          <div class="flex-1 min-w-0">
+            <div id="category-tabs" class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pr-6 tabs-fade-mask">
+              <button type="button" data-cat="全部" class="shrink-0 h-8 px-3 rounded-lg bg-cobalt/10 border border-cobalt/15 text-cobalt-ink text-[12.5px] font-semibold">全部</button>
+              <button type="button" data-cat="AI 工具" class="shrink-0 h-8 px-3 rounded-lg text-ink-muted text-[12.5px] font-medium">AI 工具</button>
+              <button type="button" data-cat="开发工具" class="shrink-0 h-8 px-3 rounded-lg text-ink-muted text-[12.5px] font-medium">开发工具</button>
+              <button type="button" data-cat="效率工具" class="shrink-0 h-8 px-3 rounded-lg text-ink-muted text-[12.5px] font-medium">效率工具</button>
+              <button type="button" data-cat="文件管理" class="shrink-0 h-8 px-3 rounded-lg text-ink-muted text-[12.5px] font-medium">文件管理</button>
+              <button type="button" data-cat="网络工具" class="shrink-0 h-8 px-3 rounded-lg text-ink-muted text-[12.5px] font-medium">网络工具</button>
+              <button type="button" data-cat="系统工具" class="shrink-0 h-8 px-3 rounded-lg text-ink-muted text-[12.5px] font-medium">系统工具</button>
+            </div>
+          </div>
+          <button type="button" onclick="toggleSheet(true)" aria-label="全部分类" class="shrink-0 w-9 h-9 rounded-lg flex items-center justify-center text-cobalt bg-cobalt-tint/80">
+            <i class="ri-apps-2-fill text-[16px]" aria-hidden="true"></i>
+          </button>
+        </div>
+        <div class="flex items-center justify-between pt-0.5">
+          <span class="text-[12px] text-ink-subtle">共 7 款应用</span>
+          <div class="flex items-center gap-2.5 text-[12px]">
+            <span class="font-semibold text-cobalt">最近更新</span>
+            <span class="font-medium text-ink-subtle">最近收录</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Background 2-Column Cards -->
+      <section class="px-4 grid grid-cols-2 gap-x-3 gap-y-3.5 opacity-90" aria-hidden="true">
+        <article class="rounded-2xl glass-light p-3.5 flex flex-col justify-between gap-2.5">
+          <div class="flex items-center justify-between">
+            <div class="w-11 h-11 rounded-xl bg-blue-500"></div>
+            <i class="ri-check-line text-[18px] text-cobalt"></i>
+          </div>
+          <div>
+            <h2 class="text-[15px] font-medium text-ink">Breezy Weather</h2>
+            <p class="text-[12px] text-ink-muted line-clamp-2 mt-1">多数据源开源天气，支持桌面微件与稳定省电。</p>
+          </div>
+          <div class="flex items-center justify-between pt-2 border-t border-slate-200/50">
+            <span class="font-mono text-[12px] text-ink-subtle">v5.2.9</span>
+            <span class="h-8 px-3 rounded-lg bg-cobalt-tint/90 text-cobalt-ink text-[12px] font-semibold inline-flex items-center">下载</span>
+          </div>
+        </article>
+        <article class="rounded-2xl glass-light p-3.5 flex flex-col justify-between gap-2.5">
+          <div class="flex items-center justify-between">
+            <div class="w-11 h-11 rounded-xl bg-teal-700"></div>
+            <i class="ri-add-line text-[18px] text-ink-subtle"></i>
+          </div>
+          <div>
+            <h2 class="text-[15px] font-medium text-ink">LocalSend</h2>
+            <p class="text-[12px] text-ink-muted line-clamp-2 mt-1">跨平台局域网高速传输工具，无需互联网。</p>
+          </div>
+          <div class="flex items-center justify-between pt-2 border-t border-slate-200/50">
+            <span class="font-mono text-[12px] text-ink-subtle">v1.16.1</span>
+            <span class="h-8 px-3 rounded-lg bg-cobalt-tint/90 text-cobalt-ink text-[12px] font-semibold inline-flex items-center">下载</span>
+          </div>
+        </article>
+      </section>
+    </main>
+
+    <!-- Background Bottom Nav (Covered by Scrim) -->
+    <nav aria-hidden="true" class="fixed bottom-0 left-0 right-0 max-w-md mx-auto z-10 px-4 pb-1.5 pointer-events-none">
+      <div class="flex items-center gap-2.5">
+        <div class="flex-1 rounded-full glass-strong p-1.5 grid grid-cols-3 gap-1">
+          <div class="h-12 rounded-full glass-pill-active text-cobalt flex flex-col items-center justify-center gap-0.5">
+            <i class="ri-store-2-fill text-[18px]"></i>
+            <span class="text-[11px] font-semibold">应用商城</span>
+          </div>
+          <div class="h-12 rounded-full text-ink-muted flex flex-col items-center justify-center gap-0.5">
+            <i class="ri-apps-2-line text-[18px]"></i>
+            <span class="text-[11px] font-medium">我的应用</span>
+          </div>
+          <div class="h-12 rounded-full text-ink-muted flex flex-col items-center justify-center gap-0.5">
+            <i class="ri-download-2-line text-[18px]"></i>
+            <span class="text-[11px] font-medium">下载</span>
+          </div>
+        </div>
+        <div class="w-[60px] h-[60px] shrink-0 rounded-full glass-strong text-ink-muted flex flex-col items-center justify-center gap-0.5">
+          <i class="ri-settings-4-line text-[19px]"></i>
+          <span class="text-[10.5px] font-medium leading-none">设置</span>
+        </div>
+      </div>
+      <div class="h-4 flex items-center justify-center">
+        <div class="w-28 h-1 rounded-full bg-slate-400/50"></div>
+      </div>
+    </nav>
+
+    <!-- Modal Scrim & Redesigned All Categories Bottom Sheet -->
+    <div id="category-sheet-overlay" class="fixed inset-0 max-w-md mx-auto z-30 flex flex-col justify-end">
+      <!-- Backdrop Scrim -->
+      <div onclick="toggleSheet(false)" class="absolute inset-0 bg-slate-950/30 backdrop-blur-[2px]"></div>
+
+      <!-- Liquid Glass Bottom Sheet -->
+      <section role="dialog" aria-modal="true" aria-labelledby="sheet-title" class="relative z-10 w-full max-h-[724px] rounded-t-3xl glass-sheet-light flex flex-col overflow-hidden" data-stitch-vh="max-h-[724px]===max-h-[82vh]">
+        <!-- Drag Handle -->
+        <div class="pt-2.5 pb-1 flex justify-center shrink-0">
+          <div class="w-9 h-1 rounded-full bg-slate-400/45"></div>
+        </div>
+
+        <!-- Sheet Header -->
+        <div class="px-5 pt-1 pb-3 flex items-center justify-between shrink-0">
+          <div class="flex items-baseline gap-2">
+            <h1 id="sheet-title" class="text-[17px] font-bold tracking-tight text-ink">全部分类</h1>
+            <span class="text-[12px] text-ink-subtle tabular-nums">19 个分类</span>
+          </div>
+          <button type="button" onclick="toggleSheet(false)" aria-label="关闭分类面板" class="w-12 h-12 -mr-2.5 rounded-full flex items-center justify-center text-ink-muted hover:text-ink hover:bg-white/75 transition-colors">
+            <i class="ri-close-line text-[21px]" aria-hidden="true"></i>
+          </button>
+        </div>
+
+        <!-- Responsive Icon Grid (4 columns on phone, 3 on small/large-font, more on tablet) -->
+        <div class="px-4 pb-3 overflow-y-auto no-scrollbar">
+          <div id="category-grid" class="grid grid-cols-4 max-[340px]:grid-cols-3 md:grid-cols-6 gap-2.5 items-stretch">
+            <!-- 1. 全部 (Selected) -->
+            <button type="button" onclick="selectFromSheet(this, &#39;全部&#39;)" aria-pressed="true" class="cat-btn relative min-h-20 rounded-2xl cat-tile-selected-light px-1.5 py-2.5 flex flex-col items-center justify-start gap-1.5 transition-transform active:scale-95">
+              <span class="w-10 h-10 rounded-xl bg-cobalt text-white flex items-center justify-center shadow-xs shrink-0">
+                <i class="ri-apps-2-fill text-[19px]" aria-hidden="true"></i>
+              </span>
+              <span class="text-[11.5px] font-semibold text-cobalt-ink leading-tight text-center text-balance">全部</span>
+            </button>
+
+            <!-- 2. AI 工具 -->
+            <button type="button" onclick="selectFromSheet(this, &#39;AI 工具&#39;)" aria-pressed="false" class="cat-btn relative min-h-20 rounded-2xl cat-tile-light px-1.5 py-2.5 flex flex-col items-center justify-start gap-1.5 transition-transform active:scale-95">
+              <span class="w-10 h-10 rounded-xl bg-violet-500/10 text-violet-600 flex items-center justify-center shrink-0">
+                <i class="ri-sparkling-2-line text-[19px]" aria-hidden="true"></i>
+              </span>
+              <span class="text-[11.5px] font-medium text-ink leading-tight text-center text-balance">AI 工具</span>
+            </button>
+
+            <!-- 3. 开发工具 -->
+            <button type="button" onclick="selectFromSheet(this, &#39;开发工具&#39;)" aria-pressed="false" class="cat-btn relative min-h-20 rounded-2xl cat-tile-light px-1.5 py-2.5 flex flex-col items-center justify-start gap-1.5 transition-transform active:scale-95">
+              <span class="w-10 h-10 rounded-xl bg-blue-500/10 text-blue-600 flex items-center justify-center shrink-0">
+                <i class="ri-code-s-slash-line text-[19px]" aria-hidden="true"></i>
+              </span>
+              <span class="text-[11.5px] font-medium text-ink leading-tight text-center text-balance">开发工具</span>
+            </button>
+
+            <!-- 4. 代码编辑器 -->
+            <button type="button" onclick="selectFromSheet(this, &#39;代码编辑器&#39;)" aria-pressed="false" class="cat-btn relative min-h-20 rounded-2xl cat-tile-light px-1.5 py-2.5 flex flex-col items-center justify-start gap-1.5 transition-transform active:scale-95">
+              <span class="w-10 h-10 rounded-xl bg-indigo-500/10 text-indigo-600 flex items-center justify-center shrink-0">
+                <i class="ri-file-code-line text-[19px]" aria-hidden="true"></i>
+              </span>
+              <span class="text-[11.5px] font-medium text-ink leading-tight text-center text-balance">代码编辑器</span>
+            </button>
+
+            <!-- 5. 终端与命令行 -->
+            <button type="button" onclick="selectFromSheet(this, &#39;终端与命令行&#39;)" aria-pressed="false" class="cat-btn relative min-h-20 rounded-2xl cat-tile-light px-1.5 py-2.5 flex flex-col items-center justify-start gap-1.5 transition-transform active:scale-95">
+              <span class="w-10 h-10 rounded-xl bg-slate-500/10 text-slate-700 flex items-center justify-center shrink-0">
+                <i class="ri-terminal-box-line text-[19px]" aria-hidden="true"></i>
+              </span>
+              <span class="text-[11.5px] font-medium text-ink leading-tight text-center text-balance">终端与命令行</span>
+            </button>
+
+            <!-- 6. 系统工具 -->
+            <button type="button" onclick="selectFromSheet(this, &#39;系统工具&#39;)" aria-pressed="false" class="cat-btn relative min-h-20 rounded-2xl cat-tile-light px-1.5 py-2.5 flex flex-col items-center justify-start gap-1.5 transition-transform active:scale-95">
+              <span class="w-10 h-10 rounded-xl bg-sky-500/10 text-sky-600 flex items-center justify-center shrink-0">
+                <i class="ri-cpu-line text-[19px]" aria-hidden="true"></i>
+              </span>
+              <span class="text-[11.5px] font-medium text-ink leading-tight text-center text-balance">系统工具</span>
+            </button>
+
+            <!-- 7. 文件管理 -->
+            <button type="button" onclick="selectFromSheet(this, &#39;文件管理&#39;)" aria-pressed="false" class="cat-btn relative min-h-20 rounded-2xl cat-tile-light px-1.5 py-2.5 flex flex-col items-center justify-start gap-1.5 transition-transform active:scale-95">
+              <span class="w-10 h-10 rounded-xl bg-amber-500/15 text-amber-600 flex items-center justify-center shrink-0">
+                <i class="ri-folder-3-line text-[19px]" aria-hidden="true"></i>
+              </span>
+              <span class="text-[11.5px] font-medium text-ink leading-tight text-center text-balance">文件管理</span>
+            </button>
+
+            <!-- 8. 文件传输与同步 -->
+            <button type="button" onclick="selectFromSheet(this, &#39;文件传输与同步&#39;)" aria-pressed="false" class="cat-btn relative min-h-20 rounded-2xl cat-tile-light px-1.5 py-2.5 flex flex-col items-center justify-start gap-1.5 transition-transform active:scale-95">
+              <span class="w-10 h-10 rounded-xl bg-orange-500/10 text-orange-600 flex items-center justify-center shrink-0">
+                <i class="ri-arrow-left-right-line text-[19px]" aria-hidden="true"></i>
+              </span>
+              <span class="text-[11.5px] font-medium text-ink leading-tight text-center text-balance">文件传输与同步</span>
+            </button>
+
+            <!-- 9. 下载工具 -->
+            <button type="button" onclick="selectFromSheet(this, &#39;下载工具&#39;)" aria-pressed="false" class="cat-btn relative min-h-20 rounded-2xl cat-tile-light px-1.5 py-2.5 flex flex-col items-center justify-start gap-1.5 transition-transform active:scale-95">
+              <span class="w-10 h-10 rounded-xl bg-sky-500/10 text-sky-600 flex items-center justify-center shrink-0">
+                <i class="ri-download-cloud-2-line text-[19px]" aria-hidden="true"></i>
+              </span>
+              <span class="text-[11.5px] font-medium text-ink leading-tight text-center text-balance">下载工具</span>
+            </button>
+
+            <!-- 10. 网络工具 -->
+            <button type="button" onclick="selectFromSheet(this, &#39;网络工具&#39;)" aria-pressed="false" class="cat-btn relative min-h-20 rounded-2xl cat-tile-light px-1.5 py-2.5 flex flex-col items-center justify-start gap-1.5 transition-transform active:scale-95">
+              <span class="w-10 h-10 rounded-xl bg-cyan-500/10 text-cyan-700 flex items-center justify-center shrink-0">
+                <i class="ri-global-line text-[19px]" aria-hidden="true"></i>
+              </span>
+              <span class="text-[11.5px] font-medium text-ink leading-tight text-center text-balance">网络工具</span>
+            </button>
+
+            <!-- 11. 远程控制 -->
+            <button type="button" onclick="selectFromSheet(this, &#39;远程控制&#39;)" aria-pressed="false" class="cat-btn relative min-h-20 rounded-2xl cat-tile-light px-1.5 py-2.5 flex flex-col items-center justify-start gap-1.5 transition-transform active:scale-95">
+              <span class="w-10 h-10 rounded-xl bg-teal-500/10 text-teal-700 flex items-center justify-center shrink-0">
+                <i class="ri-remote-control-line text-[19px]" aria-hidden="true"></i>
+              </span>
+              <span class="text-[11.5px] font-medium text-ink leading-tight text-center text-balance">远程控制</span>
+            </button>
+
+            <!-- 12. 安全与隐私 -->
+            <button type="button" onclick="selectFromSheet(this, &#39;安全与隐私&#39;)" aria-pressed="false" class="cat-btn relative min-h-20 rounded-2xl cat-tile-light px-1.5 py-2.5 flex flex-col items-center justify-start gap-1.5 transition-transform active:scale-95">
+              <span class="w-10 h-10 rounded-xl bg-emerald-500/10 text-emerald-700 flex items-center justify-center shrink-0">
+                <i class="ri-shield-check-line text-[19px]" aria-hidden="true"></i>
+              </span>
+              <span class="text-[11.5px] font-medium text-ink leading-tight text-center text-balance">安全与隐私</span>
+            </button>
+
+            <!-- 13. 音乐与音频 -->
+            <button type="button" onclick="selectFromSheet(this, &#39;音乐与音频&#39;)" aria-pressed="false" class="cat-btn relative min-h-20 rounded-2xl cat-tile-light px-1.5 py-2.5 flex flex-col items-center justify-start gap-1.5 transition-transform active:scale-95">
+              <span class="w-10 h-10 rounded-xl bg-pink-500/10 text-pink-600 flex items-center justify-center shrink-0">
+                <i class="ri-music-2-line text-[19px]" aria-hidden="true"></i>
+              </span>
+              <span class="text-[11.5px] font-medium text-ink leading-tight text-center text-balance">音乐与音频</span>
+            </button>
+
+            <!-- 14. 视频与直播 -->
+            <button type="button" onclick="selectFromSheet(this, &#39;视频与直播&#39;)" aria-pressed="false" class="cat-btn relative min-h-20 rounded-2xl cat-tile-light px-1.5 py-2.5 flex flex-col items-center justify-start gap-1.5 transition-transform active:scale-95">
+              <span class="w-10 h-10 rounded-xl bg-rose-500/10 text-rose-600 flex items-center justify-center shrink-0">
+                <i class="ri-live-line text-[19px]" aria-hidden="true"></i>
+              </span>
+              <span class="text-[11.5px] font-medium text-ink leading-tight text-center text-balance">视频与直播</span>
+            </button>
+
+            <!-- 15. 图像与设计 -->
+            <button type="button" onclick="selectFromSheet(this, &#39;图像与设计&#39;)" aria-pressed="false" class="cat-btn relative min-h-20 rounded-2xl cat-tile-light px-1.5 py-2.5 flex flex-col items-center justify-start gap-1.5 transition-transform active:scale-95">
+              <span class="w-10 h-10 rounded-xl bg-fuchsia-500/10 text-fuchsia-600 flex items-center justify-center shrink-0">
+                <i class="ri-palette-line text-[19px]" aria-hidden="true"></i>
+              </span>
+              <span class="text-[11.5px] font-medium text-ink leading-tight text-center text-balance">图像与设计</span>
+            </button>
+
+            <!-- 16. 办公与文档 -->
+            <button type="button" onclick="selectFromSheet(this, &#39;办公与文档&#39;)" aria-pressed="false" class="cat-btn relative min-h-20 rounded-2xl cat-tile-light px-1.5 py-2.5 flex flex-col items-center justify-start gap-1.5 transition-transform active:scale-95">
+              <span class="w-10 h-10 rounded-xl bg-blue-500/10 text-blue-600 flex items-center justify-center shrink-0">
+                <i class="ri-file-text-line text-[19px]" aria-hidden="true"></i>
+              </span>
+              <span class="text-[11.5px] font-medium text-ink leading-tight text-center text-balance">办公与文档</span>
+            </button>
+
+            <!-- 17. 效率工具 -->
+            <button type="button" onclick="selectFromSheet(this, &#39;效率工具&#39;)" aria-pressed="false" class="cat-btn relative min-h-20 rounded-2xl cat-tile-light px-1.5 py-2.5 flex flex-col items-center justify-start gap-1.5 transition-transform active:scale-95">
+              <span class="w-10 h-10 rounded-xl bg-teal-500/10 text-teal-700 flex items-center justify-center shrink-0">
+                <i class="ri-flashlight-line text-[19px]" aria-hidden="true"></i>
+              </span>
+              <span class="text-[11.5px] font-medium text-ink leading-tight text-center text-balance">效率工具</span>
+            </button>
+
+            <!-- 18. 教育与学习 -->
+            <button type="button" onclick="selectFromSheet(this, &#39;教育与学习&#39;)" aria-pressed="false" class="cat-btn relative min-h-20 rounded-2xl cat-tile-light px-1.5 py-2.5 flex flex-col items-center justify-start gap-1.5 transition-transform active:scale-95">
+              <span class="w-10 h-10 rounded-xl bg-amber-500/10 text-amber-700 flex items-center justify-center shrink-0">
+                <i class="ri-book-open-line text-[19px]" aria-hidden="true"></i>
+              </span>
+              <span class="text-[11.5px] font-medium text-ink leading-tight text-center text-balance">教育与学习</span>
+            </button>
+
+            <!-- 19. 游戏与娱乐 -->
+            <button type="button" onclick="selectFromSheet(this, &#39;游戏与娱乐&#39;)" aria-pressed="false" class="cat-btn relative min-h-20 rounded-2xl cat-tile-light px-1.5 py-2.5 flex flex-col items-center justify-start gap-1.5 transition-transform active:scale-95">
+              <span class="w-10 h-10 rounded-xl bg-purple-500/10 text-purple-600 flex items-center justify-center shrink-0">
+                <i class="ri-gamepad-line text-[19px]" aria-hidden="true"></i>
+              </span>
+              <span class="text-[11.5px] font-medium text-ink leading-tight text-center text-balance">游戏与娱乐</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Bottom Safe Area Indicator -->
+        <div class="h-4 flex items-center justify-center shrink-0">
+          <div class="w-28 h-1 rounded-full bg-slate-400/50"></div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <script>
+    function toggleSheet(open) {
+      document.getElementById('category-sheet-overlay').hidden = !open;
+    }
+
+    function selectFromSheet(btn, catName) {
+      document.querySelectorAll('#category-grid .cat-btn').forEach(b => {
+        b.setAttribute('aria-pressed', 'false');
+        b.classList.remove('cat-tile-selected-light');
+        b.classList.add('cat-tile-light');
+        const label = b.querySelector('span:last-child');
+        if (label) label.className = 'text-[11.5px] font-medium text-ink leading-tight text-center text-balance';
+      });
+      btn.setAttribute('aria-pressed', 'true');
+      btn.classList.remove('cat-tile-light');
+      btn.classList.add('cat-tile-selected-light');
+      const activeLabel = btn.querySelector('span:last-child');
+      if (activeLabel) activeLabel.className = 'text-[11.5px] font-semibold text-cobalt-ink leading-tight text-center text-balance';
+
+      const tab = Array.from(document.querySelectorAll('#category-tabs button')).find(t => t.dataset.cat === catName);
+      if (tab) {
+        document.querySelectorAll('#category-tabs button').forEach(t => {
+          t.className = 'shrink-0 h-8 px-3 rounded-lg text-ink-muted text-[12.5px] font-medium';
+        });
+        tab.className = 'shrink-0 h-8 px-3 rounded-lg bg-cobalt/10 border border-cobalt/15 text-cobalt-ink text-[12.5px] font-semibold';
+        tab.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+      }
+      setTimeout(() => toggleSheet(false), 160);
+    }
+  </script>
+
+
+</body></html>

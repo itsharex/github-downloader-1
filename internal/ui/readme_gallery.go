@@ -80,7 +80,22 @@ func newIntroGallery(p *introPage, d *introDocument, dark bool) *introGallery {
 	}
 	if len(g.pictures) > emptyCount {
 		ui.OnCleanup(func() { g.thumbs = nil })
-		ui.Dialog(g.open, g.preview)
+		if p.host.preview != nil {
+			p.host.preview(g.open, func() {
+				ui.DynamicOn(g.active.Get, func(n int) {
+					retry := ui.NewSignal(false)
+					ui.DynamicOn(retry.Get, func(bool) {
+						g.image(n, true, readme.MaxPictureBytes, false, p.host.imageFailure, func(bitmap *ui.Bitmap) {
+							ui.Image(bitmap).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill)).OnClick(func() { g.open.Set(false) })
+						}, func() {
+							ui.Button(p.host.text(keyIntroLoad)).Style(controlStyle).OnClick(func() { retry.Set(!retry.Peek()) })
+						})
+					})
+				})
+			})
+		} else {
+			ui.Dialog(g.open, g.preview)
+		}
 	}
 	return g
 }
@@ -90,14 +105,14 @@ func (g *introGallery) thumbnail(index int) {
 	if !visible {
 		return
 	}
-	pic, v := g.pictures[n], g.page.v
+	pic, v := g.pictures[n], g.page.host
 	retry := ui.NewSignal(firstIndex)
 	ready := ui.NewSignal(false)
 	label := func() string {
 		if pic.alt != emptyString {
 			return pic.alt
 		}
-		return v.tr(keyIntroImage)()
+		return v.text(keyIntroImage)
 	}
 	var area ui.Element
 	// Keep dimensions even after eviction.
@@ -136,14 +151,14 @@ func (g *introGallery) thumbnail(index int) {
 			}
 		})
 		if pic.link != emptyString && g.doc.book.Resolve(pic.link) != pic.file {
-			iconButton(iconExternalLink, v.tr(keyIntroImageLink), func() { g.page.open(g.doc.book, pic.link) }).Style(
+			iconButton(iconExternalLink, func() string { return v.text(keyIntroImageLink) }, func() { g.page.open(g.doc.book, pic.link) }).Style(
 				s.Position(s.Absolute), s.Top(dip6), s.Right(dip6), s.Background(panelColor), s.TextColor(accentText))
 		}
 	})
 	shown := area.InView(ui.InViewOptions{})
 	showLoad := func() {
 		manual.Set(true)
-		ui.Text(v.tr(keyIntroLoad)).Style(captionStyle, s.TextColor(accentText), s.Shrink(dip0))
+		ui.Text(v.text(keyIntroLoad)).Style(captionStyle, s.TextColor(accentText), s.Shrink(dip0))
 	}
 	area.Children(func() {
 		ui.Show(shown.Get, func() {
@@ -164,7 +179,11 @@ func (g *introGallery) thumbnail(index int) {
 					if _, ok := g.loaded[pic.file]; !ok {
 						g.loaded[pic.file] = false
 					}
-					g.image(n, false, limit, stale && attempt == firstIndex, func(b *ui.Bitmap) {
+					var report func(error)
+					if attempt != firstIndex {
+						report = v.imageFailure
+					}
+					g.image(n, false, limit, stale && attempt == firstIndex, report, func(b *ui.Bitmap) {
 						w, h := b.Size()
 						manual.Set(false)
 						dimensions.Set(ui.Size{Width: float32(w), Height: float32(h)})
@@ -193,12 +212,12 @@ func (g *introGallery) acceptPicture(file string, large bool, data readme.Pictur
 	return result
 }
 
-func (g *introGallery) image(n int, large bool, limit int, localOnly bool, show func(*ui.Bitmap), fail func()) {
-	v, b := g.page.v, *g.page.book.Peek()
+func (g *introGallery) image(n int, large bool, limit int, localOnly bool, report func(error), show func(*ui.Bitmap), fail func()) {
+	v, b := g.page.host, *g.page.book.Peek()
 	file := g.pictures[n].file
 	if !large {
 		if cached := g.cached(file); cached != nil {
-			if v.app.Introductions.Valid(b) {
+			if v.service.Valid(b) {
 				show(cached)
 			}
 			return
@@ -218,9 +237,9 @@ func (g *introGallery) image(n int, large bool, limit int, localOnly bool, show 
 		var data readme.PictureData
 		var err error
 		if localOnly {
-			data, err = v.app.Introductions.CachedThumbnail(ctx, b, file, limit)
+			data, err = v.service.CachedThumbnail(ctx, b, file, limit)
 		} else {
-			data, err = v.app.Introductions.Image(ctx, b, file, large, limit)
+			data, err = v.service.Image(ctx, b, file, large, limit)
 		}
 		if ctx.Err() != nil {
 			return
@@ -234,7 +253,7 @@ func (g *introGallery) image(n int, large bool, limit int, localOnly bool, show 
 				return
 			}
 			release()
-			if !v.app.Introductions.Valid(b) {
+			if !v.service.Valid(b) {
 				g.open.Set(false)
 				return
 			}
@@ -243,14 +262,17 @@ func (g *introGallery) image(n int, large bool, limit int, localOnly bool, show 
 			}
 			bitmap.Set(result)
 			loading.Set(false)
+			if err != nil && report != nil {
+				report(err)
+			}
 		})
 	})
 	ui.DynamicOn(loading.Get, func(wait bool) {
 		if wait {
-			if large {
+			if large || g.page.v == nil {
 				ui.Spinner()
 			} else {
-				v.progressOverlay(loading.Get, buttonProgressDelay)
+				g.page.v.progressOverlay(loading.Get, buttonProgressDelay)
 			}
 			return
 		}
@@ -323,7 +345,7 @@ func (g *introGallery) preview(panel ui.Element) {
 		ui.DynamicOn(g.active.Get, func(n int) {
 			retry := ui.NewSignal(false)
 			ui.DynamicOn(retry.Get, func(_ bool) {
-				g.image(n, true, readme.MaxPictureBytes, false, func(b *ui.Bitmap) {
+				g.image(n, true, readme.MaxPictureBytes, false, nil, func(b *ui.Bitmap) {
 					ui.Image(b).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill), s.Dynamic(func() s.Attr { return s.Of(s.Scale(zoom.Get()), s.Translate(x.Get(), y.Get())) }))
 				}, func() { ui.Button(v.tr(keyIntroLoad)).Style(controlStyle).OnClick(func() { retry.Set(!retry.Peek()) }) })
 			})

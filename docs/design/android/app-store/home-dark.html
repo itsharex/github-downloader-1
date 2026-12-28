@@ -1,0 +1,482 @@
+<!DOCTYPE html><html lang="zh-CN"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>应用商城首页（深色液态玻璃）— GitTrove</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            cobalt: {
+              DEFAULT: '#3B82F6',
+              bright: '#60A5FA',
+              tint: '#1E3A8A',
+              ink: '#93C5FD',
+            },
+            ink: {
+              DEFAULT: '#F1F5FF',
+              muted: '#A8B3CF',
+              subtle: '#8E9BB8',
+            },
+            frame: '#0B0F1A'
+          },
+          fontFamily: {
+            sans: ['"Noto Sans SC"', 'system-ui', 'sans-serif'],
+            mono: ['"Spline Sans Mono"', 'monospace'],
+          }
+        }
+      }
+    };
+  </script>
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Spline+Sans+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+  <link href="https://cdn.jsdelivr.net/npm/remixicon@4.5.0/fonts/remixicon.css" rel="stylesheet">
+  <style>
+    [hidden] { display: none !important; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+    .ambient-canvas-dark {
+      background-color: #0B0F1A;
+      background-image:
+        radial-gradient(circle at 14% 10%, rgba(37, 99, 235, 0.22) 0%, rgba(37, 99, 235, 0) 46%),
+        radial-gradient(circle at 86% 16%, rgba(99, 102, 241, 0.16) 0%, rgba(99, 102, 241, 0) 44%),
+        radial-gradient(circle at 80% 78%, rgba(29, 78, 216, 0.14) 0%, rgba(29, 78, 216, 0) 48%),
+        linear-gradient(180deg, #0B0F1A 0%, #0F1629 52%, #13182E 100%);
+    }
+
+    .tabs-fade-mask {
+      -webkit-mask-image: linear-gradient(to right, #000 88%, transparent 100%);
+      mask-image: linear-gradient(to right, #000 88%, transparent 100%);
+    }
+
+    .glass-light-dark {
+      background: linear-gradient(155deg, rgba(24, 34, 58, 0.78) 0%, rgba(18, 25, 44, 0.64) 100%);
+      border: 1px solid rgba(255, 255, 255, 0.10);
+      box-shadow:
+        0 8px 20px -10px rgba(0, 0, 0, 0.45),
+        inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    }
+
+    .glass-medium-dark {
+      background: rgba(22, 31, 52, 0.72);
+      -webkit-backdrop-filter: blur(14px) saturate(145%);
+      backdrop-filter: blur(14px) saturate(145%);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.08),
+        0 4px 12px -6px rgba(0, 0, 0, 0.4);
+    }
+
+    .glass-strong-dark {
+      background: linear-gradient(165deg, rgba(20, 28, 48, 0.82) 0%, rgba(14, 20, 36, 0.72) 100%);
+      -webkit-backdrop-filter: blur(24px) saturate(175%);
+      backdrop-filter: blur(24px) saturate(175%);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow:
+        0 10px 24px -10px rgba(0, 0, 0, 0.55),
+        inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    }
+
+    .glass-pill-active-dark {
+      background: linear-gradient(180deg, rgba(59, 130, 246, 0.24) 0%, rgba(37, 99, 235, 0.16) 100%);
+      border: 1px solid rgba(147, 197, 253, 0.22);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10);
+    }
+
+    .dark-dl-btn {
+      background: rgba(59, 130, 246, 0.18);
+      color: #93C5FD;
+    }
+    .dark-dl-btn:hover {
+      background: #2563EB;
+      color: #FFFFFF;
+    }
+    .dark-tab-active {
+      background: rgba(59, 130, 246, 0.20);
+      border: 1px solid rgba(147, 197, 253, 0.24);
+      color: #93C5FD;
+    }
+  </style>
+</head>
+<body class="bg-frame text-ink font-sans antialiased">
+  <div class="h-[884px] max-w-md mx-auto ambient-canvas-dark flex flex-col relative overflow-hidden" data-stitch-vh="h-[884px]===h-screen">
+    <!-- Android Status Bar -->
+    <div class="h-7 px-4 flex items-center justify-between text-ink-muted shrink-0">
+      <span class="font-medium text-[12px] tabular-nums">9:41</span>
+      <div class="flex items-center gap-1.5 text-[13px]">
+        <i class="ri-bar-chart-2-fill" aria-hidden="true"></i>
+        <i class="ri-wifi-line" aria-hidden="true"></i>
+        <i class="ri-battery-fill" aria-hidden="true"></i>
+      </div>
+    </div>
+
+    <!-- Streamlined Transparent Header -->
+    <header class="px-4 pt-2 pb-1.5 shrink-0 z-20">
+      <div class="flex items-center justify-between">
+        <div class="flex items-center gap-2">
+          <div class="w-7 h-7 rounded-lg bg-cobalt flex items-center justify-center shrink-0">
+            <svg class="w-3.5 h-3.5 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3"></circle>
+              <path d="M12 3v3M12 18v3M4.93 4.93l2.12 2.12M16.95 16.95l2.12 2.12M3 12h3M18 12h3"></path>
+            </svg>
+          </div>
+          <span class="text-[19px] font-bold tracking-tight text-ink">GitTrove</span>
+        </div>
+        <a href="home-light.html" aria-label="切换浅色主题" class="w-8 h-8 rounded-full glass-medium-dark flex items-center justify-center text-ink-muted hover:text-cobalt-ink transition-colors">
+          <i class="ri-sun-line text-[16px]" aria-hidden="true"></i>
+        </a>
+      </div>
+    </header>
+
+    <!-- Scrollable Main Content -->
+    <main class="flex-1 overflow-y-auto no-scrollbar pb-28 flex flex-col">
+      <!-- Category Strip -->
+      <section aria-label="应用分类" class="px-4 pt-1 pb-3 flex flex-col gap-2.5">
+        <div class="flex items-center gap-1.5">
+          <div class="flex-1 min-w-0">
+            <div id="category-tabs" class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pr-6 tabs-fade-mask">
+              <button type="button" onclick="selectCategory(this, &#39;全部&#39;)" aria-pressed="true" class="shrink-0 h-8 px-3 rounded-lg dark-tab-active text-[12.5px] font-semibold transition-colors">全部</button>
+              <button type="button" onclick="selectCategory(this, &#39;效率工具&#39;)" aria-pressed="false" class="shrink-0 h-8 px-3 rounded-lg text-ink-muted text-[12.5px] font-medium hover:bg-white/10 transition-colors">效率工具</button>
+              <button type="button" onclick="selectCategory(this, &#39;影音娱乐&#39;)" aria-pressed="false" class="shrink-0 h-8 px-3 rounded-lg text-ink-muted text-[12.5px] font-medium hover:bg-white/10 transition-colors">影音娱乐</button>
+              <button type="button" onclick="selectCategory(this, &#39;文件管理&#39;)" aria-pressed="false" class="shrink-0 h-8 px-3 rounded-lg text-ink-muted text-[12.5px] font-medium hover:bg-white/10 transition-colors">文件管理</button>
+              <button type="button" onclick="selectCategory(this, &#39;网络工具&#39;)" aria-pressed="false" class="shrink-0 h-8 px-3 rounded-lg text-ink-muted text-[12.5px] font-medium hover:bg-white/10 transition-colors">网络工具</button>
+              <button type="button" onclick="selectCategory(this, &#39;系统工具&#39;)" aria-pressed="false" class="shrink-0 h-8 px-3 rounded-lg text-ink-muted text-[12.5px] font-medium hover:bg-white/10 transition-colors">系统工具</button>
+              <button type="button" onclick="selectCategory(this, &#39;开发工具&#39;)" aria-pressed="false" class="shrink-0 h-8 px-3 rounded-lg text-ink-muted text-[12.5px] font-medium hover:bg-white/10 transition-colors">开发工具</button>
+            </div>
+          </div>
+          <a href="../search/home-dark.html#categories" aria-label="全部分类" class="shrink-0 w-9 h-9 rounded-lg flex items-center justify-center text-ink-muted hover:bg-white/10 hover:text-cobalt-ink transition-colors">
+            <i class="ri-apps-2-line text-[16px]" aria-hidden="true"></i>
+          </a>
+        </div>
+
+        <div class="flex items-center justify-between pt-0.5">
+          <span id="catalog-count" class="text-[12px] text-ink-subtle">共 7 款应用</span>
+          <div class="flex items-center gap-2.5 text-[12px]">
+            <button type="button" onclick="setSort(this, &#39;updated&#39;)" aria-pressed="true" class="sort-btn font-semibold text-cobalt-ink">最近更新</button>
+            <button type="button" onclick="setSort(this, &#39;added&#39;)" aria-pressed="false" class="sort-btn font-medium text-ink-subtle hover:text-ink">最近收录</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2-Column Dark Glass Grid -->
+      <section class="px-4">
+        <div id="app-grid" class="grid grid-cols-2 gap-x-3 gap-y-3.5">
+          <!-- 1. Breezy Weather -->
+          <article data-category="效率工具" data-updated="1" data-added="6" class="rounded-2xl glass-light-dark p-3.5 flex flex-col justify-between gap-2.5">
+            <div class="flex items-center justify-between">
+              <a href="../app-detail/overview-light.html" class="shrink-0">
+                <svg class="w-11 h-11 rounded-xl" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+                  <rect width="48" height="48" rx="12" fill="#3B82F6"></rect>
+                  <circle cx="31" cy="17" r="7" fill="#FBBF24"></circle>
+                  <path d="M14 33h19a6 6 0 0 0 1-11.9A8.5 8.5 0 0 0 17.5 20a6.5 6.5 0 0 0-3.5 13Z" fill="#FFFFFF"></path>
+                </svg>
+              </a>
+              <button type="button" onclick="toggleSaved(this)" aria-label="已加入我的应用" aria-pressed="true" class="w-9 h-9 -mr-1 rounded-full flex items-center justify-center text-cobalt-ink hover:bg-white/10 transition-colors">
+                <i class="ri-check-line text-[18px]" aria-hidden="true"></i>
+              </button>
+            </div>
+            <a href="../app-detail/overview-light.html" class="flex flex-col gap-1">
+              <h2 class="text-[15px] font-medium text-ink leading-snug line-clamp-1">Breezy Weather</h2>
+              <p class="text-[12px] text-ink-muted leading-relaxed line-clamp-2 min-h-[2.6em]">多数据源开源天气，支持桌面微件与稳定省电。</p>
+            </a>
+            <div class="flex items-center justify-between gap-2 pt-2 border-t border-white/10">
+              <span class="font-mono text-[12px] text-ink-subtle tabular-nums truncate">v5.2.9</span>
+              <a href="../app-detail/apk-selector-light.html" class="h-8 px-3 rounded-lg dark-dl-btn text-[12px] font-semibold inline-flex items-center gap-1 shrink-0 transition-colors">
+                <i class="ri-download-2-line text-[13px]" aria-hidden="true"></i>
+                <span>下载</span>
+              </a>
+            </div>
+          </article>
+
+          <!-- 2. LocalSend -->
+          <article data-category="网络工具" data-updated="2" data-added="7" class="rounded-2xl glass-light-dark p-3.5 flex flex-col justify-between gap-2.5">
+            <div class="flex items-center justify-between">
+              <a href="../app-detail/overview-light.html" class="shrink-0">
+                <svg class="w-11 h-11 rounded-xl" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+                  <rect width="48" height="48" rx="12" fill="#0F766E"></rect>
+                  <circle cx="24" cy="24" r="14" stroke="#99F6E4" stroke-width="2" stroke-opacity="0.5"></circle>
+                  <circle cx="24" cy="24" r="8" stroke="#99F6E4" stroke-width="2"></circle>
+                  <path d="M24 17l7 7-7 7-7-7 7-7Z" fill="#FFFFFF"></path>
+                </svg>
+              </a>
+              <button type="button" onclick="toggleSaved(this)" aria-label="加入我的应用" aria-pressed="false" class="w-9 h-9 -mr-1 rounded-full flex items-center justify-center text-ink-subtle hover:text-cobalt-ink hover:bg-white/10 transition-colors">
+                <i class="ri-add-line text-[18px]" aria-hidden="true"></i>
+              </button>
+            </div>
+            <a href="../app-detail/overview-light.html" class="flex flex-col gap-1">
+              <h2 class="text-[15px] font-medium text-ink leading-snug line-clamp-1">LocalSend</h2>
+              <p class="text-[12px] text-ink-muted leading-relaxed line-clamp-2 min-h-[2.6em]">无需联网与账号，局域网内与电脑高速互传文件。</p>
+            </a>
+            <div class="flex items-center justify-between gap-2 pt-2 border-t border-white/10">
+              <span class="font-mono text-[12px] text-ink-subtle tabular-nums truncate">v1.16.1</span>
+              <a href="../app-detail/overview-light.html" class="h-8 px-3 rounded-lg dark-dl-btn text-[12px] font-semibold inline-flex items-center gap-1 shrink-0 transition-colors">
+                <i class="ri-download-2-line text-[13px]" aria-hidden="true"></i>
+                <span>下载</span>
+              </a>
+            </div>
+          </article>
+
+          <!-- 3. NewPipe -->
+          <article data-category="影音娱乐" data-updated="3" data-added="3" class="rounded-2xl glass-light-dark p-3.5 flex flex-col justify-between gap-2.5">
+            <div class="flex items-center justify-between">
+              <a href="../app-detail/overview-light.html" class="shrink-0">
+                <svg class="w-11 h-11 rounded-xl" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+                  <rect width="48" height="48" rx="12" fill="#DC2626"></rect>
+                  <circle cx="24" cy="24" r="13" stroke="#FFFFFF" stroke-width="2.5"></circle>
+                  <path d="M21 18.5v11l9.5-5.5-9.5-5.5Z" fill="#FFFFFF"></path>
+                </svg>
+              </a>
+              <button type="button" onclick="toggleSaved(this)" aria-label="已加入我的应用" aria-pressed="true" class="w-9 h-9 -mr-1 rounded-full flex items-center justify-center text-cobalt-ink hover:bg-white/10 transition-colors">
+                <i class="ri-check-line text-[18px]" aria-hidden="true"></i>
+              </button>
+            </div>
+            <a href="../app-detail/overview-light.html" class="flex flex-col gap-1">
+              <h2 class="text-[15px] font-medium text-ink leading-snug line-clamp-1">NewPipe</h2>
+              <p class="text-[12px] text-ink-muted leading-relaxed line-clamp-2 min-h-[2.6em]">轻量无广告的开源视频与后台音频播放器。</p>
+            </a>
+            <div class="flex items-center justify-between gap-2 pt-2 border-t border-white/10">
+              <span class="font-mono text-[12px] text-ink-subtle tabular-nums truncate">v0.27.4</span>
+              <a href="../app-detail/overview-light.html" class="h-8 px-3 rounded-lg dark-dl-btn text-[12px] font-semibold inline-flex items-center gap-1 shrink-0 transition-colors">
+                <i class="ri-download-2-line text-[13px]" aria-hidden="true"></i>
+                <span>下载</span>
+              </a>
+            </div>
+          </article>
+
+          <!-- 4. Material Files -->
+          <article data-category="文件管理" data-updated="4" data-added="1" class="rounded-2xl glass-light-dark p-3.5 flex flex-col justify-between gap-2.5">
+            <div class="flex items-center justify-between">
+              <a href="../app-detail/overview-light.html" class="shrink-0">
+                <svg class="w-11 h-11 rounded-xl" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+                  <rect width="48" height="48" rx="12" fill="#2563EB"></rect>
+                  <path d="M12 16a3 3 0 0 1 3-3h6l3 3h9a3 3 0 0 1 3 3v13a3 3 0 0 1-3 3H15a3 3 0 0 1-3-3V16Z" fill="#93C5FD"></path>
+                  <path d="M12 20h24v12a3 3 0 0 1-3 3H15a3 3 0 0 1-3-3V20Z" fill="#FFFFFF"></path>
+                </svg>
+              </a>
+              <button type="button" onclick="toggleSaved(this)" aria-label="加入我的应用" aria-pressed="false" class="w-9 h-9 -mr-1 rounded-full flex items-center justify-center text-ink-subtle hover:text-cobalt-ink hover:bg-white/10 transition-colors">
+                <i class="ri-add-line text-[18px]" aria-hidden="true"></i>
+              </button>
+            </div>
+            <a href="../app-detail/overview-light.html" class="flex flex-col gap-1">
+              <h2 class="text-[15px] font-medium text-ink leading-snug line-clamp-1">Material Files</h2>
+              <p class="text-[12px] text-ink-muted leading-relaxed line-clamp-2 min-h-[2.6em]">原生质感开源文件管理器，支持 FTP 与 SMB 协议。</p>
+            </a>
+            <div class="flex items-center justify-between gap-2 pt-2 border-t border-white/10">
+              <span class="font-mono text-[12px] text-ink-subtle tabular-nums truncate">v1.7.2</span>
+              <a href="../app-detail/overview-light.html" class="h-8 px-3 rounded-lg dark-dl-btn text-[12px] font-semibold inline-flex items-center gap-1 shrink-0 transition-colors">
+                <i class="ri-download-2-line text-[13px]" aria-hidden="true"></i>
+                <span>下载</span>
+              </a>
+            </div>
+          </article>
+
+          <!-- 5. Obtainium -->
+          <article data-category="系统工具" data-updated="5" data-added="2" class="rounded-2xl glass-light-dark p-3.5 flex flex-col justify-between gap-2.5">
+            <div class="flex items-center justify-between">
+              <a href="../app-detail/overview-light.html" class="shrink-0">
+                <svg class="w-11 h-11 rounded-xl" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+                  <rect width="48" height="48" rx="12" fill="#4F46E5"></rect>
+                  <rect x="14" y="14" width="20" height="20" rx="5" stroke="#FFFFFF" stroke-width="2.5"></rect>
+                  <path d="M24 29V19m0 0-4.5 4.5M24 19l4.5 4.5" stroke="#FFFFFF" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"></path>
+                </svg>
+              </a>
+              <button type="button" onclick="toggleSaved(this)" aria-label="加入我的应用" aria-pressed="false" class="w-9 h-9 -mr-1 rounded-full flex items-center justify-center text-ink-subtle hover:text-cobalt-ink hover:bg-white/10 transition-colors">
+                <i class="ri-add-line text-[18px]" aria-hidden="true"></i>
+              </button>
+            </div>
+            <a href="../app-detail/overview-light.html" class="flex flex-col gap-1">
+              <h2 class="text-[15px] font-medium text-ink leading-snug line-clamp-1">Obtainium</h2>
+              <p class="text-[12px] text-ink-muted leading-relaxed line-clamp-2 min-h-[2.6em]">直接追踪开源仓库发行版更新的应用管理工具。</p>
+            </a>
+            <div class="flex items-center justify-between gap-2 pt-2 border-t border-white/10">
+              <span class="font-mono text-[12px] text-ink-subtle tabular-nums truncate">v1.1.35</span>
+              <a href="../app-detail/overview-light.html" class="h-8 px-3 rounded-lg dark-dl-btn text-[12px] font-semibold inline-flex items-center gap-1 shrink-0 transition-colors">
+                <i class="ri-download-2-line text-[13px]" aria-hidden="true"></i>
+                <span>下载</span>
+              </a>
+            </div>
+          </article>
+
+          <!-- 6. Termux -->
+          <article data-category="开发工具" data-updated="6" data-added="5" class="rounded-2xl glass-light-dark p-3.5 flex flex-col justify-between gap-2.5">
+            <div class="flex items-center justify-between">
+              <a href="../app-detail/overview-light.html" class="shrink-0">
+                <svg class="w-11 h-11 rounded-xl" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+                  <rect width="48" height="48" rx="12" fill="#27272A"></rect>
+                  <path d="M14 18l7 6-7 6" stroke="#FFFFFF" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"></path>
+                  <path d="M24 30h10" stroke="#FFFFFF" stroke-width="2.8" stroke-linecap="round"></path>
+                </svg>
+              </a>
+              <button type="button" onclick="toggleSaved(this)" aria-label="已加入我的应用" aria-pressed="true" class="w-9 h-9 -mr-1 rounded-full flex items-center justify-center text-cobalt-ink hover:bg-white/10 transition-colors">
+                <i class="ri-check-line text-[18px]" aria-hidden="true"></i>
+              </button>
+            </div>
+            <a href="../app-detail/overview-light.html" class="flex flex-col gap-1">
+              <h2 class="text-[15px] font-medium text-ink leading-snug line-clamp-1">Termux</h2>
+              <p class="text-[12px] text-ink-muted leading-relaxed line-clamp-2 min-h-[2.6em]">Android 终端模拟器与完整 Linux 命令行环境。</p>
+            </a>
+            <div class="flex items-center justify-between gap-2 pt-2 border-t border-white/10">
+              <span class="font-mono text-[12px] text-ink-subtle tabular-nums truncate">v0.118.1</span>
+              <a href="../app-detail/apk-selector-light.html" class="h-8 px-3 rounded-lg dark-dl-btn text-[12px] font-semibold inline-flex items-center gap-1 shrink-0 transition-colors">
+                <i class="ri-download-2-line text-[13px]" aria-hidden="true"></i>
+                <span>下载</span>
+              </a>
+            </div>
+          </article>
+
+          <!-- 7. Legado 阅读 -->
+          <article data-category="影音娱乐" data-updated="7" data-added="4" class="rounded-2xl glass-light-dark p-3.5 flex flex-col justify-between gap-2.5">
+            <div class="flex items-center justify-between">
+              <a href="../app-detail/overview-light.html" class="shrink-0">
+                <svg class="w-11 h-11 rounded-xl" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+                  <rect width="48" height="48" rx="12" fill="#059669"></rect>
+                  <path d="M13 15.5A2.5 2.5 0 0 1 15.5 13H23v22h-7.5A2.5 2.5 0 0 1 13 32.5v-17Z" fill="#FFFFFF" fill-opacity="0.9"></path>
+                  <path d="M35 15.5A2.5 2.5 0 0 0 32.5 13H25v22h7.5a2.5 2.5 0 0 0 2.5-2.5v-17Z" fill="#FFFFFF"></path>
+                </svg>
+              </a>
+              <button type="button" onclick="toggleSaved(this)" aria-label="加入我的应用" aria-pressed="false" class="w-9 h-9 -mr-1 rounded-full flex items-center justify-center text-ink-subtle hover:text-cobalt-ink hover:bg-white/10 transition-colors">
+                <i class="ri-add-line text-[18px]" aria-hidden="true"></i>
+              </button>
+            </div>
+            <a href="../app-detail/overview-light.html" class="flex flex-col gap-1">
+              <h2 class="text-[15px] font-medium text-ink leading-snug line-clamp-1">Legado 阅读</h2>
+              <p class="text-[12px] text-ink-muted leading-relaxed line-clamp-2 min-h-[2.6em]">纯净自定义的开源本地与网络文本阅读器。</p>
+            </a>
+            <div class="flex items-center justify-between gap-2 pt-2 border-t border-white/10">
+              <span class="font-mono text-[12px] text-ink-subtle tabular-nums truncate">v3.24.11</span>
+              <a href="../app-detail/overview-light.html" class="h-8 px-3 rounded-lg dark-dl-btn text-[12px] font-semibold inline-flex items-center gap-1 shrink-0 transition-colors">
+                <i class="ri-download-2-line text-[13px]" aria-hidden="true"></i>
+                <span>下载</span>
+              </a>
+            </div>
+          </article>
+        </div>
+
+        <div id="catalog-empty" hidden class="py-14 text-center flex flex-col items-center gap-2">
+          <i class="ri-inbox-2-line text-ink-subtle text-[28px]" aria-hidden="true"></i>
+          <p class="text-[13px] text-ink-muted">该分类下暂无收录应用</p>
+        </div>
+      </section>
+    </main>
+
+    <!-- All Categories Dark Strong-Glass Sheet -->
+    <div id="category-modal" hidden class="fixed inset-0 z-40 max-w-md mx-auto bg-black/50 backdrop-blur-xs flex items-end" onclick="if(event.target===this) toggleCategoryModal(false)">
+      <div class="w-full rounded-t-3xl glass-strong-dark p-5 pb-8 flex flex-col gap-4">
+        <div class="w-9 h-1 rounded-full bg-white/25 mx-auto"></div>
+        <div class="flex items-center justify-between">
+          <h3 class="text-[16px] font-semibold text-ink">全部分类</h3>
+          <button type="button" onclick="toggleCategoryModal(false)" aria-label="关闭" class="w-8 h-8 rounded-full flex items-center justify-center text-ink-muted hover:bg-white/10">
+            <i class="ri-close-line text-[20px]" aria-hidden="true"></i>
+          </button>
+        </div>
+        <div class="grid grid-cols-3 gap-2.5">
+          <button type="button" onclick="pickCategoryFromModal(&#39;全部&#39;)" class="h-10 rounded-xl bg-white/10 border border-white/10 text-ink text-[13px] font-medium hover:bg-cobalt/25 hover:text-cobalt-ink">全部</button>
+          <button type="button" onclick="pickCategoryFromModal(&#39;效率工具&#39;)" class="h-10 rounded-xl bg-white/10 border border-white/10 text-ink text-[13px] font-medium hover:bg-cobalt/25 hover:text-cobalt-ink">效率工具</button>
+          <button type="button" onclick="pickCategoryFromModal(&#39;影音娱乐&#39;)" class="h-10 rounded-xl bg-white/10 border border-white/10 text-ink text-[13px] font-medium hover:bg-cobalt/25 hover:text-cobalt-ink">影音娱乐</button>
+          <button type="button" onclick="pickCategoryFromModal(&#39;文件管理&#39;)" class="h-10 rounded-xl bg-white/10 border border-white/10 text-ink text-[13px] font-medium hover:bg-cobalt/25 hover:text-cobalt-ink">文件管理</button>
+          <button type="button" onclick="pickCategoryFromModal(&#39;网络工具&#39;)" class="h-10 rounded-xl bg-white/10 border border-white/10 text-ink text-[13px] font-medium hover:bg-cobalt/25 hover:text-cobalt-ink">网络工具</button>
+          <button type="button" onclick="pickCategoryFromModal(&#39;系统工具&#39;)" class="h-10 rounded-xl bg-white/10 border border-white/10 text-ink text-[13px] font-medium hover:bg-cobalt/25 hover:text-cobalt-ink">系统工具</button>
+          <button type="button" onclick="pickCategoryFromModal(&#39;开发工具&#39;)" class="h-10 rounded-xl bg-white/10 border border-white/10 text-ink text-[13px] font-medium hover:bg-cobalt/25 hover:text-cobalt-ink">开发工具</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Persistent 4-Tab + Standalone Settings Dark Liquid Glass Bottom Navigation -->
+    <nav aria-label="全局导航" class="fixed bottom-0 left-0 right-0 max-w-md mx-auto z-30 px-4 pb-1.5 pointer-events-none">
+      <div class="flex items-center gap-2.5">
+        <div class="pointer-events-auto flex-1 rounded-full glass-strong-dark p-1 grid grid-cols-4 gap-0.5">
+          <a href="home-dark.html" aria-current="page" class="h-12 rounded-full glass-pill-active-dark text-cobalt-ink flex flex-col items-center justify-center gap-0.5">
+            <i class="ri-store-2-fill text-[17px]" aria-hidden="true"></i>
+            <span class="text-[10.5px] font-semibold whitespace-nowrap">应用商城</span>
+          </a>
+          <a href="../search/home-dark.html" class="h-12 rounded-full text-ink-muted hover:text-ink hover:bg-white/10 flex flex-col items-center justify-center gap-0.5 transition-colors">
+            <i class="ri-search-2-line text-[17px]" aria-hidden="true"></i>
+            <span class="text-[10.5px] font-medium whitespace-nowrap">搜索</span>
+          </a>
+          <a href="../my-apps/list-light.html" class="h-12 rounded-full text-ink-muted hover:text-ink hover:bg-white/10 flex flex-col items-center justify-center gap-0.5 transition-colors">
+            <i class="ri-apps-2-line text-[17px]" aria-hidden="true"></i>
+            <span class="text-[10.5px] font-medium whitespace-nowrap">我的应用</span>
+          </a>
+          <a href="../downloads/manager-light.html" class="h-12 rounded-full text-ink-muted hover:text-ink hover:bg-white/10 flex flex-col items-center justify-center gap-0.5 transition-colors">
+            <span class="relative inline-flex">
+              <i class="ri-download-2-line text-[17px]" aria-hidden="true"></i>
+              <span class="absolute -top-0.5 -right-2.5 min-w-4 h-4 px-1 rounded-full bg-blue-600 text-white text-[10px] leading-4 text-center tabular-nums font-semibold">1</span>
+            </span>
+            <span class="text-[10.5px] font-medium whitespace-nowrap">下载</span>
+          </a>
+        </div>
+
+        <a href="../settings/general-light.html" aria-label="设置" class="pointer-events-auto w-[60px] h-[60px] shrink-0 rounded-full glass-strong-dark text-ink-muted hover:text-cobalt-ink flex flex-col items-center justify-center gap-0.5 transition-colors">
+          <i class="ri-settings-4-line text-[19px]" aria-hidden="true"></i>
+          <span class="text-[10.5px] font-medium leading-none">设置</span>
+        </a>
+      </div>
+      <div class="h-4 flex items-center justify-center">
+        <div class="w-28 h-1 rounded-full bg-slate-500/50"></div>
+      </div>
+    </nav>
+  </div>
+
+  <script>
+    function selectCategory(btn, cat) {
+      document.querySelectorAll('#category-tabs button').forEach(b => {
+        b.setAttribute('aria-pressed', 'false');
+        b.className = 'shrink-0 h-8 px-3 rounded-lg text-ink-muted text-[12.5px] font-medium hover:bg-white/10 transition-colors';
+      });
+      btn.setAttribute('aria-pressed', 'true');
+      btn.className = 'shrink-0 h-8 px-3 rounded-lg dark-tab-active text-[12.5px] font-semibold transition-colors';
+
+      let visibleCount = 0;
+      document.querySelectorAll('#app-grid article').forEach(card => {
+        const show = cat === '全部' || card.dataset.category === cat;
+        card.hidden = !show;
+        if (show) visibleCount++;
+      });
+      document.getElementById('catalog-count').textContent = `共 ${visibleCount} 款应用`;
+      document.getElementById('catalog-empty').hidden = visibleCount > 0;
+    }
+
+    function setSort(btn, mode) {
+      document.querySelectorAll('.sort-btn').forEach(b => {
+        b.setAttribute('aria-pressed', 'false');
+        b.className = 'sort-btn font-medium text-ink-subtle hover:text-ink';
+      });
+      btn.setAttribute('aria-pressed', 'true');
+      btn.className = 'sort-btn font-semibold text-cobalt-ink';
+
+      const grid = document.getElementById('app-grid');
+      const items = Array.from(grid.children);
+      items.sort((a, b) => Number(a.dataset[mode]) - Number(b.dataset[mode]));
+      items.forEach(item => grid.appendChild(item));
+    }
+
+    function toggleSaved(btn) {
+      const pressed = btn.getAttribute('aria-pressed') === 'true';
+      btn.setAttribute('aria-pressed', String(!pressed));
+      if (!pressed) {
+        btn.className = 'w-9 h-9 -mr-1 rounded-full flex items-center justify-center text-cobalt-ink hover:bg-white/10 transition-colors';
+        btn.innerHTML = '<i class="ri-check-line text-[18px]" aria-hidden="true"></i>';
+        btn.setAttribute('aria-label', '已加入我的应用');
+      } else {
+        btn.className = 'w-9 h-9 -mr-1 rounded-full flex items-center justify-center text-ink-subtle hover:text-cobalt-ink hover:bg-white/10 transition-colors';
+        btn.innerHTML = '<i class="ri-add-line text-[18px]" aria-hidden="true"></i>';
+        btn.setAttribute('aria-label', '加入我的应用');
+      }
+    }
+
+    function toggleCategoryModal(open) {
+      document.getElementById('category-modal').hidden = !open;
+    }
+
+    function pickCategoryFromModal(cat) {
+      toggleCategoryModal(false);
+      const btns = Array.from(document.querySelectorAll('#category-tabs button'));
+      const target = btns.find(b => b.textContent.trim() === cat);
+      if (target) selectCategory(target, cat);
+    }
+  </script>
+
+
+</body></html>

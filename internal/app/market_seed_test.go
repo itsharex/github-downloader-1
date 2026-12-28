@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/fstest"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/lifei6671/github-downloader/internal/catalog"
 	"github.com/lifei6671/github-downloader/internal/github"
+	"github.com/lifei6671/github-downloader/internal/network"
 )
 
 const (
@@ -271,5 +273,98 @@ func BenchmarkValidateMarketSeed(b *testing.B) {
 		if err := ValidateMarketSeed(data); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+func TestMobileMarketCacheRefresh(t *testing.T) {
+	ctx, dir := t.Context(), t.TempDir()
+	seed, online := seedFixture(t)
+	now := time.Now().UTC()
+	open := func() *App {
+		t.Helper()
+		a, err := OpenMobile(ctx, dir, mobileDB)
+		mustCatalog(t, err)
+		a.catalog.now = func() time.Time { return now }
+		a.catalog.reader = online
+		a.SetMarketSeed(seed)
+		return a
+	}
+	a := open()
+	start, err := a.MarketView(ctx, MarketStart)
+	mustCatalog(t, err)
+	now = now.Add(marketPeriod - time.Second)
+	changed, err := a.RefreshMobileMarket(ctx, start.Binding)
+	if err != nil || changed || online.calls.Load() != emptyCount {
+		t.Fatal(err, changed, online.calls.Load())
+	}
+	// A new catalog is available but its artwork request fails.
+	online.sha = nextHashChar
+	now = now.Add(time.Second)
+	a.catalog.reader = fakeAPI(func(req *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(req.URL.Path, sampleIconsTail) {
+			return nil, context.DeadlineExceeded
+		}
+		return online.Do(req)
+	})
+	failed, err := a.MarketView(ctx, MarketRefresh)
+	if err == nil || failed.Binding.Commit != start.Binding.Commit || !failed.Binding.Success.Equal(start.Binding.Success) ||
+		len(failed.Icons) != singleItem || failed.Items[firstIndex].Market.ID == emptyString {
+		t.Fatal(err, failed.Binding.Commit, failed.Binding.Success)
+	}
+	mustCatalog(t, a.Close())
+	a = open()
+	defer a.Close()
+	before := online.calls.Load()
+	restored, err := a.MarketView(ctx, MarketStart)
+	mustCatalog(t, err)
+	changed, err = a.RefreshMobileMarket(ctx, restored.Binding)
+	if err != nil || changed || online.calls.Load() != before || restored.Binding.Commit != start.Binding.Commit || len(restored.Icons) != singleItem {
+		t.Fatal(err, changed, restored.Binding.Commit, online.calls.Load())
+	}
+	updated, err := a.MarketView(ctx, MarketRefresh)
+	mustCatalog(t, err)
+	if updated.Binding.Commit == start.Binding.Commit || len(updated.Icons) != singleItem || updated.Items[firstIndex].Market.ID == emptyString {
+		t.Fatal(updated.Binding.Commit)
+	}
+	before = online.calls.Load()
+	cached, err := a.MarketView(ctx, MarketCached)
+	mustCatalog(t, err)
+	if cached.Binding.Commit != updated.Binding.Commit || online.calls.Load() != before || len(cached.Icons) != singleItem {
+		t.Fatal(cached.Binding.Commit, online.calls.Load())
+	}
+}
+
+func TestMobileMarketLimitedRefresh(t *testing.T) {
+	ctx := t.Context()
+	seed, online := seedFixture(t)
+	a, err := OpenMobile(ctx, t.TempDir(), mobileDB)
+	mustCatalog(t, err)
+	defer a.Close()
+	a.SetMarketSeed(seed)
+	now := time.Now().UTC()
+	a.catalog.now = func() time.Time { return now }
+	original, err := a.MarketView(ctx, MarketStart)
+	mustCatalog(t, err)
+	calls := emptyCount
+	a.catalog.reader = fakeAPI(func(req *http.Request) (*http.Response, error) {
+		calls++
+		h := make(http.Header)
+		h.Set(previewTestRetry, previewTestWait)
+		return &http.Response{StatusCode: http.StatusTooManyRequests, Header: h, Body: http.NoBody}, nil
+	})
+	limited, err := a.MarketView(ctx, MarketRefresh)
+	if !errors.Is(err, network.ErrBudget) || !limited.Binding.Retry.After(now) || !limited.Binding.Success.Equal(original.Binding.Success) || len(limited.Items) != len(original.Items) {
+		t.Fatal(err, limited.Binding.Retry, limited.Binding.Success)
+	}
+	again, err := a.MarketView(ctx, MarketRefresh)
+	if !errors.Is(err, ErrCatalogWait) || calls != singleItem || !again.Binding.Retry.Equal(limited.Binding.Retry) || len(again.Icons) != len(original.Icons) {
+		t.Fatal(err, calls, again.Binding.Retry)
+	}
+	a.catalog.reader = online
+	now = again.Binding.Retry
+	restored, err := a.MarketView(ctx, MarketRefresh)
+	mustCatalog(t, err)
+	if !restored.Binding.Retry.IsZero() || !restored.Binding.Success.After(original.Binding.Success) || online.calls.Load() == emptyCount {
+		t.Fatal(restored.Binding.Retry, restored.Binding.Success, online.calls.Load())
 	}
 }

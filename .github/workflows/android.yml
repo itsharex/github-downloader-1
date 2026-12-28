@@ -1,0 +1,48 @@
+name: Android
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      NDK: 29.0.14206865
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.27.5'
+      - name: Android toolchain
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;35.0.0" "build-tools;36.0.0" "ndk;$NDK"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/build-tools/36.0.0" >> "$GITHUB_PATH"
+      - name: Validate embedded market and mobile services
+        run: |
+          mkdir -p build
+          go run ./scripts/release -prepare-market build/registry-snapshot.zip
+          REGISTRY_SNAPSHOT_DIR="$PWD/build" go test -count=1 -v ./internal/app -run '^(TestReleaseMarketOffline|TestMobileMarketOfflineAdmission)$'
+          go test ./internal/{app,github,assetmatch,library,network,downloader,mobiletransfer,store}
+          sha256sum build/registry-snapshot.zip
+          unzip -p build/registry-snapshot.zip source.json
+      - name: Build and inspect APK
+        run: |
+          tools="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          GOOS=android GOARCH=arm64 CGO_ENABLED=1 CC="$tools/aarch64-linux-android29-clang" go vet ./cmd/desktop ./internal/{network,downloader,mobiletransfer}
+          if ! command -v strace >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y strace
+          fi
+          CHECK_MYGO_PATCHES=1 CHECK_ANDROID_SQLITE=1 REGISTRY_SNAPSHOT_DIR="$PWD/build" ./scripts/build-android.sh build/android-m2
+          apk=$(echo build/android-m2/android/*.apk)
+          apksigner verify --verbose "$apk"
+          PATH="$tools:$PATH" python3 tests/android_page_size.py "$apk" build/registry-snapshot.zip
+          sha256sum "$apk"

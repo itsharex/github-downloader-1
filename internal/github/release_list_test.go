@@ -16,6 +16,7 @@ import (
 )
 
 const (
+	listTestOtherFile      = "desktop.zip"
 	listTestEarlier        = `{"id":3,"tag_name":"v1","published_at":"2026-12-14T11:00:00Z","body":"v1","prerelease":true}`
 	listTestLater          = `{"id":2,"tag_name":"v2","published_at":"2026-12-15T11:00:00Z"}`
 	listTestRows           = `[` + listTestEarlier + `,` + listTestLater + `]`
@@ -507,5 +508,222 @@ func TestMenuShrinksAuthenticatedPageWithoutSwitchingAccounts(t *testing.T) {
 	_, err = c.MenuReleases(t.Context(), anchorTag, testB, previewFirstPage, ReleasesPageSize)
 	if !errors.Is(err, network.ErrBudget) || calls != previewFirstPage {
 		t.Fatal(err, calls)
+	}
+}
+
+func TestAPKNamesAreOnlyListHints(t *testing.T) {
+	var c Client
+	src := SubscriptionSource{client: &c, owner: anchorTag, repo: testB}
+	row := Release{ID: previewTestReleaseID, Tag: testV1, PublishedAt: time.Now(), Assets: []Asset{
+		{Name: fileAApk, State: assetUploaded},
+		{Name: fileBApk, State: sampleStarter},
+		{Name: listTestOtherFile, State: assetUploaded},
+	}}
+	page := ReleaseListPage{Items: []Release{row}}
+	page.summarize()
+	if err := src.summary(&row); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []Release{row, page.Items[firstIndex]} {
+		if r.Assets != nil || len(r.ListedAPKs) != singleItem || r.ListedAPKs[firstIndex] != fileAApk {
+			t.Fatal(r)
+		}
+	}
+}
+
+func TestRepositoryHistoryRefreshFallback(t *testing.T) {
+	ctx := t.Context()
+	c, repo := searchCacheClient(t, time.Minute)
+	q := repositoryQuery(repo.Owner, repo.Repo, repo.RepositoryID, emptyString, true)
+	key := releasePageKey(q.cachePrefix, q.Owner, q.Repo, ReleasesPageSize, previewFirstPage)
+	saved := ReleaseListPage{Size: ReleasesPageSize, Number: previewFirstPage, Items: []Release{repo}}
+	read := func(age time.Duration, status int) (ReleaseListPage, error) {
+		t.Helper()
+		saved.FetchedAt = time.Now().Add(-age)
+		saved.Items[listTestFirst].FetchedAt = saved.FetchedAt
+		if err := c.Store.Put(ctx, key, saved); err != nil {
+			t.Fatal(err)
+		}
+		c.HTTP = doerFunc(func(req *http.Request) (*http.Response, error) {
+			return apiResult(status, emptyString), nil
+		})
+		return c.RepositoryHistory(ctx, q.Owner, q.Repo, repo.RepositoryID, previewFirstPage, ReleasesPageSize, false)
+	}
+	for _, status := range []int{http.StatusTooManyRequests, http.StatusBadGateway} {
+		page, err := read(mobilePreviewTTL+time.Hour, status)
+		if err != nil || !page.Stale || len(page.Items) != singleItem || !page.FetchedAt.Equal(saved.FetchedAt) || page.Items[listTestFirst].RepositoryID != repo.RepositoryID {
+			t.Fatal(status, page, err)
+		}
+	}
+	if page, err := read(mobilePreviewTTL-time.Minute, http.StatusTooManyRequests); err != nil || page.Stale || len(page.Items) != singleItem {
+		t.Fatal(page, err)
+	}
+	if page, err := read(mobilePreviewTTL, http.StatusForbidden); !ReleaseAccessDenied(err) || page.Stale {
+		t.Fatal(page, err)
+	}
+}
+
+func TestRepositoryHistoryInvalidatedDuringRequest(t *testing.T) {
+	ctx := t.Context()
+	c, r := searchCacheClient(t, mobilePreviewTTL)
+	q := repositoryQuery(r.Owner, r.Repo, r.RepositoryID, emptyString, true)
+	key := releasePageKey(q.cachePrefix, q.Owner, q.Repo, ReleasesPageSize, previewFirstPage)
+	page := ReleaseListPage{Size: ReleasesPageSize, Number: previewFirstPage, Items: []Release{r}, FetchedAt: r.FetchedAt}
+	if err := c.Store.Put(ctx, key, page); err != nil {
+		t.Fatal(err)
+	}
+	c.HTTP = doerFunc(func(req *http.Request) (*http.Response, error) {
+		if err := c.WithdrawRelease(ctx, r.Owner, r.Repo, r.RepositoryID, r.Tag); err != nil {
+			t.Fatal(err)
+		}
+		return nil, network.ErrBudget
+	})
+	if got, err := c.RepositoryHistory(ctx, r.Owner, r.Repo, r.RepositoryID, previewFirstPage, ReleasesPageSize, false); !errors.Is(err, network.ErrBudget) || len(got.Items) != previewNoRows {
+		t.Fatal(got, err)
+	}
+}
+
+func TestRepositoryHistoryReducedPageReopens(t *testing.T) {
+	ctx := t.Context()
+	c, r := searchCacheClient(t, time.Minute)
+	var calls int
+	c.HTTP = doerFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		switch req.URL.RawQuery {
+		case emptyString:
+			return apiResult(http.StatusOK, jsonGetId1Full), nil
+		case listTestLargeQuery:
+			return nil, network.ErrSubscriptionPageSize
+		case listTestSmallQuery:
+			return apiResult(http.StatusOK, listTestRows), nil
+		}
+		return nil, ErrSubscriptionPage
+	})
+	for _, id := range []int64{unsetID, unsetID, r.RepositoryID} {
+		if id != unsetID {
+			c = &Client{Store: c.Store, HTTP: c.HTTP}
+		}
+		list, err := c.RepositoryHistory(ctx, r.Owner, r.Repo, id, previewFirstPage, ReleasesPageSize, false)
+		if err != nil || list.Stale || list.Size != reducedReleasePageSize || calls != listTestParentAndPages {
+			t.Fatal(id, list, err, calls)
+		}
+	}
+}
+
+func TestRepositoryHistorySharesVerifiedScan(t *testing.T) {
+	ctx := t.Context()
+	c, r := searchCacheClient(t, time.Minute)
+	var calls int
+	c.HTTP = doerFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		if req.URL.Path == searchTestParent {
+			return apiResult(http.StatusOK, jsonGetId1Full), nil
+		}
+		return apiResult(http.StatusOK, listTestRows), nil
+	})
+	src, err := c.HistoryPreviewSource(ctx, r.Owner, r.Repo, r.RepositoryID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = src.FreshReleasePage(ctx, ReleasesPageSize, previewFirstPage); err != nil {
+		t.Fatal(err)
+	}
+	list, err := c.RepositoryHistory(ctx, r.Owner, r.Repo, r.RepositoryID, previewFirstPage, ReleasesPageSize, false)
+	if err != nil || list.Stale || calls != wantCount2 || len(list.Items) != wantCount2 || list.Items[listTestFirst].RepositoryID != r.RepositoryID {
+		t.Fatal(list, err, calls)
+	}
+}
+
+func TestRepositoryHistoryRefreshKeepsOfflinePage(t *testing.T) {
+	const oldHistoryAge = 48 * time.Hour
+	ctx := t.Context()
+	c, r := searchCacheClient(t, oldHistoryAge)
+	q := repositoryQuery(r.Owner, r.Repo, r.RepositoryID, emptyString, true)
+	old := ReleaseListPage{Number: previewFirstPage, Size: ReleasesPageSize, FetchedAt: r.FetchedAt, Items: []Release{r}}
+	if err := c.Store.Put(ctx, q.menuPageKey(), old); err != nil {
+		t.Fatal(err)
+	}
+	calls := previewNoRows
+	offline := true
+	c.HTTP = doerFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		if offline {
+			return nil, context.DeadlineExceeded
+		}
+		if req.URL.Path == searchTestParent {
+			return apiResult(http.StatusOK, jsonGetId1Full), nil
+		}
+		return apiResult(http.StatusOK, listTestRows), nil
+	})
+	read := func() ReleaseListPage {
+		t.Helper()
+		list, err := c.RepositoryHistory(ctx, r.Owner, r.Repo, r.RepositoryID, previewFirstPage, ReleasesPageSize, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return list
+	}
+	if list := read(); !list.Stale || !list.FetchedAt.Equal(old.FetchedAt) || len(list.Items) != singleItem {
+		t.Fatal(list)
+	}
+	offline = false
+	refreshed := read()
+	if refreshed.Stale || len(refreshed.Items) != wantCount2 || !refreshed.FetchedAt.After(old.FetchedAt) {
+		t.Fatal(refreshed)
+	}
+	before := calls
+	if list := read(); list.Stale || calls != before {
+		t.Fatal(list, calls)
+	}
+	if err := c.RequestHistoryRefresh(ctx, r.Owner, r.Repo, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	c = &Client{Store: c.Store, HTTP: c.HTTP}
+	offline = true
+	if list := read(); !list.Stale || !list.FetchedAt.Equal(refreshed.FetchedAt) || calls != before+singleItem {
+		t.Fatal(list, calls)
+	}
+	offline = false
+	if list := read(); list.Stale || !list.FetchedAt.After(refreshed.FetchedAt) {
+		t.Fatal(list)
+	}
+}
+
+// A fresh persisted scan must win over an older in-memory page that was
+// invalidated by a check. Falling through to the API spends quota needlessly.
+func TestRepositoryHistoryFreshDiskAfterCheck(t *testing.T) {
+	ctx := t.Context()
+	c, r := searchCacheClient(t, time.Minute)
+	q := repositoryQuery(r.Owner, r.Repo, r.RepositoryID, emptyString, true)
+	old := r.FetchedAt.Add(-time.Hour)
+	bucket := c.previewFor(r.Owner, r.Repo, r.RepositoryID, c.account())
+	c.savePreviewPage(bucket, previewFirstPage, previewPage{historyID: r.RepositoryID, at: old, size: ReleasesPageSize, rows: []Release{r}})
+	if err := c.RequestHistoryRefresh(ctx, r.Owner, r.Repo, old.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	saved := ReleaseListPage{Items: []Release{r}, Number: previewFirstPage, Size: ReleasesPageSize, FetchedAt: r.FetchedAt}
+	if err := c.Store.Put(ctx, q.menuPageKey(), saved); err != nil {
+		t.Fatal(err)
+	}
+	calls := previewNoRows
+	c.HTTP = doerFunc(func(*http.Request) (*http.Response, error) {
+		calls++
+		return apiResult(http.StatusTooManyRequests, emptyString), nil
+	})
+	list, err := c.RepositoryHistory(ctx, q.Owner, q.Repo, r.RepositoryID, previewFirstPage, ReleasesPageSize, false)
+	if err != nil || calls != previewNoRows || list.Stale || !list.FetchedAt.Equal(saved.FetchedAt) {
+		t.Fatal(err, calls, list.Stale, list.FetchedAt)
+	}
+}
+
+func TestReleaseListNotesPreserveUnicodeWithoutFullBody(t *testing.T) {
+	const glyph = "更"
+	want := strings.Repeat(glyph, listedNotesRunes)
+	list := ReleaseListPage{Items: []Release{{Body: want + glyph}}}
+	list.summarize()
+	list.summarize()
+	r := list.Items[firstIndex]
+	if r.ListedNotes != want+listedNotesEnd || r.Body != emptyString {
+		t.Fatal(r)
 	}
 }

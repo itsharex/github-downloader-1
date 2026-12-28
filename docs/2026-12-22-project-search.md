@@ -172,7 +172,7 @@
 | 方法与地址 | 仅 `GET https://api.github.com/search/repositories`，禁止自定义主机、端口、路径、片段和跳转 |
 | `q` | 第 3.3 节的实际检索词后追加固定的 `in:name,description is:public`。示例为 `clash verge in:name,description is:public`。通过标准参数编码一次，不拼接原始 URL |
 | 排序和 Fork | 省略 `sort` 和 `order`，保留 GitHub 默认最佳匹配。按[官方仓库搜索规则](https://docs.github.com/en/search-github/searching-on-github/searching-for-repositories)不追加 `fork:true` 或 `fork:only`，默认不主动纳入 Fork。本地已有的 Fork、精确地址和实际返回的 Fork 仍可查看。归档、低 Star 和特定语言不硬性过滤 |
-| 分页 | 固定 `per_page=100&page=1`，一次请求最多取回 100 个公开仓库，按 20 个一批在本地分页。仅「有发行附件」按需自动补页。达到上限且仍有结果时提示补充关键词 |
+| 分页 | [Android 搜索](2026-12-26-android-adaptation.md)匿名和登录状态均按上拉操作增量请求，每页 100 项，最多 10 页。桌面端固定 `per_page=100&page=1`，一次请求最多取回 100 个公开仓库，按 20 个一批在本地分页。仅「有发行附件」按需自动补页。达到上限且仍有结果时提示补充关键词 |
 | 请求头与连接 | 复用项目 GitHub API 版本、媒体类型、User-Agent 和共享 NetworkService，遵循[现有网络路由](2026-12-18-network-routing-proxy-relays.md)。选用代理时不静默直连 |
 | 资源预算 | 每页复用现有前台元数据请求截止时间，含排队和传输。解码前限制解压后响应体为 2 MiB，超限明确失败。关闭响应体并释放并发槽 |
 | 触发 | 每次提交最多一次仓库搜索。缓存命中、重复点击、输入变化、切换筛选和加载更多不新增仓库搜索请求。仅在「有发行版」或「有发行附件」下按需核对发行信息。传输重试遵循[网络策略](2026-12-11-network-optimization.md)，每次实际发送单独受限 |
@@ -212,7 +212,7 @@
 
 按 [GitHub 搜索限制](https://docs.github.com/en/rest/search/search#rate-limit)，匿名搜索一般每分钟 10 次，认证仓库搜索一般每分钟 30 次。以响应头和[官方限流规则](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)为准，不通过轮询额度端点消耗请求。明确耗尽时依据 `X-RateLimit-Reset`，缺少可用时间时在搜索范围至少等待一分钟再允许手动重试。无主额度证据的 429 沿用服务冷却。时间到只恢复操作，不自动发送。
 
-在[网络预算快照](../internal/network/budget_store.go)中增加可选的 search 记录，复用现有合并写入和过期清理。旧快照缺项视为未知，不能当成满额或零额度。重启仅恢复尚有效的额度与冷却，不保存搜索词和结果。主体身份与主机并发的规则参照[账号设计](2026-12-14-github-account-auth.md)。
+在[网络预算快照](../internal/network/budget_store.go)中增加可选的 search 记录，复用现有合并写入和过期清理。旧快照缺项视为未知，不能当成满额或零额度。桌面端重启仅恢复尚有效的额度与冷却，不保存搜索词和结果。安卓端公开搜索结果的本地缓存规则见[安卓适配方案](2026-12-26-android-adaptation.md)。主体身份与主机并发的规则参照[账号设计](2026-12-14-github-account-auth.md)。
 
 **限额提醒。** 搜索结果区保留成功页，搜索或版本查询受限时通过 Toast 提示受影响的额度。已知恢复时间按本地时间显示，跨日带日期。成功请求用完最后一次额度或后台任务触发限制时，由桌面在同一额度窗口提醒一次。已提示的额度窗口不重复提醒。后台为主动查询预留额度不算 GitHub 限流。
 

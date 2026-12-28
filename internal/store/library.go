@@ -46,6 +46,9 @@ func (s *Store) ReleaseCacheID(ctx context.Context, repo string) (int64, error) 
 // History is the immutable result of a published download. Missing identifiers
 // and completion times from old task snapshots remain zero in memory.
 type History struct {
+	TargetOS, TargetArch, TargetVariant          string
+	ContentURI, DisplayName                      string
+	OriginalName, OriginalURL                    string
 	CatalogOrigin, ExpectedSHA256                string
 	TaskID, Path, Tag, Source                    string
 	AssetID, ReleaseID, Size                     int64
@@ -75,23 +78,57 @@ func instant(n int64) time.Time {
 
 // RecordDownload indexes a durable Completed task. Check the task ID before
 // looking up its old repository path: the repository might have moved since.
-func (s *Store) RecordDownload(ctx context.Context, repo string, repositoryID int64, h History) (returnErr error) {
+func (s *Store) RecordDownload(ctx context.Context, repo string, repositoryID int64, h History) error {
+	return s.recordDownload(ctx, repo, repositoryID, h, nil)
+}
+
+// CompleteMedia commits the task and its public URI in one transaction.
+func (s *Store) CompleteMedia(ctx context.Context, repo string, repositoryID int64, h History, task any) error {
+	data, err := json.Marshal(task)
+	if err != nil {
+		return err
+	}
+	return s.recordDownload(ctx, repo, repositoryID, h, data)
+}
+
+func (s *Store) recordDownload(ctx context.Context, repo string, repositoryID int64, h History, data []byte) (returnErr error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer rollback(tx, &returnErr)
+	if data != nil {
+		if _, err = tx.ExecContext(ctx, sqlSaveTaskInsertTasks, h.TaskID, data); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, sqlSaveTerminalAsset, DispatchCompleted, time.Now().UnixNano(), h.TaskID); err != nil {
+			return err
+		}
+	}
 	var exists bool
-	if err = tx.QueryRowContext(ctx, sqlRecordDownloadSelectDownloadHistory, h.TaskID).Scan(&exists); err != nil || exists {
+	if err = tx.QueryRowContext(ctx, sqlRecordDownloadSelectDownloadHistory, h.TaskID).Scan(&exists); err != nil {
 		return err
+	}
+	if exists {
+		// Media completion and history are atomic. A prior history paired with
+		// a non-terminal snapshot cannot be attributed to this publication.
+		if data != nil {
+			return ErrUnconfirmedHistory
+		}
+		return nil
 	}
 	id, err := downloadEntry(ctx, tx, repo, repositoryID, h.CompletedAt)
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, sqlRecordDownloadInsertDownloadHistory, h.TaskID, id, timestamp(h.CompletedAt), h.Path, h.Tag, h.ReleaseID, h.AssetID, h.Size, h.Source, h.Verified, h.UpdatedAt, h.SHA256, h.DigestSource, h.FinalSHA256, h.Prerelease, h.CatalogOrigin, h.ExpectedSHA256)
+	_, err = tx.ExecContext(ctx, sqlRecordDownloadInsertDownloadHistory, h.TaskID, id, timestamp(h.CompletedAt), h.Path, h.Tag, h.ReleaseID, h.AssetID, h.Size, h.Source, h.Verified, h.UpdatedAt, h.SHA256, h.DigestSource, h.FinalSHA256, h.Prerelease, h.CatalogOrigin, h.ExpectedSHA256, h.OriginalName, h.OriginalURL, h.ContentURI, h.DisplayName, h.TargetOS, h.TargetArch, h.TargetVariant)
 	if err != nil {
 		return err
+	}
+	if data != nil && repositoryID > unsetID && h.AssetID > unsetID && h.ReleaseID > unsetID && h.ContentURI != emptyString && h.TargetVariant != emptyString && h.TargetArch != emptyString {
+		if _, err = tx.ExecContext(ctx, sqlMobilePublish, h.TargetVariant, h.TargetArch, repositoryID, h.TaskID); err != nil {
+			return err
+		}
 	}
 	// Delayed reconciliation can include older, previously unindexed tasks.
 	if _, err = tx.ExecContext(ctx, sqlRecordDownloadUpdateLibraryEntries, time.Now().UnixNano(), id, timestamp(h.CompletedAt)); err != nil {
@@ -310,7 +347,7 @@ func attachLibraryHistory(ctx context.Context, tx *sql.Tx, entries []Entry) erro
 		var h History
 		var id, completed int64
 		if err = rows.Scan(&id, &h.TaskID, &h.Path, &h.Tag, &h.Source, &h.AssetID, &h.ReleaseID,
-			&h.Size, &completed, &h.Verified, &h.UpdatedAt, &h.SHA256, &h.DigestSource, &h.FinalSHA256, &h.Prerelease, &h.CatalogOrigin, &h.ExpectedSHA256); err != nil {
+			&h.Size, &completed, &h.Verified, &h.UpdatedAt, &h.SHA256, &h.DigestSource, &h.FinalSHA256, &h.Prerelease, &h.CatalogOrigin, &h.ExpectedSHA256, &h.OriginalName, &h.OriginalURL, &h.ContentURI, &h.DisplayName, &h.TargetOS, &h.TargetArch, &h.TargetVariant); err != nil {
 			return err
 		}
 		for entries[i].ID < id {

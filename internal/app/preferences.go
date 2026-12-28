@@ -11,6 +11,7 @@ import (
 
 	"github.com/lifei6671/github-downloader/internal/library"
 	"github.com/lifei6671/github-downloader/internal/network"
+	"github.com/lifei6671/github-downloader/internal/store"
 )
 
 type Workspace struct {
@@ -36,7 +37,14 @@ type Preferences struct {
 func Defaults() Preferences {
 	return Preferences{Recommendations: true, Theme: themeSystem, Language: languageChinese, Mapping: true, RefreshMinutes: DefaultRefreshMinutes, MaxActive: DefaultMaxActive, Library: library.Schedule{Auto: true, CheckHours: DefaultCheckHours, MetadataDays: DefaultMetadataDays}, Relays: network.DefaultRelays(), AssetOrder: network.DefaultAssetOrder()}
 }
-func (p Preferences) valid() bool {
+func (p Preferences) valid(mobile bool) bool {
+	if mobile {
+		if p.MaxActive < MobileSingle || p.MaxActive > DefaultMaxActive {
+			return false
+		}
+	} else if !slices.Contains([]int{UnlimitedActive, MinActive, DefaultMaxActive}, p.MaxActive) {
+		return false
+	}
 	if !p.AssetOrder.Valid() {
 		return false
 	}
@@ -47,17 +55,17 @@ func (p Preferences) valid() bool {
 		(p.Language == languageChinese || p.Language == languageEnglish) &&
 		(p.Directory == emptyString || filepath.IsAbs(p.Directory)) &&
 		slices.Contains([]int{ManualRefresh, DefaultRefreshMinutes, HourlyRefreshMinutes, SlowRefreshMinutes}, p.RefreshMinutes) &&
-		slices.Contains([]int{UnlimitedActive, MinActive, DefaultMaxActive}, p.MaxActive) &&
 		(p.MaxBytesPerSecond == UnlimitedBandwidth || p.MaxBytesPerSecond >= MinBandwidth) &&
 		slices.Contains([]int{FastCheckHours, DefaultCheckHours, SlowCheckHours}, p.Library.CheckHours) &&
 		slices.Contains([]int{FastMetadataDays, DefaultMetadataDays, SlowMetadataDays}, p.Library.MetadataDays)
 }
 
 type preferences struct {
-	mu           sync.RWMutex
-	value        storedPreferences
-	baseline     bool
-	marketChecks map[context.Context]context.CancelCauseFunc
+	mobileGeneration uint64
+	mu               sync.RWMutex
+	value            storedPreferences
+	baseline         bool
+	marketChecks     map[context.Context]context.CancelCauseFunc
 }
 
 // Keep the channel boundary in the same write as the preference. UI drafts
@@ -86,6 +94,9 @@ func (a *App) load(ctx context.Context) error {
 		DoHProvider  string
 		DoHProviders *network.DoHSelection
 	}{storedPreferences: storedPreferences{Preferences: Defaults()}}
+	if a.mobile {
+		saved.MaxActive = MinActive
+	}
 	if err := a.Store.Get(ctx, preferencesKey, &saved); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -103,7 +114,7 @@ func (a *App) load(ctx context.Context) error {
 			p.DoHProviders[firstIndex] = true
 		}
 	}
-	if !p.valid() {
+	if !p.valid(a.mobile) {
 		return errors.New(errMsgInvalidSavedPreferences)
 	}
 	saved.Preferences = p
@@ -111,11 +122,23 @@ func (a *App) load(ctx context.Context) error {
 	return nil
 }
 
-func (a *App) Save(ctx context.Context, p Preferences) error {
+const MobileWiFiKey = "android.wifi"
+
+type MobileSettings struct {
+	WiFi, Fallback bool
+	Policy         store.MobilePolicy
+}
+
+func (a *App) Save(ctx context.Context, p Preferences) error { return a.savePreferences(ctx, p, nil) }
+func (a *App) SaveMobile(ctx context.Context, p Preferences, options MobileSettings) error {
+	return a.savePreferences(ctx, p, &options)
+}
+
+func (a *App) savePreferences(ctx context.Context, p Preferences, mobile *MobileSettings) error {
 	if !p.RestoreWorkspace {
 		p.Workspace = Workspace{}
 	}
-	if !p.valid() {
+	if !p.valid(a.mobile) {
 		return errors.New(errMsgInvalidPreferences)
 	}
 	a.prefs.mu.Lock()
@@ -125,9 +148,27 @@ func (a *App) Save(ctx context.Context, p Preferences) error {
 	if p.Library.IncludePrereleases && !a.prefs.value.Library.IncludePrereleases {
 		saved.PreviewEnabledAt = time.Now().UTC()
 	}
-	err := a.Store.Put(ctx, preferencesKey, saved)
+	reset := p.Library.IncludePrereleases != a.prefs.value.Library.IncludePrereleases
+	var err error
+	if reset || mobile != nil {
+		values := map[string]any{preferencesKey: saved}
+		if mobile != nil {
+			values[MobileWiFiKey] = mobile.WiFi
+			values[store.MobilePolicyKey] = mobile.Policy
+			values[fallbackSettingsKey] = mobile.Fallback
+		}
+		err = a.Store.SavePreferences(ctx, values, reset)
+	} else {
+		err = a.Store.Put(ctx, preferencesKey, saved)
+	}
 	if err == nil {
+		if mobile != nil && !mobile.Fallback {
+			a.Network.SetFallbackEnabled(false)
+		}
 		a.apply(saved)
+		if mobile != nil && mobile.Fallback {
+			a.Network.SetFallbackEnabled(!a.prefs.baseline)
+		}
 		if stopMarket {
 			for _, cancel := range a.prefs.marketChecks {
 				cancel(ErrMarketDisabled)
@@ -146,6 +187,9 @@ func (a *App) Save(ctx context.Context, p Preferences) error {
 
 func (a *App) apply(p storedPreferences) {
 	old := a.prefs.value
+	if old.Library != p.Library || old.Recommendations != p.Recommendations {
+		a.prefs.mobileGeneration++
+	}
 	a.Network.SetMappingEnabled(p.Mapping && !a.prefs.baseline)
 	if !slices.Equal(old.Relays, p.Relays) {
 		a.Network.SetRelayChoices(p.Relays)
@@ -227,6 +271,7 @@ const (
 	FastMetadataDays      = 3
 	HourlyRefreshMinutes  = 60
 	ManualRefresh         = 0
+	MobileSingle          = 1
 	MinActive             = 2
 	MinBandwidth          = 1024
 	SlowCheckHours        = 24

@@ -29,10 +29,10 @@ const (
  ORDER BY completed_at DESC,task_id LIMIT 1)`
 	sqlCheckPath      = ` WHERE e.repo=(SELECT repo FROM active_library_entries WHERE id=?)`
 	sqlLibraryHistory = `SELECT e.id,h.task_id,h.path,h.tag,h.source,h.asset_id,h.release_id,
-		h.size,h.completed_at,h.verified,h.updated_at,h.sha256,h.digest_source,h.final_sha256,h.prerelease,h.catalog_origin,h.expected_sha256
+		h.size,h.completed_at,h.verified,h.updated_at,h.sha256,h.digest_source,h.final_sha256,h.prerelease,h.catalog_origin,h.expected_sha256,h.original_name,h.original_url,h.content_uri,h.display_name,h.target_os,h.target_arch,h.target_variant
 	FROM active_library_entries e JOIN download_history h ON h.entry_id=e.id
 	ORDER BY e.id,h.completed_at DESC,h.task_id`
-	sqlLibraryPaths         = `SELECT h.path FROM active_library_entries e JOIN download_history h ON h.entry_id=e.id`
+	sqlLibraryPaths         = `SELECT h.path FROM active_library_entries e JOIN download_history h ON h.entry_id=e.id WHERE h.content_uri=''`
 	sqlRepositoryIdentities = `SELECT repository_id,repo FROM active_library_entries ORDER BY id`
 	sqlKnownRepository      = `SELECT EXISTS(
 		SELECT 1 FROM active_library_entries WHERE repository_id=? AND repository_id>0 AND repo=?
@@ -74,8 +74,8 @@ const (
 	FROM library_entries AS src WHERE src.id=? AND dst.id=?`
 	sqlRecordDownloadInsertDownloadHistory = `INSERT INTO download_history(
 		task_id,entry_id,completed_at,path,tag,release_id,asset_id,size,source,verified,
-		updated_at,sha256,digest_source,final_sha256,prerelease,catalog_origin,expected_sha256)
-	VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+		updated_at,sha256,digest_source,final_sha256,prerelease,catalog_origin,expected_sha256,original_name,original_url,content_uri,display_name,target_os,target_arch,target_variant)
+	VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
 	sqlRecordDownloadSelectDownloadHistory = `SELECT EXISTS(SELECT 1 FROM download_history WHERE task_id=?)`
 	sqlRecordDownloadUpdateLibraryEntries  = `UPDATE library_entries SET removed_at=-9223372036854775808,tracking=1,added_at=?
 	WHERE id=? AND removed_at<>-9223372036854775808 AND removed_at<?`
@@ -109,11 +109,16 @@ const (
 
 // store.go
 const (
+	sqlForgetTask         = `DELETE FROM tasks WHERE id=?1 AND payload=?2 AND NOT EXISTS (SELECT 1 FROM download_history WHERE task_id=?1)`
 	sqlClearCanceledTasks = `DELETE FROM tasks WHERE id IN (SELECT value FROM json_each(?))
 		AND lower(json_extract(CAST(payload AS TEXT),'$.State'))=? RETURNING id`
 	sqlClearIndexedTasksDeleteTasks = `DELETE FROM tasks WHERE id=?1 AND EXISTS (
 		SELECT 1 FROM download_history h JOIN library_entries e ON e.id=h.entry_id
-		WHERE h.task_id=?1 AND h.path=?2 AND h.path<>''
+		WHERE h.task_id=?1 AND h.content_uri=?10
+		  AND ((?10='' AND h.path=?2 AND h.path<>'') OR
+		       (?10<>'' AND ?8<>'' AND ?9<>'' AND ?11<>'' AND h.display_name=?11 AND h.original_name=?8
+		        AND h.original_url=?9 AND h.final_sha256=?7 AND h.completed_at=?6 AND h.size=?12
+            AND h.target_os=?13 AND h.target_arch=?14 AND h.target_variant=?15))
 		  AND (?3=0 OR e.repository_id IN (0,?3))
 		  AND (?4=0 OR h.release_id IN (0,?4))
 		  AND (?5=0 OR h.asset_id IN (0,?5))

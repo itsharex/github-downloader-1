@@ -1,0 +1,325 @@
+<!DOCTYPE html><html lang="zh-CN"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>我的应用 · 液态玻璃 — GitTrove</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            cobalt: {
+              DEFAULT: '#004BC3',
+              bright: '#1D63ED',
+              tint: '#EBF2FF',
+              ink: '#003A9B',
+            },
+            ink: {
+              DEFAULT: '#12151C',
+              muted: '#495264',
+              subtle: '#586174',
+            },
+            frame: '#E8EDF7'
+          },
+          fontFamily: {
+            sans: ['"Noto Sans SC"', 'system-ui', 'sans-serif'],
+            mono: ['"Spline Sans Mono"', 'monospace'],
+          }
+        }
+      }
+    };
+  </script>
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Spline+Sans+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+  <link href="https://cdn.jsdelivr.net/npm/remixicon@4.5.0/fonts/remixicon.css" rel="stylesheet">
+  <style>
+    [hidden] { display: none !important; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    .ambient-canvas {
+      background-color: #F7F9FC;
+      background-image:
+        radial-gradient(circle at 14% 10%, rgba(218, 232, 255, 0.56) 0%, rgba(218, 232, 255, 0) 48%),
+        radial-gradient(circle at 86% 16%, rgba(233, 228, 253, 0.46) 0%, rgba(233, 228, 253, 0) 44%),
+        radial-gradient(circle at 80% 78%, rgba(220, 235, 255, 0.42) 0%, rgba(220, 235, 255, 0) 48%),
+        radial-gradient(circle at 16% 86%, rgba(235, 231, 252, 0.38) 0%, rgba(235, 231, 252, 0) 46%),
+        linear-gradient(180deg, #FAFBFD 0%, #F5F8FE 50%, #F7F6FC 100%);
+    }
+    .glass-light {
+      background: linear-gradient(155deg, rgba(255, 255, 255, 0.74) 0%, rgba(255, 255, 255, 0.56) 100%);
+      border: 1px solid rgba(255, 255, 255, 0.92);
+      box-shadow:
+        0 6px 18px -10px rgba(20, 42, 95, 0.07),
+        0 1px 2px rgba(20, 42, 95, 0.025),
+        inset 0 1px 0 rgba(255, 255, 255, 0.98);
+    }
+    .glass-strong {
+      background: linear-gradient(165deg, rgba(255, 255, 255, 0.72) 0%, rgba(246, 249, 255, 0.58) 100%);
+      -webkit-backdrop-filter: blur(24px) saturate(175%);
+      backdrop-filter: blur(24px) saturate(175%);
+      border: 1px solid rgba(255, 255, 255, 0.88);
+      box-shadow:
+        0 8px 22px -10px rgba(18, 40, 95, 0.10),
+        0 2px 6px -2px rgba(18, 40, 95, 0.04),
+        inset 0 1px 0 rgba(255, 255, 255, 0.98),
+        inset 0 -1px 0 rgba(255, 255, 255, 0.55);
+    }
+    .glass-pill-active {
+      background: linear-gradient(180deg, rgba(29, 99, 237, 0.13) 0%, rgba(0, 75, 195, 0.09) 100%);
+      border: 1px solid rgba(0, 75, 195, 0.12);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.75);
+    }
+    @media (prefers-reduced-transparency: reduce) {
+      .glass-light, .glass-strong {
+        background: rgba(255, 255, 255, 0.96);
+        -webkit-backdrop-filter: none;
+        backdrop-filter: none;
+      }
+    }
+  </style>
+</head>
+<body class="bg-frame text-ink font-sans antialiased">
+  <div class="h-[884px] max-w-md mx-auto ambient-canvas flex flex-col relative overflow-hidden" data-stitch-vh="h-[884px]===h-screen">
+    <!-- Android Status Bar -->
+    <div class="h-7 px-4 flex items-center justify-between text-ink-muted shrink-0">
+      <span class="font-medium text-[12px] tabular-nums">9:41</span>
+      <div class="flex items-center gap-1.5 text-[13px]">
+        <i class="ri-bar-chart-2-fill" aria-hidden="true"></i>
+        <i class="ri-wifi-line" aria-hidden="true"></i>
+        <i class="ri-battery-fill" aria-hidden="true"></i>
+      </div>
+    </div>
+
+    <!-- Streamlined Transparent Header -->
+    <header class="px-4 pt-2 pb-2.5 shrink-0 z-20 flex items-center justify-between">
+      <div class="flex items-center gap-2">
+        <h1 class="text-[20px] font-bold tracking-tight text-ink">我的应用</h1>
+        <span class="px-2 py-0.5 rounded-full bg-white/75 border border-white/90 text-[11px] font-medium text-ink-muted tabular-nums">4</span>
+      </div>
+      <button type="button" onclick="checkUpdates(this)" class="h-8 px-3 rounded-full bg-cobalt-tint/90 text-cobalt-ink text-[12px] font-semibold inline-flex items-center gap-1.5 hover:bg-cobalt hover:text-white transition-colors">
+        <i class="ri-refresh-line text-[14px]" aria-hidden="true"></i>
+        <span>检查更新</span>
+      </button>
+    </header>
+
+    <!-- Filter Chips -->
+    <div class="px-4 pb-2.5 shrink-0 flex items-center gap-1.5">
+      <button type="button" onclick="filterApps(this, &#39;all&#39;)" aria-pressed="true" class="filter-chip h-8 px-3 rounded-lg bg-cobalt/10 border border-cobalt/15 text-cobalt-ink text-[12.5px] font-semibold transition-colors">全部</button>
+      <button type="button" onclick="filterApps(this, &#39;update&#39;)" aria-pressed="false" class="filter-chip h-8 px-3 rounded-lg text-ink-muted text-[12.5px] font-medium hover:bg-white/60 transition-colors">有新版本 (2)</button>
+      <button type="button" onclick="filterApps(this, &#39;pinned&#39;)" aria-pressed="false" class="filter-chip h-8 px-3 rounded-lg text-ink-muted text-[12.5px] font-medium hover:bg-white/60 transition-colors">已置顶</button>
+    </div>
+
+    <!-- Scrollable Single-Column Management List -->
+    <main class="flex-1 overflow-y-auto no-scrollbar px-4 pb-28 flex flex-col gap-3">
+      <!-- 1. Pinned + New Version: Breezy Weather -->
+      <article data-update="true" data-pinned="true" class="rounded-2xl glass-light p-3.5 flex flex-col gap-2.5">
+        <div class="flex items-center gap-3">
+          <a href="../app-detail/overview-light.html?from=my-apps" class="shrink-0">
+            <svg class="w-12 h-12 rounded-xl shadow-xs" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+              <rect width="48" height="48" rx="12" fill="#3B82F6"></rect>
+              <circle cx="31" cy="17" r="7" fill="#FBBF24"></circle>
+              <path d="M14 33h19a6 6 0 0 0 1-11.9A8.5 8.5 0 0 0 17.5 20a6.5 6.5 0 0 0-3.5 13Z" fill="#FFFFFF"></path>
+            </svg>
+          </a>
+          <div class="flex-1 min-w-0">
+            <div class="flex items-center gap-1.5">
+              <a href="../app-detail/overview-light.html?from=my-apps" class="text-[15px] font-semibold text-ink truncate">Breezy Weather</a>
+              <span class="shrink-0 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-amber-500/12 text-amber-800 text-[10.5px] font-semibold">
+                <i class="ri-pushpin-fill text-[10px]" aria-hidden="true"></i>置顶
+              </span>
+            </div>
+            <p class="text-[12px] text-ink-subtle font-mono truncate mt-0.5">breezy-weather/breezy-weather</p>
+            <div class="flex flex-wrap items-center gap-x-2 gap-y-1 mt-1.5 text-[11.5px]">
+              <span class="text-ink-muted font-mono tabular-nums">最近下载 v5.2.8</span>
+              <i class="ri-arrow-right-line text-ink-subtle text-[11px]" aria-hidden="true"></i>
+              <span class="px-1.5 py-0.5 rounded-md bg-cobalt-tint/90 text-cobalt-ink font-mono font-medium tabular-nums">可下载新版 v5.2.9</span>
+            </div>
+          </div>
+          <button type="button" onclick="togglePin(this)" aria-label="取消置顶" aria-pressed="true" class="w-8 h-8 -mr-1 -mt-1 rounded-full flex items-center justify-center text-amber-700 hover:bg-white/70 transition-colors shrink-0">
+            <i class="ri-pushpin-fill text-[16px]" aria-hidden="true"></i>
+          </button>
+        </div>
+        <div class="flex items-center justify-between gap-2 pt-2 border-t border-slate-200/50">
+          <span class="text-[11.5px] text-ink-subtle">2 小时前发现新发行版</span>
+          <div class="flex items-center gap-2">
+            <a href="../app-detail/version-history-light.html?from=my-apps" class="h-8 px-2.5 rounded-lg text-ink-muted text-[12px] font-medium hover:bg-white/70 inline-flex items-center">历史版本</a>
+            <a href="../app-detail/apk-selector-light.html" class="h-8 px-3 rounded-lg bg-cobalt-tint/90 text-cobalt-ink text-[12px] font-semibold inline-flex items-center gap-1 hover:bg-cobalt hover:text-white transition-colors">
+              <i class="ri-download-2-line text-[13px]" aria-hidden="true"></i>
+              <span>选择安装包</span>
+            </a>
+          </div>
+        </div>
+      </article>
+
+      <!-- 2. New Version: NewPipe -->
+      <article data-update="true" data-pinned="false" class="rounded-2xl glass-light p-3.5 flex flex-col gap-2.5">
+        <div class="flex items-center gap-3">
+          <a href="../app-detail/overview-light.html?from=my-apps" class="shrink-0">
+            <svg class="w-12 h-12 rounded-xl shadow-xs" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+              <rect width="48" height="48" rx="12" fill="#DC2626"></rect>
+              <circle cx="24" cy="24" r="13" stroke="#FFFFFF" stroke-width="2.5"></circle>
+              <path d="M21 18.5v11l9.5-5.5-9.5-5.5Z" fill="#FFFFFF"></path>
+            </svg>
+          </a>
+          <div class="flex-1 min-w-0">
+            <a href="../app-detail/overview-light.html?from=my-apps" class="text-[15px] font-semibold text-ink truncate block">NewPipe</a>
+            <p class="text-[12px] text-ink-subtle font-mono truncate mt-0.5">TeamNewPipe/NewPipe</p>
+            <div class="flex flex-wrap items-center gap-x-2 gap-y-1 mt-1.5 text-[11.5px]">
+              <span class="text-ink-muted font-mono tabular-nums">最近下载 v0.27.3</span>
+              <i class="ri-arrow-right-line text-ink-subtle text-[11px]" aria-hidden="true"></i>
+              <span class="px-1.5 py-0.5 rounded-md bg-cobalt-tint/90 text-cobalt-ink font-mono font-medium tabular-nums">可下载新版 v0.27.4</span>
+            </div>
+          </div>
+          <button type="button" onclick="togglePin(this)" aria-label="置顶应用" aria-pressed="false" class="w-8 h-8 -mr-1 -mt-1 rounded-full flex items-center justify-center text-ink-subtle hover:text-ink hover:bg-white/70 transition-colors shrink-0">
+            <i class="ri-pushpin-line text-[16px]" aria-hidden="true"></i>
+          </button>
+        </div>
+        <div class="flex items-center justify-between gap-2 pt-2 border-t border-slate-200/50">
+          <span class="text-[11.5px] text-ink-subtle">昨天发布 · 唯一通用安装包</span>
+          <a href="../downloads/task-detail-light.html" class="h-8 px-3 rounded-lg bg-cobalt-tint/90 text-cobalt-ink text-[12px] font-semibold inline-flex items-center gap-1 hover:bg-cobalt hover:text-white transition-colors">
+            <i class="ri-download-2-line text-[13px]" aria-hidden="true"></i>
+            <span>下载新版</span>
+          </a>
+        </div>
+      </article>
+
+      <!-- 3. Up-to-date: Termux -->
+      <article data-update="false" data-pinned="false" class="rounded-2xl glass-light p-3.5 flex flex-col gap-2.5">
+        <div class="flex items-center gap-3">
+          <a href="../app-detail/overview-light.html?from=my-apps" class="shrink-0">
+            <svg class="w-12 h-12 rounded-xl shadow-xs" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+              <rect width="48" height="48" rx="12" fill="#18181B"></rect>
+              <path d="M14 18l7 6-7 6" stroke="#FFFFFF" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"></path>
+              <path d="M24 30h10" stroke="#FFFFFF" stroke-width="2.8" stroke-linecap="round"></path>
+            </svg>
+          </a>
+          <div class="flex-1 min-w-0">
+            <a href="../app-detail/overview-light.html?from=my-apps" class="text-[15px] font-semibold text-ink truncate block">Termux</a>
+            <p class="text-[12px] text-ink-subtle font-mono truncate mt-0.5">termux/termux-app</p>
+            <div class="flex flex-wrap items-center gap-x-2 gap-y-1 mt-1.5 text-[11.5px]">
+              <span class="px-1.5 py-0.5 rounded-md bg-emerald-500/12 text-emerald-800 font-medium">已是最新</span>
+              <span class="text-ink-muted font-mono tabular-nums">最近下载 v0.118.1</span>
+            </div>
+          </div>
+          <button type="button" onclick="togglePin(this)" aria-label="置顶应用" aria-pressed="false" class="w-8 h-8 -mr-1 -mt-1 rounded-full flex items-center justify-center text-ink-subtle hover:text-ink hover:bg-white/70 transition-colors shrink-0">
+            <i class="ri-pushpin-line text-[16px]" aria-hidden="true"></i>
+          </button>
+        </div>
+        <div class="flex items-center justify-between gap-2 pt-2 border-t border-slate-200/50">
+          <span class="text-[11.5px] text-ink-subtle">arm64-v8a · 已保存本地</span>
+          <a href="../app-detail/apk-selector-light.html" class="h-8 px-3 rounded-lg bg-cobalt-tint/90 text-cobalt-ink text-[12px] font-semibold inline-flex items-center gap-1 hover:bg-cobalt hover:text-white transition-colors">
+            <i class="ri-download-2-line text-[13px]" aria-hidden="true"></i>
+            <span>重新下载</span>
+          </a>
+        </div>
+      </article>
+
+      <!-- 4. Tracked (Not yet downloaded): LocalSend -->
+      <article data-update="false" data-pinned="false" class="rounded-2xl glass-light p-3.5 flex flex-col gap-2.5">
+        <div class="flex items-center gap-3">
+          <a href="../app-detail/overview-light.html?from=my-apps" class="shrink-0">
+            <svg class="w-12 h-12 rounded-xl shadow-xs" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+              <rect width="48" height="48" rx="12" fill="#0F766E"></rect>
+              <circle cx="24" cy="24" r="14" stroke="#99F6E4" stroke-width="2" stroke-opacity="0.5"></circle>
+              <circle cx="24" cy="24" r="8" stroke="#99F6E4" stroke-width="2"></circle>
+              <path d="M24 17l7 7-7 7-7-7 7-7Z" fill="#FFFFFF"></path>
+            </svg>
+          </a>
+          <div class="flex-1 min-w-0">
+            <a href="../app-detail/overview-light.html?from=my-apps" class="text-[15px] font-semibold text-ink truncate block">LocalSend</a>
+            <p class="text-[12px] text-ink-subtle font-mono truncate mt-0.5">localsend/localsend</p>
+            <div class="flex flex-wrap items-center gap-x-2 gap-y-1 mt-1.5 text-[11.5px]">
+              <span class="text-ink-subtle">未下载</span>
+              <span class="text-ink-muted font-mono tabular-nums">最新 v1.16.1</span>
+            </div>
+          </div>
+          <button type="button" onclick="togglePin(this)" aria-label="置顶应用" aria-pressed="false" class="w-8 h-8 -mr-1 -mt-1 rounded-full flex items-center justify-center text-ink-subtle hover:text-ink hover:bg-white/70 transition-colors shrink-0">
+            <i class="ri-pushpin-line text-[16px]" aria-hidden="true"></i>
+          </button>
+        </div>
+        <div class="flex items-center justify-between gap-2 pt-2 border-t border-slate-200/50">
+          <span class="text-[11.5px] text-ink-subtle">4 天前更新 · 38.4 MB</span>
+          <a href="../app-detail/overview-light.html?from=my-apps" class="h-8 px-3 rounded-lg bg-cobalt-tint/90 text-cobalt-ink text-[12px] font-semibold inline-flex items-center gap-1 hover:bg-cobalt hover:text-white transition-colors">
+            <i class="ri-download-2-line text-[13px]" aria-hidden="true"></i>
+            <span>下载</span>
+          </a>
+        </div>
+      </article>
+    </main>
+
+    <!-- Split Liquid Glass Bottom Navigation -->
+    <nav aria-label="全局导航" class="fixed bottom-0 left-0 right-0 max-w-md mx-auto z-30 px-4 pb-1.5 pointer-events-none">
+      <div class="flex items-center gap-2.5">
+        <div class="pointer-events-auto flex-1 rounded-full glass-strong p-1 grid grid-cols-4 gap-0.5">
+          <a href="../app-store/home-light.html" class="h-12 rounded-full text-ink-muted hover:text-ink hover:bg-white/40 flex flex-col items-center justify-center gap-0.5 transition-colors">
+            <i class="ri-store-2-line text-[17px]" aria-hidden="true"></i>
+            <span class="text-[10.5px] font-medium whitespace-nowrap">应用商城</span>
+          </a>
+          <a href="../search/home-light.html" class="h-12 rounded-full text-ink-muted hover:text-ink hover:bg-white/40 flex flex-col items-center justify-center gap-0.5 transition-colors">
+            <i class="ri-search-2-line text-[17px]" aria-hidden="true"></i>
+            <span class="text-[10.5px] font-medium whitespace-nowrap">搜索</span>
+          </a>
+          <a href="list-light.html" aria-current="page" class="h-12 rounded-full glass-pill-active text-cobalt flex flex-col items-center justify-center gap-0.5">
+            <i class="ri-apps-2-fill text-[17px]" aria-hidden="true"></i>
+            <span class="text-[10.5px] font-semibold whitespace-nowrap">我的应用</span>
+          </a>
+          <a href="../downloads/manager-light.html" class="h-12 rounded-full text-ink-muted hover:text-ink hover:bg-white/40 flex flex-col items-center justify-center gap-0.5 transition-colors">
+            <span class="relative inline-flex">
+              <i class="ri-download-2-line text-[17px]" aria-hidden="true"></i>
+              <span class="absolute -top-0.5 -right-2.5 min-w-4 h-4 px-1 rounded-full bg-cobalt text-white text-[10px] leading-4 text-center tabular-nums font-semibold">1</span>
+            </span>
+            <span class="text-[10.5px] font-medium whitespace-nowrap">下载</span>
+          </a>
+        </div>
+        <a href="../settings/general-light.html" aria-label="设置" class="pointer-events-auto w-[60px] h-[60px] shrink-0 rounded-full glass-strong text-ink-muted hover:text-cobalt flex flex-col items-center justify-center gap-0.5 transition-colors">
+          <i class="ri-settings-4-line text-[19px]" aria-hidden="true"></i>
+          <span class="text-[10.5px] font-medium leading-none">设置</span>
+        </a>
+      </div>
+      <div class="h-4 flex items-center justify-center">
+        <div class="w-28 h-1 rounded-full bg-slate-400/50"></div>
+      </div>
+    </nav>
+  </div>
+
+  <script>
+    function filterApps(btn, mode) {
+      document.querySelectorAll('.filter-chip').forEach(b => {
+        b.setAttribute('aria-pressed', 'false');
+        b.className = 'filter-chip h-8 px-3 rounded-lg text-ink-muted text-[12.5px] font-medium hover:bg-white/60 transition-colors';
+      });
+      btn.setAttribute('aria-pressed', 'true');
+      btn.className = 'filter-chip h-8 px-3 rounded-lg bg-cobalt/10 border border-cobalt/15 text-cobalt-ink text-[12.5px] font-semibold transition-colors';
+
+      document.querySelectorAll('main article').forEach(card => {
+        if (mode === 'all') card.hidden = false;
+        else if (mode === 'update') card.hidden = card.dataset.update !== 'true';
+        else if (mode === 'pinned') card.hidden = card.dataset.pinned !== 'true';
+      });
+    }
+
+    function togglePin(btn) {
+      const card = btn.closest('article');
+      const pinned = btn.getAttribute('aria-pressed') === 'true';
+      btn.setAttribute('aria-pressed', String(!pinned));
+      card.dataset.pinned = String(!pinned);
+      if (!pinned) {
+        btn.className = 'w-8 h-8 -mr-1 -mt-1 rounded-full flex items-center justify-center text-amber-700 hover:bg-white/70 transition-colors shrink-0';
+        btn.innerHTML = '<i class="ri-pushpin-fill text-[16px]" aria-hidden="true"></i>';
+        btn.setAttribute('aria-label', '取消置顶');
+      } else {
+        btn.className = 'w-8 h-8 -mr-1 -mt-1 rounded-full flex items-center justify-center text-ink-subtle hover:text-ink hover:bg-white/70 transition-colors shrink-0';
+        btn.innerHTML = '<i class="ri-pushpin-line text-[16px]" aria-hidden="true"></i>';
+        btn.setAttribute('aria-label', '置顶应用');
+      }
+    }
+
+    function checkUpdates(btn) {
+      const icon = btn.querySelector('i');
+      icon.classList.add('animate-spin');
+      setTimeout(() => icon.classList.remove('animate-spin'), 900);
+    }
+  </script>
+
+
+</body></html>

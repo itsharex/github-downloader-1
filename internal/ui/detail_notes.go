@@ -169,12 +169,7 @@ func (v *desktopShell) notesTranslation(target readme.Target, body string, trans
 			busy.Set(true)
 			svc, e := v.app.Introductions, engine.Peek()
 			v.background(func() {
-				doc := notesProse(body)
-				result, err := svc.TranslateRelease(ctx, target, e, doc.text)
-				var out string
-				if err == nil {
-					out = renderIntroPieces(doc.pieces, result)
-				}
+				out, err := translateNotes(ctx, svc, target, e, body)
 				v.post(func() {
 					if ctx.Err() != nil {
 						return
@@ -190,4 +185,13 @@ func (v *desktopShell) notesTranslation(target readme.Target, body string, trans
 			})
 		})
 	})
+}
+
+func translateNotes(ctx context.Context, svc *readme.Service, target readme.Target, engine network.Translator, body string) (string, error) {
+	doc := notesProse(body)
+	result, err := svc.TranslateRelease(ctx, target, engine, doc.text)
+	if err != nil {
+		return emptyString, err
+	}
+	return renderIntroPieces(doc.pieces, result), nil
 }

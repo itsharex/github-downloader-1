@@ -71,7 +71,7 @@ const (
 
 func TestReadmeRelativeLinkFragment(t *testing.T) {
 	var opened string
-	p := &introPage{v: &desktopShell{openPolicy: func(url string) { opened = url }}}
+	p := &introPage{host: introHost{open: func(url string) { opened = url }}}
 	b := readme.Book{Target: readme.Target{Repo: introSampleRepo}, Ref: introSampleRef, Path: introSampleName}
 	if p.open(b, introGuideAnchor) || opened != emptyString {
 		t.Fatal(opened)
@@ -738,6 +738,16 @@ const (
 	introEngineLabel     = "Engine"
 	introExpectedMeasure = 838
 )
+
+func TestReadmeStandaloneBreakAfterHeading(t *testing.T) {
+	const header = "<h1>Weather</h1>\n<br />\n<p>Browser</p>"
+	doc := parseIntro(readme.Book{Path: introSampleName, Text: header})
+	for _, result := range []readme.Translation{nil, {introBrowser: introSamplePayload}} {
+		if out := doc.render(result).text; strings.Contains(out, introLineBreak) || !strings.Contains(out, introMarker) {
+			t.Fatal(out)
+		}
+	}
+}
 
 func TestReadmeComparisonTable(t *testing.T) {
 	doc := parseIntro(readme.Book{Path: introSampleName, Text: introCompareTable})

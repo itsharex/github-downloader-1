@@ -20,16 +20,19 @@ const ReleasesPageSize = 20
 const releaseTimeout = 8 * time.Second
 
 type Repository struct {
-	ID            int64     `json:"id"`
-	FullName      string    `json:"full_name"`
-	Description   string    `json:"description"`
-	Language      string    `json:"language"`
-	DefaultBranch string    `json:"default_branch"`
-	Stars         *int64    `json:"stargazers_count"`
-	Archived      bool      `json:"archived"`
-	ETag          string    `json:"etag,omitempty"`
-	LastModified  string    `json:"last_modified,omitempty"`
-	FetchedAt     time.Time `json:"fetched_at"`
+	ID            int64  `json:"id"`
+	FullName      string `json:"full_name"`
+	Description   string `json:"description"`
+	Language      string `json:"language"`
+	DefaultBranch string `json:"default_branch"`
+	Stars         *int64 `json:"stargazers_count"`
+	License       struct {
+		SPDX string `json:"spdx_id"`
+	} `json:"license,omitzero"`
+	Archived     bool      `json:"archived"`
+	ETag         string    `json:"etag,omitempty"`
+	LastModified string    `json:"last_modified,omitempty"`
+	FetchedAt    time.Time `json:"fetched_at"`
 }
 
 func validRepo(owner, repo string) bool {
@@ -59,6 +62,7 @@ func CatalogRelease(r Release) (Release, error) {
 	return r, validateReleaseContent(&r, Query{Owner: r.Owner, Repo: r.Repo, Tag: r.Tag}, false)
 }
 func validateRelease(r *Release, q Query) error {
+	r.AssetsScanned = false // Never trust cache provenance from a response.
 	if err := validateReleaseContent(r, q, false); err != nil {
 		return err
 	}

@@ -34,6 +34,12 @@ type Check struct {
 	Reused                        bool
 }
 
+// Reachable describes only HTTPS connectivity. CDN roots have no document.
+func (c Check) Reachable() bool {
+	root := c.Host == releaseAssetsHost || c.Host == objectsHost || c.Host == ArchiveHost
+	return c.Error == emptyString && (c.Status >= http.StatusOK && c.Status < http.StatusBadRequest || root && c.Status == http.StatusNotFound)
+}
+
 // Dial and trace hooks can complete after request cancellation. Publish a
 // snapshot under the lock rather than exposing their live state.
 type endpointProbe struct {

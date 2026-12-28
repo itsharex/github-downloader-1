@@ -1,0 +1,214 @@
+<!DOCTYPE html><html lang="zh-CN"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>搜索 · 输入焦点与键盘态（液态玻璃）— GitTrove</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            cobalt: {
+              DEFAULT: '#004BC3',
+              bright: '#1D63ED',
+              tint: '#EBF2FF',
+              ink: '#003A9B',
+            },
+            ink: {
+              DEFAULT: '#12151C',
+              muted: '#495264',
+              subtle: '#586174',
+            },
+            frame: '#E8EDF7',
+          },
+          fontFamily: {
+            sans: ['"Noto Sans SC"', 'system-ui', 'sans-serif'],
+            mono: ['"Spline Sans Mono"', 'monospace'],
+          }
+        }
+      }
+    };
+  </script>
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Spline+Sans+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+  <link href="https://cdn.jsdelivr.net/npm/remixicon@4.5.0/fonts/remixicon.css" rel="stylesheet">
+  <style>
+    [hidden] { display: none !important; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+    .ambient-canvas {
+      background-color: #F7F9FC;
+      background-image:
+        radial-gradient(circle at 14% 10%, rgba(218, 232, 255, 0.56) 0%, rgba(218, 232, 255, 0) 48%),
+        radial-gradient(circle at 86% 16%, rgba(233, 228, 253, 0.46) 0%, rgba(233, 228, 253, 0) 44%),
+        radial-gradient(circle at 80% 78%, rgba(220, 235, 255, 0.42) 0%, rgba(220, 235, 255, 0) 48%),
+        linear-gradient(180deg, #FAFBFD 0%, #F5F8FE 50%, #F7F6FC 100%);
+    }
+
+    .glass-light {
+      background: linear-gradient(155deg, rgba(255, 255, 255, 0.74) 0%, rgba(255, 255, 255, 0.56) 100%);
+      border: 1px solid rgba(255, 255, 255, 0.92);
+      box-shadow: 0 6px 18px -10px rgba(20, 42, 95, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.98);
+    }
+
+    .glass-focused {
+      background: rgba(255, 255, 255, 0.86);
+      -webkit-backdrop-filter: blur(16px) saturate(150%);
+      backdrop-filter: blur(16px) saturate(150%);
+      border: 1.5px solid rgba(0, 75, 195, 0.48);
+      box-shadow: 0 4px 14px -4px rgba(0, 75, 195, 0.14);
+    }
+
+    @keyframes blink-caret {
+      0%, 49% { opacity: 1; }
+      50%, 100% { opacity: 0; }
+    }
+    .caret-blink { animation: blink-caret 1s infinite; }
+  </style>
+</head>
+<body class="bg-frame text-ink font-sans antialiased">
+  <div class="min-h-[884px] h-[884px] max-w-md mx-auto ambient-canvas flex flex-col relative overflow-hidden" data-stitch-vh="min-h-[884px]===min-h-screen|||h-[884px]===h-screen">
+    <!-- Android Status Bar -->
+    <div class="h-7 px-4 flex items-center justify-between text-ink-muted shrink-0">
+      <span class="font-medium text-[12px] tabular-nums">9:41</span>
+      <div class="flex items-center gap-1.5 text-[13px]">
+        <i class="ri-bar-chart-2-fill" aria-hidden="true"></i>
+        <i class="ri-wifi-line" aria-hidden="true"></i>
+        <i class="ri-battery-fill" aria-hidden="true"></i>
+      </div>
+    </div>
+
+    <!-- Focused Search Header (Same-Page State Transition) -->
+    <header class="px-4 pt-2 pb-3 shrink-0 z-20 flex flex-col gap-2.5">
+      <div class="flex items-center justify-between">
+        <h1 class="text-[20px] font-bold tracking-tight text-ink">搜索</h1>
+      </div>
+
+      <div class="flex items-center gap-2.5">
+        <div class="flex-1 h-11 px-3.5 rounded-full glass-focused flex items-center gap-2">
+          <i class="ri-search-line text-[16px] text-cobalt" aria-hidden="true"></i>
+          <div class="flex-1 flex items-center text-[13.5px] text-ink">
+            <span class="text-ink-subtle">搜索应用名称或</span>
+            <span class="inline-block w-0.5 h-4 bg-cobalt mx-0.5 caret-blink"></span>
+            <span class="font-mono text-[12.5px] text-ink-subtle">owner/repo</span>
+          </div>
+          <a href="home-light.html" aria-label="清空输入" class="w-7 h-7 rounded-full flex items-center justify-center text-ink-subtle hover:bg-slate-200/60">
+            <i class="ri-close-circle-fill text-[16px]" aria-hidden="true"></i>
+          </a>
+        </div>
+        <a href="home-light.html" class="text-[13.5px] font-medium text-cobalt shrink-0 px-1 py-2">取消</a>
+      </div>
+    </header>
+
+    <!-- Scrollable Suggestions Above Soft Keyboard -->
+    <main class="flex-1 overflow-y-auto no-scrollbar px-4 pb-4 flex flex-col gap-4">
+      <!-- GitHub Direct Tip -->
+      <div class="rounded-2xl glass-light px-3.5 py-2.5 flex items-center gap-2.5">
+        <span class="w-8 h-8 rounded-xl bg-cobalt-tint text-cobalt flex items-center justify-center shrink-0">
+          <i class="ri-github-fill text-[17px]" aria-hidden="true"></i>
+        </span>
+        <div class="flex-1 min-w-0">
+          <p class="text-[12.5px] font-medium text-ink">支持输入仓库名或 GitHub 链接</p>
+          <p class="text-[11.5px] text-ink-subtle font-mono truncate">例如：breezy-weather/breezy-weather</p>
+        </div>
+      </div>
+
+      <!-- Recent Searches -->
+      <section class="flex flex-col gap-2">
+        <div class="flex items-center justify-between">
+          <h2 class="text-[13px] font-semibold text-ink-muted">最近搜索</h2>
+          <button type="button" class="text-[12px] font-medium text-ink-subtle">清空</button>
+        </div>
+        <div class="flex flex-wrap gap-2">
+          <a href="local-matches-light.html" class="h-8 px-3 rounded-full glass-light text-[12.5px] text-ink inline-flex items-center gap-1.5">
+            <i class="ri-history-line text-[13px] text-ink-subtle" aria-hidden="true"></i>
+            <span>Weather</span>
+          </a>
+          <a href="local-matches-light.html" class="h-8 px-3 rounded-full glass-light text-[12.5px] text-ink inline-flex items-center gap-1.5">
+            <i class="ri-history-line text-[13px] text-ink-subtle" aria-hidden="true"></i>
+            <span>LocalSend</span>
+          </a>
+          <a href="github-results-light.html" class="h-8 px-3 rounded-full glass-light font-mono text-[12px] text-ink inline-flex items-center gap-1.5">
+            <i class="ri-github-fill text-[13px] text-ink-subtle" aria-hidden="true"></i>
+            <span>termux/termux-app</span>
+          </a>
+        </div>
+      </section>
+
+      <!-- Hot / Recommended Queries -->
+      <section class="flex flex-col gap-2">
+        <h2 class="text-[13px] font-semibold text-ink-muted">热门开源应用</h2>
+        <div class="flex flex-wrap gap-2">
+          <a href="local-matches-light.html" class="h-8 px-3 rounded-full bg-cobalt-tint/80 text-cobalt-ink text-[12.5px] font-medium inline-flex items-center gap-1">
+            <span>NewPipe</span>
+          </a>
+          <a href="local-matches-light.html" class="h-8 px-3 rounded-full bg-cobalt-tint/80 text-cobalt-ink text-[12.5px] font-medium inline-flex items-center gap-1">
+            <span>Obtainium</span>
+          </a>
+          <a href="local-matches-light.html" class="h-8 px-3 rounded-full bg-cobalt-tint/80 text-cobalt-ink text-[12.5px] font-medium inline-flex items-center gap-1">
+            <span>Material Files</span>
+          </a>
+          <a href="local-matches-light.html" class="h-8 px-3 rounded-full bg-cobalt-tint/80 text-cobalt-ink text-[12.5px] font-medium inline-flex items-center gap-1">
+            <span>Legado 阅读</span>
+          </a>
+        </div>
+      </section>
+    </main>
+
+    <!-- Android Soft Keyboard (Temporarily Hides Bottom Nav per Spec) -->
+    <section aria-label="系统软键盘" class="shrink-0 bg-slate-200/95 border-t border-white/80 px-2 pt-2 pb-2 flex flex-col gap-2">
+      <div class="flex items-center justify-around text-[12px] text-ink-muted pb-0.5">
+        <span class="px-2.5 py-1 rounded-md bg-white/70">Weather</span>
+        <span class="px-2.5 py-1 rounded-md bg-white/70">LocalSend</span>
+        <span class="px-2.5 py-1 rounded-md bg-white/70">Termux</span>
+      </div>
+      <div class="grid grid-cols-10 gap-1">
+        <div class="h-10 rounded-lg bg-white shadow-2xs flex items-center justify-center text-[15px] font-medium">Q</div>
+        <div class="h-10 rounded-lg bg-white shadow-2xs flex items-center justify-center text-[15px] font-medium">W</div>
+        <div class="h-10 rounded-lg bg-white shadow-2xs flex items-center justify-center text-[15px] font-medium">E</div>
+        <div class="h-10 rounded-lg bg-white shadow-2xs flex items-center justify-center text-[15px] font-medium">R</div>
+        <div class="h-10 rounded-lg bg-white shadow-2xs flex items-center justify-center text-[15px] font-medium">T</div>
+        <div class="h-10 rounded-lg bg-white shadow-2xs flex items-center justify-center text-[15px] font-medium">Y</div>
+        <div class="h-10 rounded-lg bg-white shadow-2xs flex items-center justify-center text-[15px] font-medium">U</div>
+        <div class="h-10 rounded-lg bg-white shadow-2xs flex items-center justify-center text-[15px] font-medium">I</div>
+        <div class="h-10 rounded-lg bg-white shadow-2xs flex items-center justify-center text-[15px] font-medium">O</div>
+        <div class="h-10 rounded-lg bg-white shadow-2xs flex items-center justify-center text-[15px] font-medium">P</div>
+      </div>
+      <div class="grid grid-cols-9 gap-1 px-3">
+        <div class="h-10 rounded-lg bg-white shadow-2xs flex items-center justify-center text-[15px] font-medium">A</div>
+        <div class="h-10 rounded-lg bg-white shadow-2xs flex items-center justify-center text-[15px] font-medium">S</div>
+        <div class="h-10 rounded-lg bg-white shadow-2xs flex items-center justify-center text-[15px] font-medium">D</div>
+        <div class="h-10 rounded-lg bg-white shadow-2xs flex items-center justify-center text-[15px] font-medium">F</div>
+        <div class="h-10 rounded-lg bg-white shadow-2xs flex items-center justify-center text-[15px] font-medium">G</div>
+        <div class="h-10 rounded-lg bg-white shadow-2xs flex items-center justify-center text-[15px] font-medium">H</div>
+        <div class="h-10 rounded-lg bg-white shadow-2xs flex items-center justify-center text-[15px] font-medium">J</div>
+        <div class="h-10 rounded-lg bg-white shadow-2xs flex items-center justify-center text-[15px] font-medium">K</div>
+        <div class="h-10 rounded-lg bg-white shadow-2xs flex items-center justify-center text-[15px] font-medium">L</div>
+      </div>
+      <div class="flex items-center gap-1">
+        <div class="w-11 h-10 rounded-lg bg-slate-300/80 flex items-center justify-center text-ink-muted"><i class="ri-arrow-up-line text-[16px]"></i></div>
+        <div class="flex-1 grid grid-cols-7 gap-1">
+          <div class="h-10 rounded-lg bg-white shadow-2xs flex items-center justify-center text-[15px] font-medium">Z</div>
+          <div class="h-10 rounded-lg bg-white shadow-2xs flex items-center justify-center text-[15px] font-medium">X</div>
+          <div class="h-10 rounded-lg bg-white shadow-2xs flex items-center justify-center text-[15px] font-medium">C</div>
+          <div class="h-10 rounded-lg bg-white shadow-2xs flex items-center justify-center text-[15px] font-medium">V</div>
+          <div class="h-10 rounded-lg bg-white shadow-2xs flex items-center justify-center text-[15px] font-medium">B</div>
+          <div class="h-10 rounded-lg bg-white shadow-2xs flex items-center justify-center text-[15px] font-medium">N</div>
+          <div class="h-10 rounded-lg bg-white shadow-2xs flex items-center justify-center text-[15px] font-medium">M</div>
+        </div>
+        <div class="w-11 h-10 rounded-lg bg-slate-300/80 flex items-center justify-center text-ink-muted"><i class="ri-delete-back-2-line text-[16px]"></i></div>
+      </div>
+      <div class="flex items-center gap-1.5">
+        <div class="w-14 h-10 rounded-lg bg-slate-300/80 flex items-center justify-center text-[12px] font-medium text-ink-muted">?123</div>
+        <div class="flex-1 h-10 rounded-lg bg-white shadow-2xs flex items-center justify-center text-[12px] text-ink-subtle">空格</div>
+        <a href="local-matches-light.html" class="w-18 px-4 h-10 rounded-lg bg-cobalt text-white flex items-center justify-center text-[13px] font-semibold">搜索</a>
+      </div>
+      <div class="h-3 flex items-center justify-center">
+        <div class="w-28 h-1 rounded-full bg-slate-400/50"></div>
+      </div>
+    </section>
+  </div>
+
+
+</body></html>

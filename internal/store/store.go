@@ -90,11 +90,32 @@ func (s *Store) SaveTask(ctx context.Context, id string, task any) error {
 	return err
 }
 
+// ForgetUnpublished removes only the exact snapshot approved for removal.
+func (s *Store) ForgetUnpublished(ctx context.Context, id string, task any) error {
+	data, err := json.Marshal(task)
+	if err != nil {
+		return err
+	}
+	result, err := s.db.ExecContext(ctx, sqlForgetTask, id, data)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err == nil && n != oneRow {
+		return sql.ErrNoRows
+	}
+	return err
+}
+
 // PublishedTask identifies the file a completed task actually published.
 type PublishedTask struct {
-	ID, Path, FinalSHA256            string
-	RepositoryID, ReleaseID, AssetID int64
-	CompletedAt                      time.Time
+	TargetOS, TargetArch, TargetVariant string
+	ContentURI, DisplayName             string
+	Size                                int64
+	ID, Path, FinalSHA256               string
+	OriginalName, OriginalURL           string
+	RepositoryID, ReleaseID, AssetID    int64
+	CompletedAt                         time.Time
 }
 
 // ClearTaskRecords requires matching history for published files. Only
@@ -144,7 +165,7 @@ func (s *Store) ClearTaskRecords(ctx context.Context, tasks []PublishedTask, can
 	}()
 	for _, task := range tasks {
 		res, err := stmt.ExecContext(ctx, task.ID, task.Path, task.RepositoryID, task.ReleaseID,
-			task.AssetID, timestamp(task.CompletedAt), task.FinalSHA256)
+			task.AssetID, timestamp(task.CompletedAt), task.FinalSHA256, task.OriginalName, task.OriginalURL, task.ContentURI, task.DisplayName, task.Size, task.TargetOS, task.TargetArch, task.TargetVariant)
 		if err != nil {
 			return nil, err
 		}

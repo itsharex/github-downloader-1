@@ -1,0 +1,119 @@
+<!DOCTYPE html><html lang="zh-CN"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>安装包选择弹窗 · 液态玻璃 — GitTrove</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            cobalt: { DEFAULT: '#004BC3', bright: '#1D63ED', tint: '#EBF2FF', ink: '#003A9B' },
+            ink: { DEFAULT: '#12151C', muted: '#495264', subtle: '#586174' },
+            frame: '#E8EDF7'
+          },
+          fontFamily: { sans: ['"Noto Sans SC"', 'system-ui', 'sans-serif'], mono: ['"Spline Sans Mono"', 'monospace'] }
+        }
+      }
+    };
+  </script>
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Spline+Sans+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+  <link href="https://cdn.jsdelivr.net/npm/remixicon@4.5.0/fonts/remixicon.css" rel="stylesheet">
+  <style>
+    .ambient-canvas {
+      background-color: #F7F9FC;
+      background-image:
+        radial-gradient(circle at 14% 10%, rgba(218, 232, 255, 0.56) 0%, rgba(218, 232, 255, 0) 48%),
+        radial-gradient(circle at 86% 16%, rgba(233, 228, 253, 0.46) 0%, rgba(233, 228, 253, 0) 44%),
+        linear-gradient(180deg, #FAFBFD 0%, #F5F8FE 50%, #F7F6FC 100%);
+    }
+    .glass-strong {
+      background: linear-gradient(165deg, rgba(255, 255, 255, 0.84) 0%, rgba(246, 249, 255, 0.74) 100%);
+      -webkit-backdrop-filter: blur(24px) saturate(175%);
+      backdrop-filter: blur(24px) saturate(175%);
+      border: 1px solid rgba(255, 255, 255, 0.92);
+      box-shadow: 0 -10px 30px -12px rgba(18, 40, 95, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.98);
+    }
+    .readable-surface {
+      background: rgba(255, 255, 255, 0.88);
+      border: 1px solid rgba(255, 255, 255, 0.96);
+    }
+  </style>
+</head>
+<body class="bg-frame text-ink font-sans antialiased">
+  <div class="h-[884px] max-w-md mx-auto ambient-canvas flex flex-col relative overflow-hidden" data-stitch-vh="h-[884px]===h-screen">
+    <!-- Dimmed Backdrop Hint -->
+    <div class="px-4 pt-9 opacity-45 pointer-events-none select-none flex flex-col gap-3">
+      <div class="flex items-center gap-3">
+        <div class="w-14 h-14 rounded-2xl bg-blue-500"></div>
+        <div>
+          <p class="text-[18px] font-bold text-ink">Breezy Weather</p>
+          <p class="text-[12px] font-mono text-ink-subtle">v5.2.9 · 3 个发行附件</p>
+        </div>
+      </div>
+      <div class="h-32 rounded-2xl bg-white/70"></div>
+    </div>
+
+    <!-- Modal Scrim -->
+    <div class="absolute inset-0 bg-slate-900/20 backdrop-blur-xs flex items-end">
+      <!-- Strong Liquid Glass Bottom Sheet -->
+      <section aria-label="选择安装包" class="w-full rounded-t-3xl glass-strong p-5 pb-3 flex flex-col gap-3.5">
+        <div class="w-9 h-1 rounded-full bg-slate-300/80 mx-auto"></div>
+
+        <div class="flex items-center justify-between">
+          <div>
+            <h1 class="text-[16px] font-bold text-ink">选择安装包</h1>
+            <p class="text-[12px] text-ink-subtle mt-0.5">当前设备架构：<span class="font-mono text-cobalt-ink font-medium">arm64-v8a</span></p>
+          </div>
+          <a href="overview-light.html" aria-label="关闭" class="w-8 h-8 rounded-full bg-white/70 flex items-center justify-center text-ink-muted hover:text-ink">
+            <i class="ri-close-line text-[19px]" aria-hidden="true"></i>
+          </a>
+        </div>
+
+        <div class="flex flex-col gap-2.5">
+          <!-- Recommended ABI -->
+          <label class="rounded-2xl readable-surface p-3.5 ring-2 ring-cobalt/40 flex items-start gap-3 cursor-pointer">
+            <input type="radio" name="apk" checked class="mt-0.5 text-cobalt focus:ring-cobalt">
+            <div class="flex-1 min-w-0">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-mono text-[13px] font-semibold text-ink truncate">arm64-v8a-v5.2.9.apk</span>
+                <span class="shrink-0 px-2 py-0.5 rounded-md bg-cobalt-tint text-cobalt-ink text-[10.5px] font-semibold">推荐匹配</span>
+              </div>
+              <p class="text-[11.5px] text-ink-subtle mt-1">28.4 MB · 仅含 64 位原生库，体积更小</p>
+            </div>
+          </label>
+
+          <!-- Universal -->
+          <label class="rounded-2xl readable-surface p-3.5 flex items-start gap-3 cursor-pointer">
+            <input type="radio" name="apk" class="mt-0.5 text-cobalt focus:ring-cobalt">
+            <div class="flex-1 min-w-0">
+              <span class="font-mono text-[13px] font-medium text-ink truncate block">universal-v5.2.9.apk</span>
+              <p class="text-[11.5px] text-ink-subtle mt-1">41.8 MB · 全架构通用安装包</p>
+            </div>
+          </label>
+
+          <!-- 32-bit -->
+          <label class="rounded-2xl readable-surface p-3.5 flex items-start gap-3 cursor-pointer">
+            <input type="radio" name="apk" class="mt-0.5 text-cobalt focus:ring-cobalt">
+            <div class="flex-1 min-w-0">
+              <span class="font-mono text-[13px] font-medium text-ink truncate block">armeabi-v7a-v5.2.9.apk</span>
+              <p class="text-[11.5px] text-ink-subtle mt-1">25.1 MB · 兼容 32 位旧设备</p>
+            </div>
+          </label>
+        </div>
+
+        <a href="../downloads/task-detail-light.html" class="mt-1 h-11 rounded-2xl bg-cobalt text-white text-[14px] font-semibold flex items-center justify-center gap-1.5 hover:bg-cobalt-bright transition-colors">
+          <i class="ri-download-2-line text-[16px]" aria-hidden="true"></i>
+          <span>开始下载 (28.4 MB)</span>
+        </a>
+
+        <div class="h-3 flex items-center justify-center">
+          <div class="w-28 h-1 rounded-full bg-slate-400/50"></div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+
+</body></html>

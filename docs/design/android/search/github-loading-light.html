@@ -1,0 +1,208 @@
+<!DOCTYPE html><html lang="zh-CN"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>GitHub 联网搜索（星轨加载）· 液态玻璃 — GitTrove</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            cobalt: { DEFAULT: '#004BC3', bright: '#1D63ED', tint: '#EBF2FF', ink: '#003A9B' },
+            ink: { DEFAULT: '#12151C', muted: '#495264', subtle: '#586174' },
+            frame: '#E8EDF7'
+          },
+          fontFamily: { sans: ['"Noto Sans SC"', 'system-ui', 'sans-serif'], mono: ['"Spline Sans Mono"', 'monospace'] }
+        }
+      }
+    };
+  </script>
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Spline+Sans+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+  <link href="https://cdn.jsdelivr.net/npm/remixicon@4.5.0/fonts/remixicon.css" rel="stylesheet">
+  <style>
+    [hidden] { display: none !important; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    @keyframes orbit-cw { to { transform: rotate(360deg); } }
+    @keyframes orbit-ccw { to { transform: rotate(-360deg); } }
+    .orbit-cw { animation: orbit-cw 4.2s linear infinite; transform-origin: center; }
+    .orbit-ccw { animation: orbit-ccw 6.4s linear infinite; transform-origin: center; }
+    @media (prefers-reduced-motion: reduce) { .orbit-cw, .orbit-ccw { animation: none; } }
+    .ambient-canvas {
+      background-color: #F7F9FC;
+      background-image:
+        radial-gradient(circle at 14% 10%, rgba(218, 232, 255, 0.56) 0%, rgba(218, 232, 255, 0) 48%),
+        radial-gradient(circle at 86% 16%, rgba(233, 228, 253, 0.46) 0%, rgba(233, 228, 253, 0) 44%),
+        radial-gradient(circle at 80% 78%, rgba(220, 235, 255, 0.42) 0%, rgba(220, 235, 255, 0) 48%),
+        linear-gradient(180deg, #FAFBFD 0%, #F5F8FE 50%, #F7F6FC 100%);
+    }
+    .glass-light {
+      background: linear-gradient(155deg, rgba(255, 255, 255, 0.74) 0%, rgba(255, 255, 255, 0.56) 100%);
+      border: 1px solid rgba(255, 255, 255, 0.92);
+      box-shadow: 0 6px 18px -10px rgba(20, 42, 95, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.98);
+    }
+    .glass-medium {
+      background: rgba(255, 255, 255, 0.68);
+      -webkit-backdrop-filter: blur(14px) saturate(145%);
+      backdrop-filter: blur(14px) saturate(145%);
+      border: 1px solid rgba(255, 255, 255, 0.88);
+    }
+    .orbit-glow {
+      background: radial-gradient(circle, rgba(29, 99, 237, 0.16) 0%, rgba(218, 232, 255, 0.06) 55%, rgba(255, 255, 255, 0) 75%);
+    }
+    .glass-strong {
+      background: linear-gradient(165deg, rgba(255, 255, 255, 0.72) 0%, rgba(246, 249, 255, 0.58) 100%);
+      -webkit-backdrop-filter: blur(24px) saturate(175%);
+      backdrop-filter: blur(24px) saturate(175%);
+      border: 1px solid rgba(255, 255, 255, 0.88);
+      box-shadow:
+        0 8px 22px -10px rgba(18, 40, 95, 0.10),
+        0 2px 6px -2px rgba(18, 40, 95, 0.04),
+        inset 0 1px 0 rgba(255, 255, 255, 0.98),
+        inset 0 -1px 0 rgba(255, 255, 255, 0.55);
+    }
+    .glass-pill-active {
+      background: linear-gradient(180deg, rgba(29, 99, 237, 0.13) 0%, rgba(0, 75, 195, 0.09) 100%);
+      border: 1px solid rgba(0, 75, 195, 0.12);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.75);
+    }
+  </style>
+</head>
+<body class="bg-frame text-ink font-sans antialiased">
+  <div class="h-[884px] max-w-md mx-auto ambient-canvas flex flex-col relative overflow-hidden" data-stitch-vh="h-[884px]===h-screen">
+    <div class="h-7 px-4 flex items-center justify-between text-ink-muted shrink-0">
+      <span class="font-medium text-[12px] tabular-nums">9:41</span>
+      <div class="flex items-center gap-1.5 text-[13px]">
+        <i class="ri-bar-chart-2-fill" aria-hidden="true"></i>
+        <i class="ri-wifi-line" aria-hidden="true"></i>
+        <i class="ri-battery-fill" aria-hidden="true"></i>
+      </div>
+    </div>
+
+    <header class="px-4 pt-2 pb-3 shrink-0 flex items-center gap-2">
+      <a href="initial-light.html" aria-label="返回" class="w-9 h-9 rounded-full glass-light flex items-center justify-center text-ink-muted hover:text-ink shrink-0">
+        <i class="ri-arrow-left-line text-[18px]" aria-hidden="true"></i>
+      </a>
+      <div class="flex-1 h-10 px-3.5 rounded-full glass-medium flex items-center gap-2">
+        <i class="ri-search-line text-[15px] text-cobalt" aria-hidden="true"></i>
+        <span class="flex-1 text-[13px] text-ink truncate">weather open source</span>
+        <a href="initial-light.html" aria-label="清除" class="text-ink-subtle hover:text-ink">
+          <i class="ri-close-circle-fill text-[16px]" aria-hidden="true"></i>
+        </a>
+      </div>
+    </header>
+
+    <main class="flex-1 overflow-y-auto no-scrollbar px-4 pb-28 flex flex-col justify-between">
+      <!-- Containerless Dual-Ring Star-Orbit Loader directly on ambient-canvas -->
+      <section class="flex-1 flex flex-col items-center justify-center text-center py-6">
+        <div class="w-24 h-24 relative flex items-center justify-center mb-4">
+          <div class="absolute -inset-4 rounded-full orbit-glow"></div>
+          <svg class="w-24 h-24 relative" viewBox="0 0 96 96" fill="none" aria-hidden="true">
+            <circle cx="48" cy="48" r="39" stroke="#004BC3" stroke-opacity="0.16" stroke-width="1.5" stroke-dasharray="4 4"></circle>
+            <circle cx="48" cy="48" r="27" stroke="#1D63ED" stroke-opacity="0.26" stroke-width="1.5"></circle>
+            <g class="orbit-cw">
+              <circle cx="48" cy="9" r="4" fill="#004BC3"></circle>
+              <circle cx="87" cy="48" r="2.5" fill="#1D63ED" fill-opacity="0.65"></circle>
+            </g>
+            <g class="orbit-ccw">
+              <circle cx="48" cy="75" r="3" fill="#003A9B"></circle>
+            </g>
+          </svg>
+          <div class="absolute inset-0 flex items-center justify-center">
+            <div class="w-10 h-10 rounded-2xl glass-medium text-cobalt flex items-center justify-center">
+              <i class="ri-github-fill text-[20px]" aria-hidden="true"></i>
+            </div>
+          </div>
+        </div>
+
+        <div class="flex flex-col items-center gap-1.5">
+          <h1 class="text-[18.5px] font-semibold tracking-tight text-ink">正在检索 GitHub 公开仓库</h1>
+          <p id="wait-status" class="text-[13.5px] text-ink-muted leading-relaxed max-w-[260px] text-balance">已取得 1 个本地收录结果，正在继续匹配其余仓库（已等待 6 秒）…</p>
+        </div>
+
+        <!-- >5s Cancel Query Action (preserves already-fetched partial results) -->
+        <div id="cancel-wrap" class="mt-4 flex items-center gap-2.5">
+          <button type="button" onclick="cancelExtraQuery()" class="h-9 px-4 rounded-full bg-cobalt-tint/90 text-cobalt-ink text-[13px] font-semibold inline-flex items-center gap-1.5 hover:bg-cobalt hover:text-white transition-colors">
+            <i class="ri-stop-circle-line text-[15px]" aria-hidden="true"></i>
+            <span>取消查询</span>
+          </button>
+          <a href="local-results-light.html" class="h-9 px-4 rounded-full glass-light text-ink-muted text-[13px] font-medium inline-flex items-center gap-1 hover:text-ink transition-colors">
+            <span>查看全部</span>
+          </a>
+        </div>
+      </section>
+
+      <!-- Preserved Partial Results -->
+      <section aria-label="已取得的部分结果" class="flex flex-col gap-2 pt-2">
+        <div class="flex items-center justify-between px-1">
+          <span class="text-[12px] font-medium text-ink-subtle">已取得的部分结果 (1)</span>
+          <span id="partial-badge" class="text-[11.5px] text-cobalt-ink font-medium">实时保留</span>
+        </div>
+        <article class="rounded-2xl glass-light p-3.5 flex items-center justify-between gap-3">
+          <a href="../app-detail/overview-light.html" class="flex items-center gap-3 min-w-0 flex-1">
+            <svg class="w-11 h-11 rounded-xl shrink-0" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+              <rect width="48" height="48" rx="12" fill="#3B82F6"></rect>
+              <circle cx="31" cy="17" r="7" fill="#FBBF24"></circle>
+              <path d="M14 33h19a6 6 0 0 0 1-11.9A8.5 8.5 0 0 0 17.5 20a6.5 6.5 0 0 0-3.5 13Z" fill="#FFFFFF"></path>
+            </svg>
+            <div class="min-w-0">
+              <h2 class="text-[14.5px] font-semibold text-ink truncate">Breezy Weather</h2>
+              <p class="text-[11.5px] text-ink-subtle font-mono truncate">breezy-weather/breezy-weather</p>
+            </div>
+          </a>
+          <a href="../app-detail/apk-selector-light.html" class="h-8 px-3 rounded-lg bg-cobalt-tint/90 text-cobalt-ink text-[12px] font-semibold inline-flex items-center gap-1 shrink-0 hover:bg-cobalt hover:text-white transition-colors">
+            <span>选择安装包</span>
+          </a>
+        </article>
+      </section>
+    </main>
+
+    <!-- Persistent Split Liquid Glass Bottom Navigation -->
+    <nav aria-label="全局导航" class="fixed bottom-0 left-0 right-0 max-w-md mx-auto z-30 px-4 pb-1.5 pointer-events-none">
+      <div class="flex items-center gap-2.5">
+        <div class="pointer-events-auto flex-1 rounded-full glass-strong p-1 grid grid-cols-4 gap-0.5">
+          <a href="../app-store/home-light.html" class="h-12 rounded-full text-ink-muted hover:text-ink hover:bg-white/40 flex flex-col items-center justify-center gap-0.5 transition-colors">
+            <i class="ri-store-2-line text-[17px]" aria-hidden="true"></i>
+            <span class="text-[10.5px] font-medium whitespace-nowrap">应用商城</span>
+          </a>
+          <a href="home-light.html" aria-current="page" class="h-12 rounded-full glass-pill-active text-cobalt flex flex-col items-center justify-center gap-0.5">
+            <i class="ri-search-2-line text-[17px]" aria-hidden="true"></i>
+            <span class="text-[10.5px] font-semibold whitespace-nowrap">搜索</span>
+          </a>
+          <a href="../my-apps/list-light.html" class="h-12 rounded-full text-ink-muted hover:text-ink hover:bg-white/40 flex flex-col items-center justify-center gap-0.5 transition-colors">
+            <i class="ri-apps-2-line text-[17px]" aria-hidden="true"></i>
+            <span class="text-[10.5px] font-medium whitespace-nowrap">我的应用</span>
+          </a>
+          <a href="../downloads/manager-light.html" class="h-12 rounded-full text-ink-muted hover:text-ink hover:bg-white/40 flex flex-col items-center justify-center gap-0.5 transition-colors">
+            <span class="relative inline-flex">
+              <i class="ri-download-2-line text-[17px]" aria-hidden="true"></i>
+              <span class="absolute -top-0.5 -right-2.5 min-w-4 h-4 px-1 rounded-full bg-cobalt text-white text-[10px] leading-4 text-center tabular-nums font-semibold">1</span>
+            </span>
+            <span class="text-[10.5px] font-medium whitespace-nowrap">下载</span>
+          </a>
+        </div>
+        <a href="../settings/general-light.html" aria-label="设置" class="pointer-events-auto w-[60px] h-[60px] shrink-0 rounded-full glass-strong text-ink-muted hover:text-cobalt flex flex-col items-center justify-center gap-0.5 transition-colors">
+          <i class="ri-settings-4-line text-[19px]" aria-hidden="true"></i>
+          <span class="text-[10.5px] font-medium leading-none">设置</span>
+        </a>
+      </div>
+      <div class="h-4 flex items-center justify-center">
+        <div class="w-28 h-1 rounded-full bg-slate-400/50"></div>
+      </div>
+    </nav>
+  </div>
+
+  <script>
+    function cancelExtraQuery() {
+      document.querySelectorAll('.orbit-cw, .orbit-ccw').forEach(el => {
+        el.style.animationPlayState = 'paused';
+      });
+      document.getElementById('wait-status').textContent = '已停止继续检索，下方保留已取得的 1 个匹配结果。';
+      document.getElementById('partial-badge').textContent = '已保留结果';
+      document.getElementById('cancel-wrap').innerHTML = '<a href="local-results-light.html" class="h-9 px-4 rounded-full bg-cobalt-tint/90 text-cobalt-ink text-[13px] font-semibold inline-flex items-center gap-1.5 hover:bg-cobalt hover:text-white transition-colors"><span>重新检索</span></a>';
+    }
+  </script>
+
+
+</body></html>

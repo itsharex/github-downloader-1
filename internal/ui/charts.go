@@ -3,7 +3,7 @@ package ui
 import (
 	"fmt"
 	"math"
-	"net/http"
+
 	"slices"
 	"time"
 
@@ -190,8 +190,7 @@ func (v *desktopShell) trend(clock *ui.Signal[time.Time], window time.Duration, 
 }
 
 func passed(c network.Check) bool {
-	// A CDN root can have no document. Only the HTTPS path was tested.
-	return c.Error == emptyString && (c.Status >= http.StatusOK && c.Status < http.StatusBadRequest || cdnRootResponse(c))
+	return c.Reachable()
 }
 func countPassed(checks []network.Check, baseline bool) int {
 	n := firstIndex

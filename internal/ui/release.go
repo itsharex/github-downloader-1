@@ -250,15 +250,19 @@ func standaloneNotesBlock(d *parser.Document, i int) bool {
 }
 
 func (v *desktopShell) markdownNotes(body func() string) {
+	renderMarkdownNotes(body, v.openPolicy, v.notesCode)
+}
+
+func renderMarkdownNotes(body func() string, open func(string), code func(*markdown.CodeBlockView)) {
 	notes := ui.NewMemo(func() string { return renderEmoji(body()) })
 	openLink := func(raw string) bool {
 		if u, err := url.Parse(raw); err == nil && u.Scheme == httpsScheme && u.Hostname() != emptyString && u.User == nil {
-			v.openPolicy(u.String())
+			open(u.String())
 		}
 		// Suppress MyGo's default opener even for a rejected URL.
 		return true
 	}
-	markdown.View(notes.Get, &markdown.Options{WrapCode: true, PreserveLineBreaks: true, CodeBlock: v.notesCode,
+	markdown.View(notes.Get, &markdown.Options{WrapCode: true, PreserveLineBreaks: true, CodeBlock: code,
 		OnLink: openLink,
 		Block: func(d *parser.Document, i int) bool {
 			block := d.Block(i)

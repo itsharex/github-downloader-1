@@ -1,0 +1,255 @@
+<!DOCTYPE html><html lang="zh-CN"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>应用设置 · 液态玻璃 — GitTrove</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            cobalt: {
+              DEFAULT: '#004BC3',
+              bright: '#1D63ED',
+              tint: '#EBF2FF',
+              ink: '#003A9B',
+            },
+            ink: {
+              DEFAULT: '#12151C',
+              muted: '#495264',
+              subtle: '#586174',
+            },
+            frame: '#E8EDF7'
+          },
+          fontFamily: {
+            sans: ['"Noto Sans SC"', 'system-ui', 'sans-serif'],
+            mono: ['"Spline Sans Mono"', 'monospace'],
+          }
+        }
+      }
+    };
+  </script>
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Spline+Sans+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+  <link href="https://cdn.jsdelivr.net/npm/remixicon@4.5.0/fonts/remixicon.css" rel="stylesheet">
+  <style>
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    .ambient-canvas {
+      background-color: #F7F9FC;
+      background-image:
+        radial-gradient(circle at 14% 10%, rgba(218, 232, 255, 0.56) 0%, rgba(218, 232, 255, 0) 48%),
+        radial-gradient(circle at 86% 16%, rgba(233, 228, 253, 0.46) 0%, rgba(233, 228, 253, 0) 44%),
+        radial-gradient(circle at 80% 78%, rgba(220, 235, 255, 0.42) 0%, rgba(220, 235, 255, 0) 48%),
+        linear-gradient(180deg, #FAFBFD 0%, #F5F8FE 50%, #F7F6FC 100%);
+    }
+    .glass-light {
+      background: linear-gradient(155deg, rgba(255, 255, 255, 0.74) 0%, rgba(255, 255, 255, 0.56) 100%);
+      border: 1px solid rgba(255, 255, 255, 0.92);
+      box-shadow: 0 6px 18px -10px rgba(20, 42, 95, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.98);
+    }
+    .glass-strong {
+      background: linear-gradient(165deg, rgba(255, 255, 255, 0.72) 0%, rgba(246, 249, 255, 0.58) 100%);
+      -webkit-backdrop-filter: blur(24px) saturate(175%);
+      backdrop-filter: blur(24px) saturate(175%);
+      border: 1px solid rgba(255, 255, 255, 0.88);
+      box-shadow: 0 8px 22px -10px rgba(18, 40, 95, 0.10), 0 2px 6px -2px rgba(18, 40, 95, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.98);
+    }
+    .glass-pill-active {
+      background: linear-gradient(180deg, rgba(29, 99, 237, 0.13) 0%, rgba(0, 75, 195, 0.09) 100%);
+      border: 1px solid rgba(0, 75, 195, 0.12);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.75);
+    }
+  </style>
+</head>
+<body class="bg-frame text-ink font-sans antialiased">
+  <div class="h-[884px] max-w-md mx-auto ambient-canvas flex flex-col relative overflow-hidden" data-stitch-vh="h-[884px]===h-screen">
+    <div class="h-7 px-4 flex items-center justify-between text-ink-muted shrink-0">
+      <span class="font-medium text-[12px] tabular-nums">9:41</span>
+      <div class="flex items-center gap-1.5 text-[13px]">
+        <i class="ri-bar-chart-2-fill" aria-hidden="true"></i>
+        <i class="ri-wifi-line" aria-hidden="true"></i>
+        <i class="ri-battery-fill" aria-hidden="true"></i>
+      </div>
+    </div>
+
+    <header class="px-4 pt-2 pb-2.5 shrink-0">
+      <h1 class="text-[20px] font-bold tracking-tight text-ink">应用设置</h1>
+    </header>
+
+    <main class="flex-1 overflow-y-auto no-scrollbar px-4 pb-28 flex flex-col gap-4">
+      <!-- Appearance -->
+      <section class="flex flex-col gap-1.5">
+        <h2 class="px-1 text-[12px] font-semibold text-ink-subtle">外观与主题</h2>
+        <div class="rounded-2xl glass-light p-3.5 flex flex-col gap-3">
+          <div class="flex items-center justify-between">
+            <div class="flex items-center gap-2.5">
+              <div class="w-8 h-8 rounded-lg bg-cobalt-tint/90 text-cobalt flex items-center justify-center">
+                <i class="ri-contrast-2-line text-[16px]" aria-hidden="true"></i>
+              </div>
+              <div>
+                <p class="text-[14px] font-medium text-ink">主题模式</p>
+                <p class="text-[11.5px] text-ink-subtle">浅色、深色或跟随系统</p>
+              </div>
+            </div>
+            <a href="../app-store/home-dark.html" class="h-7 px-2.5 rounded-lg bg-cobalt-tint/90 text-cobalt-ink text-[11.5px] font-semibold inline-flex items-center gap-1 hover:bg-cobalt hover:text-white transition-colors">
+              <i class="ri-moon-line text-[12px]" aria-hidden="true"></i>
+              <span>预览深色</span>
+            </a>
+          </div>
+          <div class="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-white/55 border border-white/80">
+            <button type="button" class="h-8 rounded-lg bg-cobalt-tint text-cobalt-ink text-[12px] font-semibold">浅色</button>
+            <a href="../app-store/home-dark.html" class="h-8 rounded-lg text-ink-muted text-[12px] font-medium flex items-center justify-center hover:bg-white/70">深色</a>
+            <button type="button" class="h-8 rounded-lg text-ink-muted text-[12px] font-medium hover:bg-white/70">跟随系统</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Download & Network -->
+      <section class="flex flex-col gap-1.5">
+        <h2 class="px-1 text-[12px] font-semibold text-ink-subtle">下载与网络</h2>
+        <div class="rounded-2xl glass-light divide-y divide-slate-200/50">
+          <div class="p-3.5 flex items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <div class="w-8 h-8 rounded-lg bg-cobalt-tint/90 text-cobalt flex items-center justify-center shrink-0">
+                <i class="ri-wifi-line text-[16px]" aria-hidden="true"></i>
+              </div>
+              <div class="min-w-0">
+                <p class="text-[14px] font-medium text-ink">仅 Wi-Fi 下下载</p>
+                <p class="text-[11.5px] text-ink-subtle truncate">默认关闭，开启后将限制移动网络下载</p>
+              </div>
+            </div>
+            <button type="button" role="switch" aria-checked="false" aria-label="仅 Wi-Fi 下下载" onclick="toggleSwitch(this)" class="w-11 h-6 rounded-full bg-slate-300/80 p-0.5 transition-colors shrink-0 flex items-center">
+              <span class="w-5 h-5 rounded-full bg-white shadow-xs transition-transform"></span>
+            </button>
+          </div>
+
+          <a aria-disabled="true" class="p-3.5 flex items-center justify-between gap-3 hover:bg-white/40 transition-colors">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <div class="w-8 h-8 rounded-lg bg-cobalt-tint/90 text-cobalt flex items-center justify-center shrink-0">
+                <i class="ri-route-line text-[16px]" aria-hidden="true"></i>
+              </div>
+              <div class="min-w-0">
+                <p class="text-[14px] font-medium text-ink">下载通道与镜像</p>
+                <p class="text-[11.5px] text-ink-subtle truncate">当前：GitHub 官方直连</p>
+              </div>
+            </div>
+            <i class="ri-arrow-right-s-line text-[18px] text-ink-subtle shrink-0" aria-hidden="true"></i>
+          </a>
+
+          <div class="p-3.5 flex items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5">
+              <div class="w-8 h-8 rounded-lg bg-cobalt-tint/90 text-cobalt flex items-center justify-center shrink-0">
+                <i class="ri-stack-line text-[16px]" aria-hidden="true"></i>
+              </div>
+              <div>
+                <p class="text-[14px] font-medium text-ink">最大并行下载数</p>
+                <p class="text-[11.5px] text-ink-subtle">同时传输的任务上限</p>
+              </div>
+            </div>
+            <span class="font-mono text-[13px] font-semibold text-cobalt-ink px-2.5 py-1 rounded-lg bg-cobalt-tint/90">2</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Install & Verification -->
+      <section class="flex flex-col gap-1.5">
+        <h2 class="px-1 text-[12px] font-semibold text-ink-subtle">安装与校验</h2>
+        <div class="rounded-2xl glass-light divide-y divide-slate-200/50">
+          <div class="p-3.5 flex items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5">
+              <div class="w-8 h-8 rounded-lg bg-emerald-500/12 text-emerald-700 flex items-center justify-center shrink-0">
+                <i class="ri-shield-check-line text-[16px]" aria-hidden="true"></i>
+              </div>
+              <div>
+                <p class="text-[14px] font-medium text-ink">自动校验 SHA-256</p>
+                <p class="text-[11.5px] text-ink-subtle">下载完成后核对官方哈希值</p>
+              </div>
+            </div>
+            <button type="button" role="switch" aria-checked="true" aria-label="自动校验 SHA-256" onclick="toggleSwitch(this)" class="w-11 h-6 rounded-full bg-cobalt p-0.5 transition-colors shrink-0 flex items-center justify-end">
+              <span class="w-5 h-5 rounded-full bg-white shadow-xs transition-transform"></span>
+            </button>
+          </div>
+
+          <a aria-disabled="true" class="p-3.5 flex items-center justify-between gap-3 hover:bg-white/40 transition-colors">
+            <div class="flex items-center gap-2.5">
+              <div class="w-8 h-8 rounded-lg bg-cobalt-tint/90 text-cobalt flex items-center justify-center shrink-0">
+                <i class="ri-install-line text-[16px]" aria-hidden="true"></i>
+              </div>
+              <div>
+                <p class="text-[14px] font-medium text-ink">安装未知来源应用权限</p>
+                <p class="text-[11.5px] text-ink-subtle">已授权，点击查看系统引导</p>
+              </div>
+            </div>
+            <i class="ri-arrow-right-s-line text-[18px] text-ink-subtle shrink-0" aria-hidden="true"></i>
+          </a>
+        </div>
+      </section>
+
+      <!-- About GitTrove -->
+      <section class="rounded-2xl glass-light p-3.5 flex items-center gap-3">
+        <div class="w-10 h-10 rounded-xl bg-cobalt flex items-center justify-center shrink-0 shadow-[0_2px_8px_-2px_rgba(0,75,195,0.38)]">
+          <svg class="w-5 h-5 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M12 3v3M12 18v3M4.93 4.93l2.12 2.12M16.95 16.95l2.12 2.12M3 12h3M18 12h3"></path>
+          </svg>
+        </div>
+        <div class="flex-1 min-w-0">
+          <div class="flex items-center gap-2">
+            <span class="text-[14.5px] font-bold text-ink">GitTrove</span>
+            <span class="font-mono text-[11.5px] text-cobalt-ink bg-cobalt-tint/90 px-1.5 py-0.5 rounded-md">v1.4.2</span>
+          </div>
+          <p class="text-[11.5px] text-ink-subtle font-mono truncate mt-0.5">lifei6671/github-downloader</p>
+        </div>
+      </section>
+    </main>
+
+    <!-- Split Liquid Glass Bottom Navigation (Standalone Circular Settings Active) -->
+    <nav aria-label="全局导航" class="fixed bottom-0 left-0 right-0 max-w-md mx-auto z-30 px-4 pb-1.5 pointer-events-none">
+      <div class="flex items-center gap-2.5">
+        <div class="pointer-events-auto flex-1 rounded-full glass-strong p-1 grid grid-cols-4 gap-0.5">
+          <a href="../app-store/home-light.html" class="h-12 rounded-full text-ink-muted hover:text-ink hover:bg-white/40 flex flex-col items-center justify-center gap-0.5 transition-colors">
+            <i class="ri-store-2-line text-[17px]" aria-hidden="true"></i>
+            <span class="text-[10.5px] font-medium whitespace-nowrap">应用商城</span>
+          </a>
+          <a href="../search/home-light.html" class="h-12 rounded-full text-ink-muted hover:text-ink hover:bg-white/40 flex flex-col items-center justify-center gap-0.5 transition-colors">
+            <i class="ri-search-2-line text-[17px]" aria-hidden="true"></i>
+            <span class="text-[10.5px] font-medium whitespace-nowrap">搜索</span>
+          </a>
+          <a href="../my-apps/list-light.html" class="h-12 rounded-full text-ink-muted hover:text-ink hover:bg-white/40 flex flex-col items-center justify-center gap-0.5 transition-colors">
+            <i class="ri-apps-2-line text-[17px]" aria-hidden="true"></i>
+            <span class="text-[10.5px] font-medium whitespace-nowrap">我的应用</span>
+          </a>
+          <a href="../downloads/manager-light.html" class="h-12 rounded-full text-ink-muted hover:text-ink hover:bg-white/40 flex flex-col items-center justify-center gap-0.5 transition-colors">
+            <span class="relative inline-flex">
+              <i class="ri-download-2-line text-[17px]" aria-hidden="true"></i>
+              <span class="absolute -top-0.5 -right-2.5 min-w-4 h-4 px-1 rounded-full bg-cobalt text-white text-[10px] leading-4 text-center tabular-nums font-semibold">1</span>
+            </span>
+            <span class="text-[10.5px] font-medium whitespace-nowrap">下载</span>
+          </a>
+        </div>
+        <a href="general-light.html" aria-current="page" aria-label="设置" class="pointer-events-auto w-[60px] h-[60px] shrink-0 rounded-full glass-strong text-cobalt flex flex-col items-center justify-center gap-0.5 ring-2 ring-cobalt/25 bg-cobalt-tint/60">
+          <i class="ri-settings-4-fill text-[19px]" aria-hidden="true"></i>
+          <span class="text-[10.5px] font-semibold leading-none">设置</span>
+        </a>
+      </div>
+      <div class="h-4 flex items-center justify-center">
+        <div class="w-28 h-1 rounded-full bg-slate-400/50"></div>
+      </div>
+    </nav>
+  </div>
+
+  <script>
+    function toggleSwitch(btn) {
+      const checked = btn.getAttribute('aria-checked') === 'true';
+      btn.setAttribute('aria-checked', String(!checked));
+      if (!checked) {
+        btn.className = 'w-11 h-6 rounded-full bg-cobalt p-0.5 transition-colors shrink-0 flex items-center justify-end';
+      } else {
+        btn.className = 'w-11 h-6 rounded-full bg-slate-300/80 p-0.5 transition-colors shrink-0 flex items-center';
+      }
+    }
+  </script>
+
+
+</body></html>

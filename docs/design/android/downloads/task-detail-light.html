@@ -1,0 +1,259 @@
+<!DOCTYPE html><html lang="zh-CN"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>下载任务详情（下载中）· 液态玻璃 — GitTrove</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            cobalt: {
+              DEFAULT: '#004BC3',
+              bright: '#1D63ED',
+              tint: '#EBF2FF',
+              ink: '#003A9B',
+            },
+            ink: {
+              DEFAULT: '#12151C',
+              muted: '#495264',
+              subtle: '#586174',
+            },
+            frame: '#E8EDF7'
+          },
+          fontFamily: {
+            sans: ['"Noto Sans SC"', 'system-ui', 'sans-serif'],
+            mono: ['"Spline Sans Mono"', 'monospace'],
+          }
+        }
+      }
+    };
+  </script>
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Spline+Sans+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+  <link href="https://cdn.jsdelivr.net/npm/remixicon@4.5.0/fonts/remixicon.css" rel="stylesheet">
+  <style>
+    [hidden] { display: none !important; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    .ambient-canvas {
+      background-color: #F7F9FC;
+      background-image:
+        radial-gradient(circle at 14% 10%, rgba(218, 232, 255, 0.56) 0%, rgba(218, 232, 255, 0) 48%),
+        radial-gradient(circle at 86% 16%, rgba(233, 228, 253, 0.46) 0%, rgba(233, 228, 253, 0) 44%),
+        radial-gradient(circle at 80% 78%, rgba(220, 235, 255, 0.42) 0%, rgba(220, 235, 255, 0) 48%),
+        linear-gradient(180deg, #FAFBFD 0%, #F5F8FE 50%, #F7F6FC 100%);
+    }
+    .glass-light {
+      background: linear-gradient(155deg, rgba(255, 255, 255, 0.74) 0%, rgba(255, 255, 255, 0.56) 100%);
+      border: 1px solid rgba(255, 255, 255, 0.92);
+      box-shadow: 0 6px 18px -10px rgba(20, 42, 95, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.98);
+    }
+    .glass-medium {
+      background: rgba(255, 255, 255, 0.68);
+      -webkit-backdrop-filter: blur(14px) saturate(145%);
+      backdrop-filter: blur(14px) saturate(145%);
+      border: 1px solid rgba(255, 255, 255, 0.88);
+      box-shadow: 0 6px 16px -8px rgba(18, 38, 90, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.96);
+    }
+    .readable-surface {
+      background: rgba(255, 255, 255, 0.90);
+      border: 1px solid rgba(255, 255, 255, 0.96);
+    }
+    .glass-strong {
+      background: linear-gradient(165deg, rgba(255, 255, 255, 0.72) 0%, rgba(246, 249, 255, 0.58) 100%);
+      -webkit-backdrop-filter: blur(24px) saturate(175%);
+      backdrop-filter: blur(24px) saturate(175%);
+      border: 1px solid rgba(255, 255, 255, 0.88);
+      box-shadow:
+        0 8px 22px -10px rgba(18, 40, 95, 0.10),
+        0 2px 6px -2px rgba(18, 40, 95, 0.04),
+        inset 0 1px 0 rgba(255, 255, 255, 0.98),
+        inset 0 -1px 0 rgba(255, 255, 255, 0.55);
+    }
+    .glass-pill-active {
+      background: linear-gradient(180deg, rgba(29, 99, 237, 0.13) 0%, rgba(0, 75, 195, 0.09) 100%);
+      border: 1px solid rgba(0, 75, 195, 0.12);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.75);
+    }
+  </style>
+</head>
+<body class="bg-frame text-ink font-sans antialiased">
+  <div class="h-[884px] max-w-md mx-auto ambient-canvas flex flex-col relative overflow-hidden" data-stitch-vh="h-[884px]===h-screen">
+    <!-- Android Status Bar -->
+    <div class="h-7 px-4 flex items-center justify-between text-ink-muted shrink-0">
+      <span class="font-medium text-[12px] tabular-nums">9:41</span>
+      <div class="flex items-center gap-1.5 text-[13px]">
+        <i class="ri-bar-chart-2-fill" aria-hidden="true"></i>
+        <i class="ri-wifi-line" aria-hidden="true"></i>
+        <i class="ri-battery-fill" aria-hidden="true"></i>
+      </div>
+    </div>
+
+    <!-- Header -->
+    <header class="px-4 pt-1.5 pb-3 shrink-0 flex items-center justify-between">
+      <div class="flex items-center gap-2.5">
+        <a href="manager-light.html" aria-label="返回下载管理" class="w-9 h-9 rounded-full glass-medium flex items-center justify-center text-ink hover:text-cobalt transition-colors">
+          <i class="ri-arrow-left-line text-[18px]" aria-hidden="true"></i>
+        </a>
+        <h1 class="text-[17px] font-bold tracking-tight text-ink">下载任务详情</h1>
+      </div>
+      <a href="../app-detail/overview-light.html?from=downloads" class="h-8 px-3 rounded-lg bg-cobalt-tint/90 text-cobalt-ink text-[12px] font-semibold inline-flex items-center gap-1 hover:bg-cobalt hover:text-white transition-colors">
+        <span>应用详情</span>
+      </a>
+    </header>
+
+    <!-- Scrollable Detail Content -->
+    <main class="flex-1 overflow-y-auto no-scrollbar px-4 pb-28 flex flex-col gap-3">
+      <!-- Hero Active Transfer Card -->
+      <section class="rounded-3xl glass-medium p-4 flex flex-col gap-3.5">
+        <div class="flex items-center gap-3">
+          <svg class="w-12 h-12 rounded-xl shadow-xs shrink-0" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+            <rect width="48" height="48" rx="12" fill="#3B82F6"></rect>
+            <circle cx="31" cy="17" r="7" fill="#FBBF24"></circle>
+            <path d="M14 33h19a6 6 0 0 0 1-11.9A8.5 8.5 0 0 0 17.5 20a6.5 6.5 0 0 0-3.5 13Z" fill="#FFFFFF"></path>
+          </svg>
+          <div class="flex-1 min-w-0">
+            <div class="flex items-center justify-between gap-2">
+              <h2 class="text-[16px] font-bold text-ink truncate">Breezy Weather</h2>
+              <span id="status-badge" class="px-2.5 py-0.5 rounded-full bg-cobalt-tint text-cobalt-ink text-[11px] font-semibold shrink-0">正在下载</span>
+            </div>
+            <p class="font-mono text-[11.5px] text-ink-subtle mt-0.5 truncate">v5.2.9 · arm64-v8a</p>
+          </div>
+        </div>
+
+        <!-- Readable Filename Box -->
+        <div class="rounded-xl readable-surface px-3 py-2 flex items-center justify-between gap-2">
+          <span class="font-mono text-[11.5px] text-ink-muted truncate">breezy-weather-arm64-v8a-v5.2.9.apk</span>
+          <span class="font-mono text-[11.5px] font-medium text-cobalt-ink tabular-nums shrink-0">68%</span>
+        </div>
+
+        <!-- Progress Bar & Metrics -->
+        <div class="flex flex-col gap-2">
+          <div class="h-2 rounded-full bg-slate-200/80 overflow-hidden">
+            <div id="progress-bar" class="h-full w-[68%] rounded-full bg-cobalt transition-all"></div>
+          </div>
+          <div class="flex items-center justify-between text-[12px] text-ink-muted tabular-nums">
+            <span>12.5 MB / 18.4 MB</span>
+            <span id="speed-text" class="text-cobalt-ink font-medium">3.8 MB/s · 剩余 2 秒</span>
+          </div>
+        </div>
+
+        <!-- Action Buttons -->
+        <div class="grid grid-cols-2 gap-2.5 pt-1">
+          <button id="pause-btn" type="button" onclick="togglePause()" class="h-10 rounded-xl bg-cobalt-tint/90 text-cobalt-ink text-[13px] font-semibold flex items-center justify-center gap-1.5 hover:bg-cobalt hover:text-white transition-colors">
+            <i class="ri-pause-line text-[16px]" aria-hidden="true"></i>
+            <span>暂停下载</span>
+          </button>
+          <a href="manager-light.html" class="h-10 rounded-xl bg-rose-50/90 text-rose-700 text-[13px] font-semibold flex items-center justify-center gap-1.5 hover:bg-rose-100 transition-colors">
+            <i class="ri-close-circle-line text-[16px]" aria-hidden="true"></i>
+            <span>取消任务</span>
+          </a>
+        </div>
+      </section>
+
+      <!-- Transfer & Network Info -->
+      <section class="rounded-2xl glass-light p-4 flex flex-col gap-3">
+        <h3 class="text-[13.5px] font-semibold text-ink">传输与网络信息</h3>
+        <div class="flex flex-col gap-2.5 text-[12.5px]">
+          <div class="flex items-center justify-between gap-3">
+            <span class="text-ink-subtle shrink-0">加速节点</span>
+            <span class="text-ink font-medium text-right">GitHub 镜像节点 · 香港优选</span>
+          </div>
+          <div class="flex items-center justify-between gap-3">
+            <span class="text-ink-subtle shrink-0">并发连接</span>
+            <span class="text-ink font-medium tabular-nums">4 线程分段传输</span>
+          </div>
+          <div class="flex items-center justify-between gap-3">
+            <span class="text-ink-subtle shrink-0">网络策略</span>
+            <span class="text-ink font-medium">不限网络（Wi-Fi / 移动数据）</span>
+          </div>
+          <div class="flex flex-col gap-1 pt-1">
+            <span class="text-ink-subtle">保存路径</span>
+            <div class="rounded-xl readable-surface px-3 py-2 font-mono text-[11px] text-ink-muted break-all">
+              Download/GitTrove/breezy-weather-arm64-v8a-v5.2.9.apk
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Pending Integrity Verification -->
+      <section class="rounded-2xl glass-light p-4 flex flex-col gap-2.5">
+        <div class="flex items-center justify-between gap-2">
+          <h3 class="text-[13.5px] font-semibold text-ink">完整性校验</h3>
+          <span class="px-2 py-0.5 rounded-full bg-slate-100 text-ink-muted text-[11px] font-medium">待校验</span>
+        </div>
+        <p class="text-[12px] text-ink-muted leading-relaxed">
+          下载完成后将自动计算本地 APK 的 SHA-256 摘要，并与 GitHub 官方 Release 校验值比对。
+        </p>
+        <div class="rounded-xl readable-surface px-3 py-2 flex flex-col gap-1">
+          <span class="text-[11px] text-ink-subtle">预期 SHA-256 摘要</span>
+          <span class="font-mono text-[11px] text-ink-muted break-all">8f4e2a9c1b7d305e6a4f9c2810b7d3e94a1c8f2b6d0e3a7c5192b84d71b3d0e4</span>
+        </div>
+      </section>
+    </main>
+
+    <!-- Persistent Split Liquid Glass Bottom Navigation -->
+    <nav aria-label="全局导航" class="fixed bottom-0 left-0 right-0 max-w-md mx-auto z-30 px-4 pb-1.5 pointer-events-none">
+      <div class="flex items-center gap-2.5">
+        <div class="pointer-events-auto flex-1 rounded-full glass-strong p-1 grid grid-cols-4 gap-0.5">
+          <a href="../app-store/home-light.html" class="h-12 rounded-full text-ink-muted hover:text-ink hover:bg-white/40 flex flex-col items-center justify-center gap-0.5 transition-colors">
+            <i class="ri-store-2-line text-[17px]" aria-hidden="true"></i>
+            <span class="text-[10.5px] font-medium whitespace-nowrap">应用商城</span>
+          </a>
+          <a href="../search/home-light.html" class="h-12 rounded-full text-ink-muted hover:text-ink hover:bg-white/40 flex flex-col items-center justify-center gap-0.5 transition-colors">
+            <i class="ri-search-2-line text-[17px]" aria-hidden="true"></i>
+            <span class="text-[10.5px] font-medium whitespace-nowrap">搜索</span>
+          </a>
+          <a href="../my-apps/list-light.html" class="h-12 rounded-full text-ink-muted hover:text-ink hover:bg-white/40 flex flex-col items-center justify-center gap-0.5 transition-colors">
+            <i class="ri-apps-2-line text-[17px]" aria-hidden="true"></i>
+            <span class="text-[10.5px] font-medium whitespace-nowrap">我的应用</span>
+          </a>
+          <a href="manager-light.html" aria-current="page" class="h-12 rounded-full glass-pill-active text-cobalt flex flex-col items-center justify-center gap-0.5">
+            <span class="relative inline-flex">
+              <i class="ri-download-2-fill text-[17px]" aria-hidden="true"></i>
+              <span class="absolute -top-0.5 -right-2.5 min-w-4 h-4 px-1 rounded-full bg-cobalt text-white text-[10px] leading-4 text-center tabular-nums font-semibold">1</span>
+            </span>
+            <span class="text-[10.5px] font-semibold whitespace-nowrap">下载</span>
+          </a>
+        </div>
+        <a href="../settings/general-light.html" aria-label="设置" class="pointer-events-auto w-[60px] h-[60px] shrink-0 rounded-full glass-strong text-ink-muted hover:text-cobalt flex flex-col items-center justify-center gap-0.5 transition-colors">
+          <i class="ri-settings-4-line text-[19px]" aria-hidden="true"></i>
+          <span class="text-[10.5px] font-medium leading-none">设置</span>
+        </a>
+      </div>
+      <div class="h-4 flex items-center justify-center">
+        <div class="w-28 h-1 rounded-full bg-slate-400/50"></div>
+      </div>
+    </nav>
+  </div>
+
+  <script>
+    let paused = false;
+    function togglePause() {
+      paused = !paused;
+      const badge = document.getElementById('status-badge');
+      const speed = document.getElementById('speed-text');
+      const bar = document.getElementById('progress-bar');
+      const btn = document.getElementById('pause-btn');
+
+      if (paused) {
+        badge.textContent = '已暂停';
+        badge.className = 'px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-700 text-[11px] font-semibold shrink-0';
+        speed.textContent = '任务已暂停 · 可随时恢复';
+        speed.className = 'text-amber-700 font-medium';
+        bar.className = 'h-full w-[68%] rounded-full bg-amber-500 transition-all';
+        btn.innerHTML = '<i class="ri-play-line text-[16px]" aria-hidden="true"></i><span>继续下载</span>';
+      } else {
+        badge.textContent = '正在下载';
+        badge.className = 'px-2.5 py-0.5 rounded-full bg-cobalt-tint text-cobalt-ink text-[11px] font-semibold shrink-0';
+        speed.textContent = '3.8 MB/s · 剩余 2 秒';
+        speed.className = 'text-cobalt-ink font-medium';
+        bar.className = 'h-full w-[68%] rounded-full bg-cobalt transition-all';
+        btn.innerHTML = '<i class="ri-pause-line text-[16px]" aria-hidden="true"></i><span>暂停下载</span>';
+      }
+    }
+  </script>
+
+
+</body></html>

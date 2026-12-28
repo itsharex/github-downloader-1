@@ -120,6 +120,24 @@ func (s *Service) proxyExit() *proxyExit {
 
 func (s *Service) ProxyEnabled() bool { return s.proxyExit() != nil }
 
+// ApplyProxyTo recreates the exit on the Android network's own dialer.
+// Never share sockets or replace an unavailable authenticated exit with direct access.
+func (s *Service) ApplyProxyTo(bound *Service) {
+	p := s.proxyExit()
+	if p == nil {
+		if bound.ProxyEnabled() {
+			bound.SetProxy(ProxyEndpoint{}, ProxyLogin{}, false)
+		}
+		return
+	}
+	var login ProxyLogin
+	if p.url != nil && p.url.User != nil {
+		login.Username = p.url.User.Username()
+		login.Password, _ = p.url.User.Password()
+	}
+	bound.SetProxy(p.endpoint, login, p.url == nil)
+}
+
 func (p *proxyExit) closeIdle() {
 	if p != nil {
 		p.official.CloseIdleConnections()
@@ -158,6 +176,7 @@ func (s *Service) SetProxy(ep ProxyEndpoint, login ProxyLogin, unavailable bool)
 		state.status = RelayStatus{RelaySource: state.status.RelaySource}
 		state.marketUntil = time.Time{}
 	}
+	s.recentAPIProbe = Check{}
 	s.relayPreferred = emptyString
 	s.recent = nil
 	s.latency = nil

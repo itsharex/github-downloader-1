@@ -45,7 +45,8 @@ type CatalogChoice struct {
 }
 
 type CatalogOrigin struct {
-	Local                           bool `json:",omitempty"`
+	History                         int64 `json:",omitempty"`
+	Local                           bool  `json:",omitempty"`
 	SourceID                        int64
 	Source, UUID, Commit, Snapshot  string
 	Revision                        int32
@@ -225,6 +226,10 @@ func (p CatalogPlan) fingerprint() string {
 	return catalog.Digest(raw)
 }
 func (a *App) PreviewCatalogDownload(ctx context.Context, c CatalogChoice) (CatalogPlan, error) {
+	return a.previewCatalogDownload(ctx, c, false)
+}
+
+func (a *App) previewCatalogDownload(ctx context.Context, c CatalogChoice, cacheCustom bool) (CatalogPlan, error) {
 	selected, p, src, meta, err := a.catalogUpstream(ctx, c)
 	s := selected.binding
 	market := s.IsMarket() && s.Name == github.ProjectCatalog
@@ -256,7 +261,7 @@ func (a *App) PreviewCatalogDownload(ctx context.Context, c CatalogChoice) (Cata
 	if c.History != unsetID && c.HistoryTag != emptyString && c.HistoryTag != r.Tag {
 		return CatalogPlan{}, catalog.ErrChanged
 	}
-	if market {
+	if market || cacheCustom {
 		// Publish the complete official scan. A catalog lock may intentionally
 		// select just one of the release's files for this download.
 		tag, mixed := marketReleaseKey(p.Policy, c)
@@ -266,7 +271,7 @@ func (a *App) PreviewCatalogDownload(ctx context.Context, c CatalogChoice) (Cata
 		if err := a.GitHub.SaveRepositoryRelease(ctx, meta.ID, r, tag, mixed); err != nil {
 			return CatalogPlan{}, err
 		}
-		if tag == emptyString {
+		if market && tag == emptyString {
 			a.Library.Notify()
 		}
 	}
@@ -313,7 +318,7 @@ func (a *App) officialCatalogPlan(selected selectedCatalog, p catalog.Package, c
 }
 func catalogPlan(s store.CatalogSource, p catalog.Package, c CatalogChoice, r github.Release, info catalog.MarketApp) (CatalogPlan, error) {
 	repoID := p.Repository.NumericID()
-	origin := CatalogOrigin{Local: s.Local, SourceID: s.ID, Source: s.Name, UUID: s.UUID, Commit: s.Commit, Snapshot: s.Hash, Revision: s.Revision, Schema: s.Schema, Match: s.Match, PackageID: p.ID, Hash: c.Hash}
+	origin := CatalogOrigin{History: c.History, Local: s.Local, SourceID: s.ID, Source: s.Name, UUID: s.UUID, Commit: s.Commit, Snapshot: s.Hash, Revision: s.Revision, Schema: s.Schema, Match: s.Match, PackageID: p.ID, Hash: c.Hash}
 	plan := CatalogPlan{market: s.IsMarket() && s.Name == github.ProjectCatalog, Origin: origin, Choice: c, RepoID: repoID, ReleaseID: r.ID, Owner: r.Owner, Repo: r.Repo, Tag: r.Tag, Provider: r.Provider, Prerelease: r.Prerelease, PublishedAt: r.PublishedAt, observed: r.FetchedAt}
 	files, err := catalogFiles(p, r, info)
 	if err != nil {

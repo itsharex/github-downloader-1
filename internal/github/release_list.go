@@ -14,12 +14,15 @@ import (
 )
 
 const (
+	mobilePreviewTTL       = 12 * time.Hour
+	historyRefreshPrefix   = "history-refresh/"
 	legacyTrackingPageSize = 5
 	reducedReleasePageSize = 5
 	minReleasePageSize     = 1
 	MaxPickerPage          = 100
 	nextReleaseLink        = `rel="next"`
 	menuHeadPrefix         = "path-menu/"
+	listedAPKSuffix        = ".apk"
 )
 
 type ReleaseListPage struct {
@@ -28,6 +31,7 @@ type ReleaseListPage struct {
 	More               bool
 	ETag, LastModified string
 	FetchedAt          time.Time
+	Stale              bool `json:"-"` // Display only. Refresh failed, keep the original observation time.
 	TrackingUpdated    bool `json:"-"`
 	ConfirmedEmpty     bool `json:"-"` // A complete search traversal found no public releases.
 	links              []string
@@ -113,11 +117,46 @@ func smallerListSize(size int, err error) (int, bool) {
 	return minReleasePageSize, true
 }
 
+const listedNotesRunes = 160
+const listedNotesEnd = "…"
+
+// Keep a small display hint without turning a list response into a detail record.
+func (r *Release) summarizeNotes() {
+	if r.Body == emptyString {
+		return
+	}
+	notes := strings.TrimSpace(r.Body)
+	count := firstIndex
+	for i := range notes {
+		if count == listedNotesRunes {
+			r.ListedNotes = strings.TrimSpace(notes[:i]) + listedNotesEnd
+			r.Body = emptyString
+			return
+		}
+		count++
+	}
+	r.ListedNotes = strings.Clone(notes)
+	r.Body = emptyString
+}
+
 func (p *ReleaseListPage) summarize() {
 	for i := range p.Items {
-		p.Items[i].Assets = nil
-		p.Items[i].Body = emptyString
+		p.Items[i].summarizeAssets()
+		p.Items[i].summarizeNotes()
 	}
+}
+
+func (r *Release) summarizeAssets() {
+	if r.Assets == nil {
+		return
+	}
+	r.ListedAPKs = []string{}
+	for _, a := range r.Assets {
+		if a.State == assetUploaded && strings.HasSuffix(strings.ToLower(a.Name), listedAPKSuffix) {
+			r.ListedAPKs = append(r.ListedAPKs, a.Name)
+		}
+	}
+	r.Assets = nil
 }
 
 // Take a copy before summarize drops the body and assets. A reduced page
@@ -246,11 +285,24 @@ func (c *Client) ListReleases(ctx context.Context, owner, repo string, page int)
 func (c *Client) cachedRepositoryMenu(ctx context.Context, q Query, page, size int) (ReleaseListPage, bool) {
 	key := releasePageKey(q.cachePrefix, q.Owner, q.Repo, size, page)
 	var saved ReleaseListPage
-	if c.Store == nil || !c.loadCache(ctx, key, &saved) || saved.Number != page || saved.Size != size ||
-		!freshPreview(saved.FetchedAt, pickerPageTTL) || !c.PreviewFresh(ctx, q.Owner, q.Repo, saved.FetchedAt) {
+	if c.Store == nil || !c.loadCache(ctx, key, &saved) || saved.Number != page || saved.Size != size {
 		return ReleaseListPage{}, false
 	}
-	bound, err := c.Store.ReleaseCacheID(ctx, previewPath(q.Owner, q.Repo))
+	if !freshPreview(saved.FetchedAt, pickerPageTTL) || !c.PreviewFresh(ctx, q.Owner, q.Repo, saved.FetchedAt) {
+		return ReleaseListPage{}, false
+	}
+	return c.validRepositoryMenu(ctx, q, saved)
+}
+
+func (c *Client) validRepositoryMenu(ctx context.Context, q Query, saved ReleaseListPage) (ReleaseListPage, bool) {
+	if saved.FetchedAt.IsZero() || saved.FetchedAt.After(time.Now()) {
+		return ReleaseListPage{}, false
+	}
+	var bound int64
+	var err error
+	if c.Store != nil {
+		bound, err = c.Store.ReleaseCacheID(ctx, previewPath(q.Owner, q.Repo))
+	}
 	if err != nil || bound != unsetID && bound != q.repositoryID {
 		return ReleaseListPage{}, false
 	}
@@ -261,6 +313,154 @@ func (c *Client) cachedRepositoryMenu(ctx context.Context, q Query, page, size i
 		saved.Items[i].RepositoryID = q.repositoryID
 	}
 	return saved, true
+}
+
+// RequestHistoryRefresh expires all older pages without deleting the offline
+// copy or invalidating verified release details and asset scans.
+func (c *Client) RequestHistoryRefresh(ctx context.Context, owner, repo string, at time.Time) error {
+	if c.Store == nil {
+		c.discardPreview(owner, repo)
+		return nil
+	}
+	return c.Store.Put(ctx, historyRefreshPrefix+previewPath(owner, repo), at)
+}
+
+// PublishHistory keeps the complete, unfiltered pages already read by a
+// successful Android check. A latest-only check cannot supply a list: mark
+// older pages for refresh on next open if the release was not in the list.
+func (s *SubscriptionSource) PublishHistory(ctx context.Context, started time.Time, latest Release, manual bool) error {
+	c := s.client
+	if c.Store == nil {
+		return nil
+	}
+	q := repositoryQuery(s.owner, s.repo, s.id, emptyString, true)
+	refresh := manual
+	var previous ReleaseListPage
+	if !manual && latest.ID != unsetID && c.loadCache(ctx, q.menuPageKey(), &previous) && previous.FetchedAt.Before(started) {
+		refresh = !slices.ContainsFunc(previous.Items, func(r Release) bool {
+			return r.ID == latest.ID && r.Tag == latest.Tag && r.Prerelease == latest.Prerelease
+		})
+	}
+	if refresh {
+		if err := c.RequestHistoryRefresh(ctx, s.owner, s.repo, started); err != nil {
+			return err
+		}
+	}
+	for page := previewFirstPage; page <= previewPageLimit; page++ {
+		v, ok := c.previewPage(s.preview, page, mobilePreviewTTL)
+		if !ok || v.historyID != s.id || v.at.Before(started) || v.size != ReleasesPageSize {
+			break
+		}
+		list := ReleaseListPage{Number: page, Size: v.size, Items: v.rows, More: v.more, FetchedAt: v.at}
+		if err := c.Store.Put(ctx, releasePageKey(q.cachePrefix, s.owner, s.repo, v.size, page), list); err != nil {
+			return err
+		}
+		if !v.more {
+			break
+		}
+	}
+	return nil
+}
+
+func (c *Client) historyFresh(ctx context.Context, q Query, at time.Time) bool {
+	if !freshPreview(at, mobilePreviewTTL) {
+		return false
+	}
+	if c.Store != nil {
+		path := previewPath(q.Owner, q.Repo)
+		for _, prefix := range []string{historyRefreshPrefix, previewInvalidationPrefix} {
+			var refresh time.Time
+			if c.loadCache(ctx, prefix+path, &refresh) && at.Before(refresh) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// HistoryPage shares verified summaries without updating a tracking head.
+// A selection may already have checked the public parent for a missing latest.
+func (s *SearchSelection) HistoryPage(ctx context.Context, page, size int, refresh bool) (ReleaseListPage, error) {
+	if err := s.ready(ctx); err != nil {
+		return ReleaseListPage{}, err
+	}
+	c, owner, repo, id := s.shared, s.Owner, s.Repo, s.ID
+	if err := c.CheckRepositoryIdentity(ctx, owner, repo, id); err != nil {
+		return ReleaseListPage{}, err
+	}
+	q := repositoryQuery(owner, repo, id, emptyString, true)
+	bucket := c.previewFor(owner, repo, id, s.source.account)
+	key := releasePageKey(q.cachePrefix, owner, repo, size, page)
+	cached := func() (ReleaseListPage, bool) {
+		// A separate check may have published a newer page to SQLite.
+		// On ties keep the memory-only APK counts for the same observation.
+		var saved ReleaseListPage
+		disk := c.Store != nil && c.loadCache(ctx, key, &saved) && saved.Number == page &&
+			(saved.Size == size || page == previewFirstPage && saved.Size < size && (saved.Size == reducedReleasePageSize || saved.Size == minReleasePageSize))
+		if v, ok := c.previewPage(bucket, page, mobilePreviewTTL); ok && v.historyID == id &&
+			(v.size == size || page == previewFirstPage && v.reduced && v.size < size) && (!disk || !v.at.Before(saved.FetchedAt)) {
+			saved = ReleaseListPage{Number: page, Size: v.size, Items: v.rows, More: v.more, FetchedAt: v.at}
+		} else if !disk {
+			return ReleaseListPage{}, false
+		}
+		return c.validRepositoryMenu(ctx, q, saved)
+	}
+	if !refresh {
+		if saved, ok := cached(); ok && c.historyFresh(ctx, q, saved.FetchedAt) {
+			return saved, nil
+		}
+	}
+	list, err := s.Menu(ctx, page, size)
+	if err != nil {
+		// Age and manual refresh require a live attempt, but never erase the
+		// last good list. Recheck identity and withdrawals after the attempt.
+		if !refresh && CanReuseRelease(ctx, err) && s.ready(ctx) == nil && c.CheckRepositoryIdentity(ctx, owner, repo, id) == nil {
+			if saved, ok := cached(); ok && len(saved.Items) != previewNoRows {
+				saved.Stale = true
+				return saved, nil
+			}
+		}
+		return ReleaseListPage{}, err
+	}
+	if c.Store != nil {
+		// Only a successful pull can move page boundaries. Keep older
+		// pages for offline use, but revalidate them when scrolling.
+		if refresh && page == previewFirstPage {
+			if err := c.RequestHistoryRefresh(ctx, owner, repo, list.FetchedAt); err != nil {
+				return ReleaseListPage{}, err
+			}
+		}
+		// A size-limited first page must be findable by the initial request
+		// after restart. Subsequent pages continue with the returned size.
+		if list.Number != page {
+			key = releasePageKey(q.cachePrefix, owner, repo, list.Size, list.Number)
+		}
+		if err := c.Store.Put(ctx, key, list); err != nil {
+			return ReleaseListPage{}, err
+		}
+	}
+	c.verifiedParent(ctx, bucket)
+	c.savePreviewPage(bucket, list.Number, previewPage{historyID: id, size: list.Size, reduced: list.Size < size, rows: list.Items, more: list.More, at: list.FetchedAt, pickerLinks: list.links, rawCount: list.rawCount})
+	return list, nil
+}
+
+// RepositoryHistory resolves an unknown path once and reuses that public
+// parent check for the first page.
+func (c *Client) RepositoryHistory(ctx context.Context, owner, repo string, id int64, page, size int, refresh bool) (ReleaseListPage, error) {
+	if id < unsetID || !validRepo(owner, repo) {
+		return ReleaseListPage{}, ErrSubscriptionIdentity
+	}
+	if id == unsetID {
+		id = c.PreviewRepositoryID(owner, repo)
+	}
+	if id == unsetID {
+		selection, err := c.SelectRepository(ctx, owner, repo, id)
+		if err != nil {
+			return ReleaseListPage{}, err
+		}
+		return selection.HistoryPage(ctx, page, size, refresh)
+	}
+	return c.searchSelection(owner, repo, id).HistoryPage(ctx, page, size, refresh)
 }
 
 // RepositoryMenuReleases never joins an unverified path preview. Only the

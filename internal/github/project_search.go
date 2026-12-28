@@ -43,6 +43,24 @@ type SearchPage struct {
 	Items         []SearchResult
 	Total         int
 	More, Partial bool
+	StaleAt       time.Time // Original fetch time when an expired page was reused.
+}
+
+// ValidCache checks the public display fields restored from local storage.
+// A partial response or an earlier fallback is never a new search result.
+func (p SearchPage) ValidCache() bool {
+	if p.Partial || !p.StaleAt.IsZero() || p.Total < emptyCount || len(p.Items) > network.SearchFetchSize {
+		return false
+	}
+	seen := make(map[int64]bool, len(p.Items))
+	for _, r := range p.Items {
+		if r.ID <= unsetID || seen[r.ID] || !validRepo(r.Owner, r.Repo) || r.Stars < SearchStarsUnknown ||
+			r.Description != searchText(r.Description, searchDescriptionLimit) || r.Language != searchText(r.Language, searchLanguageLimit) {
+			return false
+		}
+		seen[r.ID] = true
+	}
+	return true
 }
 
 // SearchRepositories fetches one page and never follows a link from the server.
@@ -53,9 +71,16 @@ func (c *Client) SearchRepositories(ctx context.Context, term string) (SearchPag
 // SearchRepositoriesFor keeps the account used to create a queued search's
 // cache key all the way through transport dispatch and result acceptance.
 func (c *Client) SearchRepositoriesFor(ctx context.Context, term string, account auth.Snapshot) (result SearchPage, err error) {
-	endpoint, err := network.RepositorySearchURL(term)
+	return c.SearchPageFor(ctx, term, firstPage, account)
+}
+
+func (c *Client) SearchPageFor(ctx context.Context, term string, page int, account auth.Snapshot) (result SearchPage, err error) {
+	endpoint, err := network.RepositorySearchPageURL(term, page)
 	if err != nil {
 		return SearchPage{}, err
+	}
+	if page != firstPage {
+		ctx = network.WithSearchPage(ctx, term, page)
 	}
 	ctx, cancel := context.WithTimeout(ctx, releaseTimeout)
 	defer cancel()
@@ -155,11 +180,13 @@ func decodeSearch(data []byte, endpoint *url.URL, links []string) (SearchPage, e
 	if len(list.Items) != emptyCount && len(result.Items) == emptyCount {
 		return SearchPage{}, ErrSearchResponse
 	}
+	page, _ := strconv.Atoi(endpoint.Query().Get(searchPageKey))
 	if len(links) == emptyCount {
-		result.More = len(list.Items) == network.SearchFetchSize && result.Total > network.SearchFetchSize
+		result.More = len(list.Items) == network.SearchFetchSize && result.Total > page*network.SearchFetchSize
 	} else {
 		result.More = searchNext(endpoint, links)
 	}
+	result.More = result.More && page < network.SearchPageLimit
 	return result, nil
 }
 
@@ -183,7 +210,8 @@ func searchText(s string, limit int) string {
 func searchNext(endpoint *url.URL, links []string) bool {
 	next := *endpoint
 	query := next.Query()
-	query.Set(searchPageKey, strconv.Itoa(firstPage+pageStep))
+	page, _ := strconv.Atoi(query.Get(searchPageKey))
+	query.Set(searchPageKey, strconv.Itoa(page+pageStep))
 	next.RawQuery = query.Encode()
 	for _, header := range links {
 		for _, part := range strings.Split(header, linkStart) {

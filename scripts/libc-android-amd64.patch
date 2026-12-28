@@ -1,0 +1,36 @@
+--- a/ccgo_linux_amd64.go
++++ b/ccgo_linux_amd64.go
+@@ -23541,2 +23541,3 @@
+ const AT_FDCWD = -100
++const androidNoFlags = 0
+ const AT_REMOVEDIR = 512
+@@ -133742,3 +133743,3 @@
+ 	X__procfdname(tls, bp, Uint32FromInt32(fd))
+-	return int32(X__syscall_ret(tls, Uint64FromInt64(X__syscall2(tls, int64(SYS_chmod), int64(bp), Int64FromUint32(mode)))))
++	return Xfchmodat(tls, AT_FDCWD, bp, mode, androidNoFlags)
+ }
+@@ -134058,3 +134059,3 @@
+ 	}
+-	return int32(X__syscall_ret(tls, Uint64FromInt64(X__syscall2(tls, int64(SYS_mkdir), int64(path), Int64FromUint32(mode)))))
++	return Xmkdirat(tls, AT_FDCWD, path, mode)
+ }
+@@ -149507,3 +149508,3 @@
+ 	}
+-	return int32(X__syscall_ret(tls, Uint64FromInt64(X__syscall2(tls, int64(SYS_access), int64(filename), int64(amode)))))
++	return Xfaccessat(tls, AT_FDCWD, filename, amode, androidNoFlags)
+ }
+@@ -149732,3 +149733,3 @@
+ 	X__procfdname(tls, bp, Uint32FromInt32(fd))
+-	return int32(X__syscall_ret(tls, Uint64FromInt64(X__syscall3(tls, int64(SYS_chown), int64(bp), Int64FromUint32(uid), Int64FromUint32(gid)))))
++	return Xfchownat(tls, AT_FDCWD, bp, uid, gid, androidNoFlags)
+ }
+@@ -150202,3 +150203,3 @@
+ 	}
+-	return int32(X__syscall_ret(tls, Uint64FromInt64(X__syscall1(tls, int64(SYS_rmdir), int64(path)))))
++	return Xunlinkat(tls, AT_FDCWD, path, AT_REMOVEDIR)
+ }
+@@ -150462,3 +150463,3 @@
+ 	}
+-	return int32(X__syscall_ret(tls, Uint64FromInt64(X__syscall1(tls, int64(SYS_unlink), int64(path)))))
++	return Xunlinkat(tls, AT_FDCWD, path, androidNoFlags)
+ }

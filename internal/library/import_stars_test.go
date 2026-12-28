@@ -97,6 +97,46 @@ func (f *starPages) Do(r *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: http.StatusOK, Header: h, Body: io.NopCloser(strings.NewReader(sampleLeftBracket + strings.Join(rows, comma) + sampleRightBracket))}, nil
 }
 
+func TestStarRefreshKeepsCursorAndSelection(t *testing.T) {
+	ctx := t.Context()
+	db, err := store.Open(filepath.Join(t.TempDir(), sampleDb))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	client := &github.Client{HTTP: &changingStars{}}
+	source, err := client.StarSource(sampleTest, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := New(db, client, nil).PreviewStars(ctx, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, more, err := preview.Next(ctx); err != nil || !more {
+		t.Fatal(more, err)
+	}
+	if fresh, rows, _, err := preview.Refresh(ctx, nil); err == nil || fresh != nil || len(rows) != emptyCount {
+		t.Fatal(rows, err)
+	}
+	rows, more, err := preview.Next(ctx)
+	if err != nil || more || len(rows) != singleItem || rows[firstIndex].ID != sampleID2 {
+		t.Fatal(rows, more, err)
+	}
+	selected := map[int64]bool{sampleCount101: true}
+	pages := &starPages{t: t, total: sampleCount101}
+	client.HTTP = pages
+	fresh, rows, more, err := preview.Refresh(ctx, selected)
+	if err != nil || more || len(rows) != sampleCount101 || !selected[rows[len(rows)-singleItem].ID] {
+		t.Fatal(len(rows), more, err)
+	}
+	pages.calls = emptyCount
+	_, rows, more, err = fresh.Refresh(ctx, nil)
+	if err != nil || !more || len(rows) != sampleCount100 || pages.calls != singleItem {
+		t.Fatal(len(rows), more, err)
+	}
+}
+
 func TestStarImportBatchesAndRestart(t *testing.T) {
 	for _, n := range []int{sampleCount0, sampleCount1, sampleCount100, sampleCount101, sampleCount1000} {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
