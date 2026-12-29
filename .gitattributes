@@ -7,6 +7,8 @@
 *.ts text eol=lf
 *.py text eol=lf
 *.sh text eol=lf
+# Unified diffs prefix unchanged Go lines with a space before their tabs.
+scripts/*.patch text eol=lf whitespace=-space-before-tab
 *.md text eol=lf
 *.yaml text eol=lf
 *.yml text eol=lf

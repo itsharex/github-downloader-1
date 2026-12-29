@@ -48,6 +48,9 @@ var marketInks = map[marketHue]s.Color{
 	marketViolet: pair(marketVioletLight, marketVioletDark),
 }
 
+// MarketClassInk shares the verified catalog palette with the phone grid.
+func MarketClassInk(class app.MarketClass) s.Color { return marketInks[marketHue(class.Color)] }
+
 type marketSymbol struct {
 	icon string
 	ink  s.Color
@@ -61,7 +64,7 @@ func (v *desktopShell) marketSymbol(view *app.CatalogView, c catalog.Category) m
 		return mark
 	}
 	if x, ok := view.MarketClass(c); ok {
-		return marketSymbol{x.Icon, marketInks[marketHue(x.Color)], v.tr(app.MarketClassPrefix + c.ID)}
+		return marketSymbol{x.Icon, MarketClassInk(x), v.tr(app.MarketClassPrefix + c.ID)}
 	}
 	if view.OfficialMarket() {
 		switch c.ID {

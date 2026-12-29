@@ -24,7 +24,7 @@ func (s *Service) rawFile(ctx context.Context, repo, ref, file string) (*http.Re
 		return nil, err
 	}
 	var res *http.Response
-	if ctx.Value(marketConnectKey{}) != nil && repo == ProjectCatalog && file != string(CatalogLegacyIcons) {
+	if IsMarketRequest(ctx) && repo == ProjectCatalog && file != string(CatalogLegacyIcons) {
 		res, err = s.marketRaw(req)
 	} else {
 		res, err = s.do(req, nil)
@@ -76,12 +76,13 @@ type CatalogResource string
 
 const (
 	CatalogList        CatalogResource = marketCatalog
+	CatalogListings    CatalogResource = "listings.json"
 	CatalogLegacyIcons CatalogResource = "icons.json"
 )
 
 // RawCatalog never uses a relay. Only MarketRoutes can forward digest-bound files.
 func (s *Service) RawCatalog(ctx context.Context, repo, commit string, kind CatalogResource) (*http.Response, error) {
-	if !ValidCatalogCommit(commit) || !(kind == CatalogList || kind == CatalogLegacyIcons && repo == ProjectCatalog) {
+	if !ValidCatalogCommit(commit) || !(kind == CatalogList || (kind == CatalogLegacyIcons || kind == CatalogListings) && repo == ProjectCatalog) {
 		return nil, ErrAccountEndpoint
 	}
 	return s.rawFile(ctx, repo, commit, string(kind))

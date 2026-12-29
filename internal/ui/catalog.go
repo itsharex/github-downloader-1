@@ -17,17 +17,8 @@ import (
 	"github.com/lifei6671/github-downloader/internal/store"
 )
 
-type catalogFilter string
-
-const (
-	anyCatalogApp catalogFilter = catSeenApps
-	collectedApp  catalogFilter = catLibraryApps
-	missingApp    catalogFilter = catPendingApps
-)
-
 type catalogUI struct {
 	v                               *desktopShell
-	filter                          *ui.Signal[catalogFilter]
 	order                           *ui.Signal[marketOrder]
 	busy                            *ui.Signal[bool]
 	query, category, platform, arch *ui.Signal[string]
@@ -49,7 +40,7 @@ type catalogUI struct {
 }
 
 func (v *desktopShell) newCatalogUI() *catalogUI {
-	d := &catalogUI{v: v, filter: ui.NewSignal(anyCatalogApp), order: ui.NewSignal(marketByListing), busy: ui.NewSignal(false),
+	d := &catalogUI{v: v, order: ui.NewSignal(marketByListing), busy: ui.NewSignal(false),
 		confirmedListings: ui.NewSignalFunc(map[int64]int32{}, nil),
 		quick:             ui.NewSignal[*marketDownload](nil),
 		query:             ui.NewSignal(emptyString), category: ui.NewSignal(emptyString), platform: ui.NewSignal(keyReleasePlatform), arch: ui.NewSignal(keyReleaseArch), view: ui.NewSignal[*app.CatalogView](nil), item: ui.NewSignal[*app.CatalogItem](nil),

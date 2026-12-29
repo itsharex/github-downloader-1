@@ -3,11 +3,20 @@ package ui
 import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+
+	"github.com/lifei6671/github-downloader/internal/ui/icons"
 )
 
 const (
-	appGridBatchSize   = 30
-	appGridPreloadRows = 2
+	appGridBatchSize    = 30
+	compactInset        = dip4
+	compactCellWidth    = 183
+	compactCellHeight   = dip208 + compactInset + compactInset
+	appGridPreloadRows  = 2
+	iconGridCompact     = "grid"
+	iconGridStandard    = "apps"
+	keyGridShowCompact  = "grid_show_compact"
+	keyGridShowStandard = "grid_show_standard"
 )
 
 func (v *desktopShell) appGridWidth() float32 {
@@ -18,16 +27,60 @@ func (v *desktopShell) appGridWidth() float32 {
 	return w
 }
 
-func (v *desktopShell) appGridColumns() int {
-	return max(singleColumn, int((v.appGridWidth()+appCellGap)/(appCellWidth+appCellGap)))
+type gridCell struct{ width, height float32 }
+
+func (cell gridCell) pitch() float32 { return cell.height + appCellGap }
+
+func (v *desktopShell) compactLibrary() bool { return v.prefs.Get().CompactLibrary }
+func (v *desktopShell) compactMarket() bool  { return v.prefs.Get().CompactMarket }
+
+func appGridCell(compact bool) gridCell {
+	if compact {
+		return gridCell{compactCellWidth, compactCellHeight}
+	}
+	return gridCell{appCellWidth, appCellHeight}
 }
 
-func (v *desktopShell) appGridArea() s.Attr {
+func (v *desktopShell) densityButton(page string) {
+	compact := v.compactLibrary
+	if page == pageMarket {
+		compact = v.compactMarket
+	}
+	label := func() string {
+		if compact() {
+			return v.tr(keyGridShowStandard)()
+		}
+		return v.tr(keyGridShowCompact)()
+	}
+	iconControl(label, func() {
+		p := v.prefs.Peek()
+		if page == pageMarket {
+			p.CompactMarket = !p.CompactMarket
+		} else {
+			p.CompactLibrary = !p.CompactLibrary
+		}
+		v.savePreferences(p)
+	}).Disabled(v.saving).AccessSelected(compact).Style(controlStyle, s.Width(dip36), s.Height(dip36), s.Padding(dip0), s.Radius(dip10), s.When(compact, s.TextColor(accentText), s.Background(navSelectionColor))).Children(func() {
+		tiles, cards := icons.Filled(iconGridCompact), icons.Must(iconGridStandard)
+		ui.Icon(func() *ui.SVG {
+			if compact() {
+				return cards
+			}
+			return tiles
+		}).Style(s.Width(dip16), s.Height(dip16))
+	})
+}
+
+func (v *desktopShell) appGridColumns(compact bool) int {
+	return max(singleColumn, int((v.appGridWidth()+appCellGap)/(appGridCell(compact).width+appCellGap)))
+}
+
+func (v *desktopShell) appGridArea(compact func() bool) s.Attr {
 	return s.Of(pageFill, s.Gap(appCellGap), s.Dynamic(func() s.Attr {
 		area := v.layout.Get().edgeScroll(v.appGridWidth(), dip0, dip0)
 		// Header heights vary by page and platform. Keep the fourth row
 		// out of the initial viewport, then use all available extra height.
-		if v.viewport.Get().Height <= defaultWindowHeight && v.appGridColumns() == defaultAppColumns {
+		if !compact() && v.viewport.Get().Height <= defaultWindowHeight && v.appGridColumns(false) == defaultAppColumns {
 			return s.Of(area, s.MaxHeight(defaultGridHeight))
 		}
 		return area
@@ -57,7 +110,26 @@ func (p *appGridPages) restore(limit int) {
 	p.include(p.fit)
 }
 
-func (p *appGridPages) track(grid ui.Element, v *desktopShell) {
+func trackGrid[T any, K comparable](grid *ui.GridElement[T, K], p *appGridPages, v *desktopShell, compact func() bool) {
+	// Keep the mounted grid's selection. MyGo retains a pixel offset when
+	// the column count is unchanged, which can skip an entire shorter row.
+	// A new watcher receives false as its previous value even when a
+	// compact grid is remounted with an already restored compact offset.
+	mounted := false
+	ui.Watch(compact, func(now, before bool) {
+		cell := appGridCell(now)
+		grid.CellSize(cell.width, cell.height)
+		if !mounted {
+			mounted = true
+			return
+		}
+		if y := p.scroll.Y(); now != before && y > dip0 {
+			row := y / appGridCell(before).pitch()
+			index := int(row) * v.appGridColumns(before)
+			offset := row - float32(int(row))
+			p.scroll.ScrollTo(dip0, (float32(index/v.appGridColumns(now))+offset)*cell.pitch())
+		}
+	})
 	verticalScroll(grid.TrackScroll(p.scroll))
 	size := grid.Size()
 	type viewport struct{ fit, end int }
@@ -66,14 +138,19 @@ func (p *appGridPages) track(grid ui.Element, v *desktopShell) {
 		if height <= dip0 {
 			return viewport{}
 		}
-		cols := v.appGridColumns()
+		cols := v.appGridColumns(compact())
+		pitch := appGridCell(compact()).pitch()
 		// A large window may fit the whole batch without a scrollbar.
-		fit := int((height+appCellGap)/appCellPitch) * cols
-		y := p.scroll.Y()
+		fit := int((height+appCellGap)/pitch) * cols
+		// Y still describes the old density until the next layout.
+		_, y, pending := p.scroll.Target()
+		if !pending {
+			y = p.scroll.Y()
+		}
 		if y <= dip0 {
 			return viewport{fit, fit}
 		}
-		rows := int((y + height + appCellGap) / appCellPitch)
+		rows := int((y + height + appCellGap) / pitch)
 		return viewport{fit, (rows + appGridPreloadRows) * cols}
 	}, func(now, _ viewport) {
 		p.fit = now.fit

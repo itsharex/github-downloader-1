@@ -181,6 +181,7 @@ func (a *App) saveInitialMarket(ctx context.Context, p CatalogPreview) error {
 	if err != nil {
 		return err
 	}
+	a.saveMarketListings(ctx, p)
 	a.acceptMarketIndexLocked(p)
 	a.catalog.changes.Add(singleItem)
 	return nil

@@ -4,19 +4,31 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"runtime"
 	"slices"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lifei6671/github-downloader/internal/app"
+	"github.com/lifei6671/github-downloader/internal/assetmatch"
 	auth "github.com/lifei6671/github-downloader/internal/auth/github"
+	"github.com/lifei6671/github-downloader/internal/downloader"
 	"github.com/lifei6671/github-downloader/internal/github"
 	"github.com/lifei6671/github-downloader/internal/library"
 	"github.com/lifei6671/github-downloader/internal/network"
 )
 
 const projectDelay = 150 * time.Millisecond
+
+type projectAction uint8
+
+const (
+	projectVersions projectAction = iota
+	projectAbout
+	projectDownload
+)
 
 // The UI owns the session. Workers receive snapshots and a unique cancellable
 // context, including when the user replaces a query with the same text.
@@ -44,11 +56,13 @@ type projectSearch struct {
 	notice                          *ui.Signal[projectNotice]
 	choosing                        *ui.Signal[int64]
 	detail                          *ui.Signal[*app.SearchSelection]
-	exactOpen                       *ui.Signal[bool]
-	exactButton                     ui.Element
+	exactOpen, checkingExact        *ui.Signal[bool]
+	exactButtons                    *projectButtons
 	release                         *ui.Signal[github.Release]
 	picker                          *ui.Signal[*projectPicker]
 	target                          int64
+	action                          projectAction
+	quick                           *ui.Signal[map[int64]downloader.Resource]
 	tag                             string
 	committed                       chan struct{}
 }
@@ -67,7 +81,8 @@ func (v *desktopShell) initProjectSearch() {
 		arrival: ui.NewAnimated(fullProgress, ui.Animation{Duration: searchFade, Ease: ui.EaseOut}),
 		matches: ui.NewSignalFunc(app.SearchMatches{}, nil), notice: ui.NewSignal(projectNotice{}),
 		choosing: ui.NewSignal(int64(unsetID)), detail: ui.NewSignal[*app.SearchSelection](nil),
-		picker: ui.NewSignal[*projectPicker](nil), exactOpen: ui.NewSignal(false),
+		picker: ui.NewSignal[*projectPicker](nil), exactOpen: ui.NewSignal(false), checkingExact: ui.NewSignal(false),
+		quick: ui.NewSignalFunc(map[int64]downloader.Resource{}, nil),
 	}
 	v.projects = p
 	ui.Watch(p.detail.Get, func(now, prev *app.SearchSelection) {
@@ -158,6 +173,7 @@ func (p *projectSearch) cancelChoice() {
 		p.stopChoice()
 		p.stopChoice = nil
 	}
+	p.checkingExact.Set(false)
 	p.choosing.Set(unsetID)
 	p.picker.Set(nil)
 }
@@ -208,6 +224,7 @@ func (p *projectSearch) edit(text string) {
 		previous = p.previous
 	}
 	p.cancel()
+	p.quick.Set(map[int64]downloader.Resource{})
 	p.filter.reset()
 	p.v.window.CloseToast(keyProjectFailed)
 	p.text = text
@@ -455,10 +472,103 @@ func (p *projectSearch) failure(err error, search bool) string {
 	}
 }
 
-func (p *projectSearch) choose(row app.Project) {
+func (p *projectSearch) choose(row app.Project, action projectAction) {
 	p.cancelPage()
 	p.target = projectKey(row)
+	p.action = action
 	p.lookup(nil, row, emptyString, false)
+}
+
+// The ranking chooses a winner even among equally compatible packages. Only
+// skip the picker for one unambiguous, explicitly targeted stable program.
+func quickProjectAsset(r github.Release, system, arch, language string) (github.Asset, bool) {
+	if r.RepositoryID <= unsetID {
+		return github.Asset{}, false
+	}
+	return nativeProjectAsset(r, system, arch, language)
+}
+
+func nativeProjectAsset(r github.Release, system, arch, language string) (github.Asset, bool) {
+	if !r.FreshForUse() || r.Draft || r.LegacyOrder || assetmatch.IsPreview(r) || r.Provider != sourceOfficialAPI {
+		return github.Asset{}, false
+	}
+	rows := assetmatch.RankForLanguage(r, system, arch, language)
+	if len(rows) == emptyCount || !rows[firstIndex].Recommended || rows[firstIndex].Inferred {
+		return github.Asset{}, false
+	}
+	for _, row := range rows[singleItem:] {
+		if row.Program() && !row.Preview && row.AliasOf == emptyString && row.System == system && (row.Arch == arch || row.MacUniversal) {
+			return github.Asset{}, false
+		}
+	}
+	return rows[firstIndex].Asset, true
+}
+
+// An exact lookup can return a release without a verified repository ID.
+// Bind the repository and reselect the asset from its current stable release.
+func (p *projectSearch) verifyExactDownload(row app.Project, displayed github.Release, expected github.Asset) {
+	v := p.v
+	p.cancelChoice()
+	ctx, cancel := context.WithCancel(v.ctx)
+	p.stopChoice = cancel
+	p.checkingExact.Set(true)
+	account := v.app.Account.Snapshot()
+	v.background(func() {
+		r := displayed
+		var choice *app.SearchSelection
+		var err error
+		if displayed.RepositoryID == unsetID {
+			choice, err = v.app.SelectRepository(ctx, row.Owner, row.Repo, row.ID)
+			if err == nil {
+				r, err = choice.LatestSince(ctx, displayed.FetchedAt)
+			}
+		}
+		// Refresh invalidation and withdrawal are persisted independently of TTL.
+		git := v.app.GitHub
+		usable := err == nil && git.PreviewFresh(ctx, r.Owner, r.Repo, r.FetchedAt) &&
+			git.CheckRepositoryIdentity(ctx, r.Owner, r.Repo, r.RepositoryID) == nil &&
+			git.CheckRepositoryRelease(ctx, r, emptyString, false) == nil
+		v.post(func() {
+			if ctx.Err() != nil {
+				return
+			}
+			p.cancelChoice()
+			current := v.release.Peek()
+			if !p.hasExactResult() || v.querying.Peek() || current.ID != displayed.ID || !current.FetchedAt.Equal(displayed.FetchedAt) || !sameSearchAccount(account, v.app.Account.Snapshot()) {
+				return
+			}
+			if err != nil {
+				p.target = projectKey(row)
+				p.choiceFailed(err)
+				return
+			}
+			if choice != nil && !choice.Valid() {
+				return
+			}
+			if !usable {
+				p.exactOpen.Set(true)
+				return
+			}
+			if choice != nil {
+				v.release.Set(r)
+			}
+			asset, ok := quickProjectAsset(r, runtime.GOOS, runtime.GOARCH, v.language.Peek())
+			if !ok || r.ID != displayed.ID || r.Tag != displayed.Tag || !v.releaseResource(r, asset).SameAsset(v.releaseResource(displayed, expected)) {
+				p.exactOpen.Set(true)
+				return
+			}
+			p.target = r.RepositoryID
+			p.startQuickDownload(r, asset)
+		})
+	})
+}
+
+func (p *projectSearch) startQuickDownload(r github.Release, asset github.Asset) {
+	res := p.v.releaseResource(r, asset)
+	selected := maps.Clone(p.quick.Peek())
+	selected[p.target] = res
+	p.quick.Set(selected)
+	p.v.download(res, asset.Name)
 }
 
 func (p *projectSearch) lookup(selection *app.SearchSelection, row app.Project, tag string, refresh bool) {
@@ -475,6 +585,11 @@ func (p *projectSearch) lookup(selection *app.SearchSelection, row app.Project, 
 	p.stopChoice = cancel
 	p.choosing.Set(p.target)
 	account := v.app.Account.Snapshot()
+	action := projectVersions
+	if selection == nil {
+		action = p.action
+	}
+	language := v.language.Peek()
 	v.background(func() {
 		var err error
 		choice := selection
@@ -485,8 +600,8 @@ func (p *projectSearch) lookup(selection *app.SearchSelection, row app.Project, 
 		}
 		var r github.Release
 		var menu *projectPicker
-		empty := err == nil && selection == nil && choice.CachedEmpty
-		if err == nil && !empty {
+		empty := err == nil && tag == emptyString && !refresh && (selection == nil && choice.CachedEmpty || selection != nil && choice.StillEmpty(ctx))
+		if err == nil && action != projectAbout && !empty {
 			r, err = choice.Release(ctx, tag, refresh)
 			var status *network.StatusError
 			if !refresh && tag == emptyString && !errors.Is(err, github.ErrSubscriptionIdentity) && errors.As(err, &status) && status.Status == http.StatusNotFound {
@@ -495,6 +610,12 @@ func (p *projectSearch) lookup(selection *app.SearchSelection, row app.Project, 
 				empty = menu.list.ConfirmedEmpty
 			}
 		}
+		var asset github.Asset
+		var quick bool
+		if action == projectDownload && err == nil && !empty && menu == nil {
+			asset, quick = quickProjectAsset(r, runtime.GOOS, runtime.GOARCH, language)
+		}
+		retain := refresh && dialog != nil && github.CanReuseRelease(ctx, err)
 		v.post(func() {
 			if ctx.Err() != nil {
 				return
@@ -504,6 +625,12 @@ func (p *projectSearch) lookup(selection *app.SearchSelection, row app.Project, 
 				return
 			}
 			if err != nil {
+				if retain {
+					// The open snapshot can differ from the latest disk cache.
+					current := p.release.Peek()
+					current.Fallback = true
+					p.release.Set(current)
+				}
 				// A missing alternative tag does not withdraw the open version.
 				if dialog != nil && errors.Is(err, github.ErrReleaseWithdrawn) && (refresh || tag == p.release.Peek().Tag) {
 					p.detail.Set(nil)
@@ -514,12 +641,23 @@ func (p *projectSearch) lookup(selection *app.SearchSelection, row app.Project, 
 			if !choice.Valid() {
 				return
 			}
+			if action == projectAbout {
+				// README access is independent of the existence of a release.
+				p.release = ui.NewSignalFunc(github.Release{Owner: choice.Owner, Repo: choice.Repo, RepositoryID: choice.ID}, nil)
+				p.detail.Set(choice)
+				return
+			}
 			if empty {
 				p.noRelease(choice)
 				return
 			}
 			if menu != nil {
 				p.picker.Set(menu)
+				return
+			}
+			if quick {
+				p.recordRelease(choice, r)
+				p.startQuickDownload(r, asset)
 				return
 			}
 			p.accept(choice, r, tag)
@@ -547,7 +685,6 @@ func (p *projectSearch) choiceFailed(err error) {
 }
 
 func (p *projectSearch) accept(choice *app.SearchSelection, r github.Release, tag string) {
-	v := p.v
 	p.tag = tag
 	if p.detail.Peek() == nil {
 		p.release = ui.NewSignalFunc(r, nil)
@@ -555,6 +692,11 @@ func (p *projectSearch) accept(choice *app.SearchSelection, r github.Release, ta
 	} else {
 		p.release.Set(r)
 	}
+	p.recordRelease(choice, r)
+}
+
+func (p *projectSearch) recordRelease(choice *app.SearchSelection, r github.Release) {
+	v := p.v
 	// UI acceptance orders history writes independently of subsequent navigation.
 	prev, done := p.committed, make(chan struct{})
 	p.committed = done
@@ -571,7 +713,7 @@ func (p *projectSearch) accept(choice *app.SearchSelection, r github.Release, ta
 
 func (p *projectSearch) restoreFocus() {
 	if slices.ContainsFunc(p.matches.Peek().Items, func(row app.Project) bool { return projectKey(row) == p.target }) {
-		p.list.restore(p.target)
+		p.list.restoreAction(p.target, p.action)
 	} else if p.v.page.Peek() == pageRelease {
 		p.field.Focus(ui.FocusOptions{PreventScroll: true})
 	}

@@ -77,6 +77,7 @@ type desktopShell struct {
 	stopSelection context.CancelFunc
 	settingsTab   *ui.Signal[string]
 	account       accountUI
+	backup        backupUI
 	projectQuotas projectQuotaState
 	viewport      ui.Reader[ui.Size]
 	layout        ui.Reader[pageLayout]
@@ -230,7 +231,12 @@ func (v *desktopShell) render() {
 	v.watchProjectQuota()
 	v.initPlatform()
 
-	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(canvasColor), s.Align(s.Center), s.FontWeight(s.Regular)).Draw(drawCanvas).Children(func() {
+	gridPage := func() bool {
+		page := v.page.Get()
+		return page == pageLibrary || page == pageMarket
+	}
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(canvasColor), s.When(gridPage, s.Background(gridCanvas)),
+		s.Align(s.Center), s.FontWeight(s.Regular)).Draw(drawCanvas).Children(func() {
 		v.titleBar()
 		ui.Column().Style(pageFill, s.Gap(dip14), s.Dynamic(func() s.Attr {
 			l := v.layout.Get()

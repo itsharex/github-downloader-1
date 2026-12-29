@@ -64,7 +64,7 @@ func releaseStatuses(r github.Release, assets []github.Asset, tasks []downloader
 		return app.ReleaseResource(repositoryID, r, a).SameAsset(res)
 	}
 	for _, c := range cards {
-		if c.Problem == keyIdentityChanged || !strings.EqualFold(c.Repo, r.Owner+pathSlash+r.Repo) {
+		if !matchesReleasePath(&c, r.Owner+pathSlash+r.Repo, r.RepositoryID) {
 			continue
 		}
 		for _, h := range c.History {
@@ -174,7 +174,11 @@ func (v *desktopShell) observeAssets(page string, release func() github.Release,
 
 func (st assetStatus) available() bool { return st.state == emptyString || st.state == keyAssetMissing }
 
-func (v *desktopShell) selectionBar(visible, selected func() []github.Asset, checks func() map[github.Asset]*ui.Signal[bool], status func(github.Asset) assetStatus, submit func([]github.Asset)) {
+func (v *desktopShell) selectionBar(visible, selected func() []github.Asset, checks func() map[github.Asset]*ui.Signal[bool], status func(github.Asset) assetStatus, detail bool, submit func([]github.Asset)) {
+	secondary, primary := s.Of(assetSecondary, assetActionStyle), s.Of(primaryStyle, assetActionStyle)
+	if detail {
+		secondary, primary = detailHeaderAction, detailPrimaryButton
+	}
 	picked := ui.NewMemoFunc(selected, nil)
 	// Queued files lose their checkmarks. Keep the submitted selection until
 	// the user selects more files or this batch has no unfinished work.
@@ -209,7 +213,7 @@ func (v *desktopShell) selectionBar(visible, selected func() []github.Asset, che
 				return v.tr(keyClearVisible)()
 			}
 			return v.tr(keySelectVisible)()
-		}).Style(assetSecondary, assetActionStyle).Disabled(func() bool { return len(visible()) == emptyCount }).OnClick(func() {
+		}).Style(secondary).Disabled(func() bool { return len(visible()) == emptyCount }).OnClick(func() {
 			value := !allChecked()
 			for _, a := range visible() {
 				checks()[a].Set(value)
@@ -252,7 +256,7 @@ func (v *desktopShell) selectionBar(visible, selected func() []github.Asset, che
 			v.ioAction(keyDownload, v.tr(keyDownloadSelected), func() {
 				last.Set(picked.Get())
 				submit(picked.Get())
-			}).Disabled(func() bool { return len(picked.Get()) == emptyCount }).Style(primaryStyle, assetActionStyle)
+			}).Disabled(func() bool { return len(picked.Get()) == emptyCount }).Style(primary)
 		})
 	})
 }
@@ -282,7 +286,11 @@ func (v *desktopShell) resumeAsset(st assetStatus) {
 	}
 }
 
-func (v *desktopShell) assetAction(status func() assetStatus, download func(), resume func(assetStatus), button s.Attr) {
+func (v *desktopShell) assetAction(status func() assetStatus, download func(), resume func(assetStatus), button s.Attr, detail bool) {
+	secondary := s.Of(assetSecondary, assetActionStyle)
+	if detail {
+		secondary = detailHeaderAction
+	}
 	ui.DynamicOn(status, func(st assetStatus) {
 		if st.state == downloader.StateResolving {
 			ui.Text(func() string {
@@ -319,11 +327,11 @@ func (v *desktopShell) assetAction(status func() assetStatus, download func(), r
 					}
 				}
 				return text
-			}).Style(badgeStyle(ink, fill), s.Shrink(dip0))
+			}).Style(badgeStyle(ink, fill), s.Shrink(dip0), s.When(func() bool { return detail }, s.BorderWidth(float32(dip0))))
 		}
 		switch st.state {
 		case downloader.StateCompleted:
-			v.ioAction(iconFolder, v.tr(keyOpenDir), func() { v.showFile(st.path) }).Style(assetSecondary, assetActionStyle)
+			v.ioAction(iconFolder, v.tr(keyOpenDir), func() { v.showFile(st.path) }).Style(secondary)
 		case downloader.StateFailed, downloader.StatePaused:
 			label := keyResume
 			if st.state == downloader.StateFailed {
@@ -332,11 +340,11 @@ func (v *desktopShell) assetAction(status func() assetStatus, download func(), r
 					label = keyRestartDownload
 				}
 			}
-			v.ioButton(v.tr(label), func() { resume(st) }).Style(assetSecondary, assetActionStyle)
+			v.ioButton(v.tr(label), func() { resume(st) }).Style(secondary)
 		case emptyString, keyAssetMissing:
 			v.ioAction(keyDownload, v.tr(keyDownload), download).Style(button)
 		default:
-			ui.Button(v.tr(keyViewTask)).Style(assetSecondary, assetActionStyle).OnClick(func() { v.showDownloads() })
+			ui.Button(v.tr(keyViewTask)).Style(secondary).OnClick(func() { v.showDownloads() })
 		}
 	})
 }

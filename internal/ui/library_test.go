@@ -113,7 +113,7 @@ func TestLibraryPlatformFilters(t *testing.T) {
 	cards[thirdIndex].Latest.Assets = []github.Asset{{Name: conditionLinuxArm}}
 	cards[firstIndex].CategoryID = sampleID1
 	cards[thirdIndex].CategoryID = sampleID1
-	library.IndexTargets(cards, nil)
+	library.IndexTargets(cards, nil, v.language.Peek())
 	v.cards.Set(cards)
 	tt.Frame()
 	hit := func(key string) { t.Helper(); click(t, tt, v.tr(key)()) }
@@ -154,6 +154,59 @@ func TestLibraryPlatformFilters(t *testing.T) {
 	check(testLocalSend, testMotrix, testNeovim, testRustDesk)
 	if a.target() != (library.Target{}) || a.search.Peek() != emptyString || a.active.Peek() != allCategories {
 		t.Fatal(a.target(), a.search.Peek(), a.active.Peek())
+	}
+}
+
+func TestLibraryFilterMotion(t *testing.T) {
+	tt, v := categoryFixture(t, false)
+	tt.Resize(testDIP1440, testDIP900)
+	tt.Frame()
+	tt.Frame()
+	tt.SetReduceMotion(false)
+	tab, ok := tt.Find(v.tr(keyReleasePlatform)())
+	if !ok {
+		t.Fatal(keyReleasePlatform)
+	}
+	start := tab.Center()
+	end := categoryPoint(t, tt, v.tr(keyReleaseAndroid)())
+	// Sample the solid band above the labels, independent of glyph rendering.
+	y := int(start.Y - testDIP10)
+	fill := tt.Image().RGBAAt(int(start.X), y)
+	left := func() int {
+		t.Helper()
+		img := tt.Image()
+		for x := int(tab.X); x < int(end.X); x++ {
+			if img.RGBAAt(x, y) == fill {
+				return x
+			}
+		}
+		t.Fatal(msgMissingSelectionProgress)
+		return firstIndex
+	}
+	from := left()
+	if err := tt.Click(v.tr(keyReleaseAndroid)()); err != nil {
+		t.Fatal(err)
+	}
+	first := left()
+	tt.Frame()
+	second := left()
+	// Initial layout measurements must not impart velocity to the width.
+	if first <= from || second-first <= first-from || tt.Image().RGBAAt(second+int(tab.W), y) == fill {
+		t.Fatal(from, first, second)
+	}
+	// Retarget while moving, then verify reduced motion settles in one frame.
+	click(t, tt, v.tr(keyReleasePlatform)())
+	if left() <= from {
+		t.Fatal(from, left())
+	}
+	tt.Advance(time.Second)
+	if left() != from {
+		t.Fatal(from, left())
+	}
+	tt.SetReduceMotion(true)
+	click(t, tt, v.tr(keyReleaseAndroid)())
+	if left() <= second || tt.Image().RGBAAt(int(end.X), y) != fill {
+		t.Fatal(from, second, left())
 	}
 }
 

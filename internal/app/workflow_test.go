@@ -15,6 +15,7 @@ import (
 
 	"github.com/lifei6671/github-downloader/internal/downloader"
 	"github.com/lifei6671/github-downloader/internal/github"
+	"github.com/lifei6671/github-downloader/internal/network"
 )
 
 const legacyReleaseCacheKey = "release/https://api.github.com/repos/org/tool/releases/latest"
@@ -122,6 +123,11 @@ func TestPreferencesReconcileAndClear(t *testing.T) {
 	p.Directory = dir
 	p.CloseToTray = true
 	p.RestoreWorkspace = true
+	p.CompactLibrary = true
+	p.CompactMarket = true
+	p.AutoTranslateIntro = true
+	p.AutoTranslateNotes = true
+	p.Translator = network.Google
 	p.Workspace = Workspace{Page: sampleMyApps, Order: sampleByName, Category: sampleCount3}
 	p.Language = languageEnglish
 	p.Theme = themeDark
@@ -135,6 +141,7 @@ func TestPreferencesReconcileAndClear(t *testing.T) {
 	must(a.Save(ctx, p))
 	must(a.SetFallback(ctx, true))
 	for _, bad := range []func(*Preferences){
+		func(p *Preferences) { p.Translator = emptyString },
 		func(p *Preferences) { p.MaxActive = sampleCount50 }, func(p *Preferences) { p.MaxBytesPerSecond = -unitStep }, func(p *Preferences) { p.MaxBytesPerSecond = sampleCount1 }, func(p *Preferences) { p.Relays[secondIndex] = p.Relays[firstIndex] }, func(p *Preferences) { p.Directory = parentDir }, func(p *Preferences) { p.Library.CheckHours = sampleCount0 },
 	} {
 		b := p

@@ -45,12 +45,14 @@ type SubscriptionRunner struct {
 }
 
 type scanCursor struct {
+	Repo                 string `json:",omitempty"`
 	Reviewed             map[int64]releaseBaseline
 	FullReview           bool
 	RecoveryID, ScopeKey string
 	Session, AccountKey  string
 	AssetDigest          string `json:"LatestDigest"` // Keep existing latest-mode cursors readable.
 	LastFull             time.Time
+	MixedEdit            time.Time
 	Frozen               bool
 	FrozenThrough        time.Time
 	StartAt              time.Time
@@ -244,10 +246,15 @@ func (a *App) SubscriptionStatus(ctx context.Context, repo int64) (SubscriptionR
 }
 
 func (a *App) CheckSubscriptions(ctx context.Context, id int64, manual bool, runner SubscriptionRunner, now time.Time) error {
-	if !a.Preferences().allowsSubscriptionCheck(manual) {
+	initial := a.Preferences()
+	if !initial.allowsSubscriptionCheck(manual) {
 		return nil
 	}
-	entries, err := a.Store.SubscriptionEntries(ctx, id, manual, now)
+	var graphRetry *time.Time
+	if retry, known := a.GitHub.BackgroundGraphRetryAt(); known {
+		graphRetry = &retry
+	}
+	entries, err := a.Store.SubscriptionEntries(ctx, id, manual, now, initial.Library.IncludePrereleases, graphRetry)
 	if err != nil {
 		return err
 	}
@@ -270,7 +277,9 @@ func (a *App) CheckSubscriptions(ctx context.Context, id int64, manual bool, run
 		if err != nil {
 			return err
 		}
-		if !cfg.checkEnabled(p, manual, true) {
+		// The batch was filtered against one channel's cooldown. If either
+		// preference changed since then, let the next pass recheck eligibility.
+		if !cfg.checkEnabled(p, manual, true) || cfg.includesPreview(p.Library.IncludePrereleases) != entry.IncludePrereleases {
 			continue
 		}
 		cfg.PreviewFrom = cfg.previewBoundary(prefs.PreviewEnabledAt)
@@ -288,7 +297,23 @@ func (a *App) CheckSubscriptions(ctx context.Context, id int64, manual bool, run
 	return nil
 }
 
-func (c *scanCursor) configure(cfg Subscription, p Preferences) {
+func (c *scanCursor) configure(cfg Subscription, p Preferences, repo string) {
+	// Older cursors only recorded the path on the selected releases.
+	if c.Repo == emptyString {
+		for _, rows := range [][]github.Release{c.Selected, c.Page.Rows} {
+			if len(rows) != emptyCount {
+				r := rows[firstIndex]
+				c.Repo = r.Owner + slash + r.Repo
+				break
+			}
+		}
+	}
+	if c.Repo != emptyString && c.Repo != repo {
+		// The same numeric repository and release IDs can now have new
+		// asset URLs and destination directories. Rebuild the whole plan.
+		c.ScopeKey = emptyString
+	}
+	c.Repo = repo
 	key := cfg.scanScope(p)
 	if c.ScopeKey != key {
 		c.ScopeKey = key
@@ -320,7 +345,7 @@ func (c *scanCursor) configure(cfg Subscription, p Preferences) {
 
 // If approval wins the race, reload it once before starting any requests.
 // A changed configuration still has to pass the store's revision check.
-func (a *App) claimScan(ctx context.Context, cfg Subscription, p Preferences, now time.Time) (store.ScanJob, scanCursor, error) {
+func (a *App) claimScan(ctx context.Context, cfg Subscription, p Preferences, now time.Time, repo string) (store.ScanJob, scanCursor, error) {
 	job := store.ScanJob{ID: recurringID(cfg.RepositoryID), Kind: string(jobRecurring), Revision: cfg.Revision,
 		RepositoryID: cfg.RepositoryID, Status: scanStatusScanning, Reason: string(SubscriptionChecking), RetryAt: now.Add(time.Minute)}
 	for range scanClaimAttempts {
@@ -335,7 +360,7 @@ func (a *App) claimScan(ctx context.Context, cfg Subscription, p Preferences, no
 				return job, c, err
 			}
 		}
-		c.configure(cfg, p)
+		c.configure(cfg, p, repo)
 		job.Scope = prior.Scope
 		job.RecoveryID = c.RecoveryID
 		job.Cursor, err = json.Marshal(c)
@@ -356,7 +381,7 @@ func (a *App) claimScan(ctx context.Context, cfg Subscription, p Preferences, no
 
 func (a *App) scanSubscription(ctx context.Context, entry store.SubscriptionEntry, cfg Subscription, p Preferences, manual bool, runner SubscriptionRunner, now time.Time) (SubscriptionResult, error) {
 	result := SubscriptionResult{EntryID: entry.ID}
-	job, c, err := a.claimScan(ctx, cfg, p, now)
+	job, c, err := a.claimScan(ctx, cfg, p, now, entry.Repo)
 	if err != nil {
 		return result, err
 	}
@@ -400,6 +425,19 @@ func (a *App) scanSubscription(ctx context.Context, entry store.SubscriptionEntr
 	due := now.Add(time.Duration(p.Library.CheckHours) * time.Hour)
 	if due.Equal(now) {
 		due = now.Add(DefaultCheckHours * time.Hour)
+	}
+	if cfg.Mode == ModeLatest && c.Preview {
+		edit, e := a.Store.Refresh(ctx, entry.ID, store.MixedEditRefresh)
+		if e != nil {
+			return result, e
+		}
+		if edit.LastSuccessAt.After(c.MixedEdit) {
+			// An interrupted plan may have been built before the edit. Invalidate
+			// its pages and keep the fast path disabled until dispatch completes.
+			c.resetPages()
+			c.LastFull = time.Time{}
+			c.MixedEdit = edit.LastSuccessAt
+		}
 	}
 	fullDue := c.LastFull.Add(fullReviewDays * hoursPerDay * time.Hour)
 	fullReview := manual || c.LastFull.IsZero() || !now.Before(fullDue)

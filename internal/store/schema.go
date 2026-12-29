@@ -17,6 +17,11 @@ var migrations = [...]string{
 	sqlMigrateV7,
 	sqlCatalog,
 	sqlCatalogV9,
+	sqlMediaHistory,
+	sqlMediaTarget,
+	sqlMobileChecks, sqlMobileChoices,
+	sqlRestorePending,
+	sqlMobileReactivate,
 }
 
 func initialize(db *sql.DB) (returnErr error) {
@@ -68,6 +73,14 @@ func initialize(db *sql.DB) (returnErr error) {
 }
 
 const (
+	sqlRestorePending = `ALTER TABLE library_entries ADD COLUMN restore_pending INTEGER NOT NULL DEFAULT 0;`
+	sqlMediaTarget    = `ALTER TABLE download_history ADD COLUMN target_os TEXT NOT NULL DEFAULT '';
+ ALTER TABLE download_history ADD COLUMN target_arch TEXT NOT NULL DEFAULT '';
+ ALTER TABLE download_history ADD COLUMN target_variant TEXT NOT NULL DEFAULT '';`
+	sqlMediaHistory = `ALTER TABLE download_history ADD COLUMN original_name TEXT NOT NULL DEFAULT '';
+ ALTER TABLE download_history ADD COLUMN original_url TEXT NOT NULL DEFAULT '';
+ ALTER TABLE download_history ADD COLUMN content_uri TEXT NOT NULL DEFAULT '';
+ ALTER TABLE download_history ADD COLUMN display_name TEXT NOT NULL DEFAULT '';`
 	initialSchemaVersion = 0
 	migrationStep        = 1
 	schemaV7             = 7

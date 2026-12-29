@@ -90,6 +90,17 @@ func (c *Client) SelectRepository(ctx context.Context, owner, repo string, id in
 	return s, nil
 }
 
+// StillEmpty includes empty results first observed while the README was open.
+func (s *SearchSelection) StillEmpty(ctx context.Context) bool {
+	return s.shared.cachedEmptyReleases(ctx, s.Owner, s.Repo, s.ID)
+}
+
+// FreshForUse excludes transport fallbacks even when a preview was
+// explicitly invalidated before its normal expiration.
+func (r Release) FreshForUse() bool {
+	return !r.Fallback && freshPreview(r.FetchedAt, ReleaseCacheTTL)
+}
+
 // Valid rejects a previous account generation even after re-login.
 func (s *SearchSelection) Valid() bool {
 	return !s.invalid.Load() && s.source.Valid()
@@ -205,8 +216,18 @@ func (s *SearchSelection) cached(ctx context.Context, tag string, stale bool) (R
 // Release returns an official detail without publishing it. A 404 is preserved
 // for the caller to distinguish a missing latest from an unavailable tag.
 func (s *SearchSelection) Release(ctx context.Context, tag string, refresh bool) (Release, error) {
+	return s.release(ctx, tag, refresh, time.Time{})
+}
+
+// LatestSince binds an exact lookup without replacing it with an older
+// verified preview. A failed confirmation cannot authorize an old file.
+func (s *SearchSelection) LatestSince(ctx context.Context, displayed time.Time) (Release, error) {
+	return s.release(ctx, emptyString, false, displayed)
+}
+
+func (s *SearchSelection) release(ctx context.Context, tag string, refresh bool, notBefore time.Time) (Release, error) {
 	if !refresh {
-		if cached, ok := s.cached(ctx, tag, false); ok {
+		if cached, ok := s.cached(ctx, tag, false); ok && !cached.FetchedAt.Before(notBefore) {
 			if err := s.ready(ctx); err != nil {
 				return Release{}, err
 			}
@@ -243,10 +264,11 @@ func (s *SearchSelection) Release(ctx context.Context, tag string, refresh bool)
 		// Re-read after transport failure: a concurrent identity change may
 		// have revoked the snapshot while this request was running.
 		if CanReuseRelease(ctx, err) {
-			if cached, ok := s.cached(ctx, tag, true); ok {
+			if cached, ok := s.cached(ctx, tag, true); ok && !cached.FetchedAt.Before(notBefore) {
 				if denied := s.ready(ctx); denied != nil {
 					return Release{}, denied
 				}
+				cached.Fallback = true
 				if refresh {
 					// A manual refresh must still report the failed attempt.
 					return cached, err

@@ -54,6 +54,9 @@ func (a *App) UpdateHistory(ctx context.Context, shown HistoryBatch, action Hist
 		if (b.Status != HistoryReady && b.Status != HistoryPreview) || len(selected) < historyMinSelection || fingerprint(shown.Items) != fingerprint(b.Items) {
 			return b, store.ErrStaleSubscription
 		}
+		if err := a.verifyHistoryPath(ctx, b); err != nil {
+			return b, err
+		}
 		for i := range b.Items {
 			b.Items[i].State = HistoryItemSkipped
 		}
@@ -90,6 +93,14 @@ func (a *App) UpdateHistory(ctx context.Context, shown HistoryBatch, action Hist
 	}
 	b.Revision++
 	b.Reason = SubscriptionNoReason
+	if action == HistoryResume || action == HistoryChoose {
+		if err := a.verifyHistoryPath(ctx, b); err != nil {
+			if !errors.Is(err, github.ErrSubscriptionIdentity) {
+				return shown, err
+			}
+			b.finishInaccessible()
+		}
+	}
 	j, err := b.job()
 	if err != nil {
 		return b, err
@@ -151,6 +162,11 @@ func inaccessible(err error) bool {
 func (b *HistoryBatch) resetAssets() {
 	b.Asset = nil
 	b.ConfirmingPages = false
+}
+
+func (b *HistoryBatch) finishInaccessible() {
+	b.markSkipped(historyAllReleases, HistoryItemInaccessible)
+	b.Status, b.Reason = HistoryFinished, SubscriptionInaccessible
 }
 
 func (b *HistoryBatch) markSkipped(id int64, reason HistoryItemState) {
@@ -227,14 +243,17 @@ func (a *App) advanceHistory(ctx context.Context, b *HistoryBatch, now time.Time
 		a.RecordEvent(string(historyScanEvent), err)
 		return save(SubscriptionUnavailable, now.Add(historyRetryDelay))
 	}
-	owner, name, _ := strings.Cut(b.Repo, slash)
-	src, err := a.GitHub.SubscriptionSource(ctx, owner, name, b.RepositoryID)
+	var src *github.SubscriptionSource
+	err := a.verifyHistoryPath(ctx, *b)
+	if err == nil {
+		owner, name, _ := strings.Cut(b.Repo, slash)
+		src, err = a.GitHub.SubscriptionSource(ctx, owner, name, b.RepositoryID)
+	}
 	if err != nil {
 		if !inaccessible(err) {
 			return deferError(err)
 		}
-		b.markSkipped(historyAllReleases, HistoryItemInaccessible)
-		b.Status = HistoryFinished
+		b.finishInaccessible()
 		return save(SubscriptionInaccessible, time.Time{})
 	}
 	budget := historyRequestBudget

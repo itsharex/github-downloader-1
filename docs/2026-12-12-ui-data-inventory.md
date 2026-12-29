@@ -31,7 +31,7 @@
 
 ### 2.1 已建表和实际键名
 
-[App.Open](../internal/app/app.go) 默认打开 `os.UserConfigDir()/GitHubDownloader/state.db`，指定数据目录时使用该目录下的 `state.db`。[Store.Open](../internal/store/store.go) 使用[事务迁移](../internal/store/schema.go)升级至 `user_version=8`、WAL、外键和单连接。下列 BLOB 存储 JSON。新库创建 [v7 基础表](../internal/store/schema_v7.go)后执行 v8 增量迁移，旧库在同一事务中迁移数据、自增序列、索引与触发器。迁移失败时保留旧版本。所有业务表字段均有 `NOT NULL` 约束。可选 ID 用 0，缺省文本和二进制分别用空字符串与零长度 BLOB。时间存 UTC 纳秒，缺失时保留最小有符号 64 位整数，0 仍表示 Unix 纪元。JSON 内部的可选属性沿用原协议。
+[App.Open](../internal/app/app.go) 优先使用显式指定的数据目录，其次使用 [Windows 便携模式](2026-12-13-build-and-cli.md#windows-便携模式)的 EXE 同级 `data` 目录，默认使用 `os.UserConfigDir()/GitHubDownloader`。数据库文件名均为 `state.db`。[Store.Open](../internal/store/store.go) 使用[事务迁移](../internal/store/schema.go)升级至 `user_version=8`、WAL、外键和单连接。下列 BLOB 存储 JSON。新库创建 [v7 基础表](../internal/store/schema_v7.go)后执行 v8 增量迁移，旧库在同一事务中迁移数据、自增序列、索引与触发器。迁移失败时保留旧版本。所有业务表字段均有 `NOT NULL` 约束。可选 ID 用 0，缺省文本和二进制分别用空字符串与零长度 BLOB。时间存 UTC 纳秒，缺失时保留最小有符号 64 位整数，0 仍表示 Unix 纪元。JSON 内部的可选属性沿用原协议。
 
 升级前若 `settings.key`、`tasks.id` 或 `download_history.task_id` 为 SQL NULL，[主键修复](../internal/store/legacy_keys.go)会逐行保留原始内容。缺少任务或历史主键时，迁移检查全部任务快照的 ID。仅当 ID 唯一、存储键未被占用且与已有历史无冲突时才恢复任务主键。旧二进制任务键转为文本时，如果同名文本键已存在，保留原二进制记录，恢复时以文本键为准。
 

@@ -16,7 +16,13 @@ import (
 	"github.com/lifei6671/github-downloader/locales"
 )
 
-const projectURL = "https://github.com/lifei6671/github-downloader"
+const (
+	projectURL             = "https://github.com/lifei6671/github-downloader"
+	keyTranslationSettings = "translation_settings"
+	keyTranslationHint     = "translation_hint"
+	keyIntroAuto           = "intro_auto"
+	keyNotesAuto           = "notes_auto"
+)
 
 func preferenceSelect[T comparable](v *desktopShell, label string, options []T, text func(T) string, field func(*app.Preferences) *T) {
 	read := func() T { p := v.prefs.Get(); return *field(&p) }
@@ -71,31 +77,8 @@ func (v *desktopShell) savePreferencesThen(p app.Preferences, done func()) {
 			return
 		}
 	}
-	apply := func() {
-		v.prefs.Set(p)
-		if done != nil {
-			done()
-		}
-		if v.controls != nil {
-			v.controls.applyTrayPreferences(p)
-		}
-		v.trayOn.Set(p.CloseToTray && (v.controls == nil || v.controls.closeToTray))
-		v.language.Set(p.Language)
-		if p.Language != old.Language && v.app != nil {
-			mygo.App.SetLocale(p.Language)
-		}
-		v.mapping.Set(p.Mapping && !v.proxyActive())
-		if p.Mapping != old.Mapping {
-			if !p.Mapping {
-				v.localIPs.Set(nil)
-				v.localResults.Set(nil)
-			}
-			v.clearChecks(nil)
-		}
-
-	}
 	if v.app == nil {
-		apply()
+		v.applyPreferences(p, done)
 		return
 	}
 	v.saving.Set(true)
@@ -112,9 +95,37 @@ func (v *desktopShell) savePreferencesThen(p app.Preferences, done func()) {
 				v.report(err)
 				return
 			}
-			apply()
+			v.applyPreferences(p, done)
 		})
 	})
+}
+
+// Apply an already committed preference snapshot without writing it back.
+func (v *desktopShell) applyPreferences(p app.Preferences, done func()) {
+	old := v.prefs.Peek()
+	v.prefs.Set(p)
+	if done != nil {
+		done()
+	}
+	if v.controls != nil {
+		v.controls.applyTrayPreferences(p)
+	}
+	v.trayOn.Set(p.CloseToTray && (v.controls == nil || v.controls.closeToTray))
+	v.language.Set(p.Language)
+	if p.Language != old.Language && v.app != nil {
+		mygo.App.SetLocale(p.Language)
+		if v.app.Library != nil {
+			v.app.Library.Notify()
+		}
+	}
+	v.mapping.Set(p.Mapping && !v.proxyActive())
+	if p.Mapping != old.Mapping {
+		if !p.Mapping {
+			v.localIPs.Set(nil)
+			v.localResults.Set(nil)
+		}
+		v.clearChecks(nil)
+	}
 }
 
 func (v *desktopShell) settingRow(key string, contents func()) {
@@ -125,6 +136,7 @@ func (v *desktopShell) settingRow(key string, contents func()) {
 }
 
 func (v *desktopShell) settings() {
+	v.initBackup()
 	tab := v.settingsTab
 	ui.Row().Style(s.Width(s.Fill), s.Grow(flexUnit), s.MinHeight(dip0), s.Align(s.Start), s.Gap(settingsGap)).Children(func() {
 		ui.Column().Role(ui.RoleTabList).FocusGroup(ui.Vertical).Style(surfaceStyle, s.Padding(dip12), s.Gap(dip5), s.Shrink(dip0), s.Dynamic(func() s.Attr {
@@ -287,6 +299,26 @@ func (v *desktopShell) generalSettings() {
 		})
 	})
 	v.windowSettings()
+	ui.Column().Style(panelStyle).Children(func() {
+		v.settingsHeading(keyTranslationSettings)
+		v.preferenceRow(keyIntroEngine, v.tr(keyTranslationHint), func() {
+			preferenceSelect(v, keyIntroEngine, translationServices(), v.translationName, func(p *app.Preferences) *network.Translator { return &p.Translator })
+		})
+		toggle := func(label string, field func(*app.Preferences) *bool) {
+			read := func() bool { p := v.prefs.Get(); return *field(&p) }
+			enabled := ui.NewSignal(read())
+			ui.Watch(read, func(next, _ bool) { enabled.Set(next) })
+			v.switchRow(label, nil, enabled).Disabled(v.saving).OnChange(func() {
+				p := v.prefs.Peek()
+				next := enabled.Peek()
+				enabled.Set(*field(&p))
+				*field(&p) = next
+				v.savePreferences(p)
+			})
+		}
+		toggle(keyIntroAuto, func(p *app.Preferences) *bool { return &p.AutoTranslateIntro })
+		toggle(keyNotesAuto, func(p *app.Preferences) *bool { return &p.AutoTranslateNotes })
+	})
 	ui.Column().Style(panelStyle).Children(func() {
 		v.settingsHeading(keyShortcuts)
 		v.shortcut(keyNetworkShortcut, keyNetwork, func() string { return v.downloadPath() + extraWideSlash + v.periodText(v.prefs.Get().RefreshMinutes) })
@@ -480,6 +512,7 @@ func (v *desktopShell) downloadSettings() {
 }
 
 func (v *desktopShell) dataSettings() {
+	v.backup.settings()
 	confirming := ui.NewSignal(emptyString)
 	ui.Watch(func() bool { return v.page.Get() == pageSettings && v.settingsTab.Get() == keyData }, func(visible, _ bool) {
 		if !visible {

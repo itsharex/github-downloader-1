@@ -31,7 +31,7 @@ func TestMarketOrder(t *testing.T) {
 	}
 	a, b := item(testA, nil, marketEarlier), item(testB, &zero, marketLater)
 	c, e := item(testC, &stars, emptyString), item(testD, &stars, emptyString)
-	d.view.Set(&app.CatalogView{Listed: map[string]int32{testD: sampleID2, testB: sampleID1}})
+	d.view.Set(&app.CatalogView{Listed: map[string]int64{testD: sampleID2, testB: sampleID1}})
 	for _, tc := range []struct {
 		order marketOrder
 		want  []*app.CatalogItem
@@ -107,7 +107,7 @@ func TestMarketSortAndRefreshKeepCells(t *testing.T) {
 	a, b := &view.Items[firstIndex], &view.Items[secondIndex]
 	a.Package.Name, b.Package.Name = testA, testB
 	a.Market.Stars, b.Market.Stars = new(int64(sampleID1)), new(int64(sampleID123))
-	view.Listed = map[string]int32{a.Package.ID: sampleID2, b.Package.ID: sampleID1}
+	view.Listed = map[string]int64{a.Package.ID: sampleID2, b.Package.ID: sampleID1}
 	d.update(view)
 	v.page.Set(pageMarket)
 	tt.Frame()

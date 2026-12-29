@@ -84,11 +84,24 @@ func disclosure(open func() bool, style s.Attr, body func()) {
 
 type tabMetrics struct {
 	height, radius, gap, fontSize float32
+	softSelection                 bool
 	inset                         func() float32
 	label                         func(string) string
 	tooltip                       func(string) string
 	disabled                      func(string) bool
-	wrapped                       func() bool
+	rows                          *tabRows
+}
+
+// Quick download can wrap within one group. Use the actual layout so the
+// selection follows the buttons when localized labels move between rows.
+type tabRows struct {
+	size    ui.Reader[ui.Size]
+	buttons []ui.Element
+}
+
+func (rows *tabRows) offset(i int) ui.Point {
+	first, tab := rows.buttons[firstIndex].LayoutBounds(), rows.buttons[i].LayoutBounds()
+	return ui.Point{X: tab.X - first.X, Y: tab.Y - first.Y}
 }
 
 var (
@@ -178,6 +191,11 @@ func (v *desktopShell) tabStrip(keys []string, selected *ui.Signal[string], size
 	widths := make([]ui.Reader[ui.Size], len(keys))
 	font := s.Of(s.FontSize(size.fontSize), s.FontWeight(s.Medium))
 	lift := tabLabelLift(keys)
+	hover := s.Hover(s.Background(s.Hex(hex80808013)))
+	if size.softSelection {
+		hover = s.Of(s.Hover(s.Background(s.Transparent), s.TextColor(accentText)),
+			s.Pressed(s.Background(s.Transparent), s.TextColor(accentText)))
+	}
 	for i, key := range keys {
 		tab := ui.Button(func() string { return v.tabLabel(key, size) }).Role(ui.RoleTab).Checked(func() bool { return selected.Get() == key }).Style(downloadTabStyle, s.Height(size.height), s.Radius(size.radius), font, s.Dynamic(func() s.Attr {
 			left, right := float32(dip8), float32(dip8)
@@ -187,7 +205,7 @@ func (v *desktopShell) tabStrip(keys []string, selected *ui.Signal[string], size
 				left = size.inset()
 				right = left
 			}
-			return s.Of(s.Padding(dip0, right, dip2*lift, left), s.Hover(s.Background(s.Hex(hex80808013))))
+			return s.Of(s.Padding(dip0, right, dip2*lift, left), hover)
 		})).OnClick(func() { selected.Set(key) })
 		if size.disabled != nil {
 			tab.Disabled(func() bool { return size.disabled(key) }).Style(s.Disabled(s.Opacity(ratio0p5)))
@@ -195,22 +213,15 @@ func (v *desktopShell) tabStrip(keys []string, selected *ui.Signal[string], size
 		if size.tooltip != nil {
 			tab.Tooltip(func() string { return size.tooltip(key) })
 		}
-		if size.wrapped != nil {
-			tab.Style(selectedPill(func() bool { return size.wrapped() && selected.Get() == key }))
+		if size.rows != nil {
+			size.rows.buttons[i] = tab
 		}
 		if selected == v.page && key == pageLibrary {
 			v.libraryTab = tab
 		}
 		widths[i] = tab.Size()
 	}
-	// A horizontal mask cannot follow a tab onto a second line. Keep
-	// the same buttons mounted for keyboard focus when the window resizes.
-	pill := func() { v.movingPill(keys, selected, widths, size, font, nil) }
-	if size.wrapped == nil {
-		pill()
-	} else {
-		ui.Show(func() bool { return !size.wrapped() }, pill)
-	}
+	v.movingPill(keys, selected, widths, size, font, nil)
 	if selected == v.page {
 		v.updateBadge(s.Of(s.Position(s.Absolute), s.Top(dip12), s.Dynamic(func() s.Attr {
 			return s.Right(size.gap + v.navInset())
@@ -234,8 +245,8 @@ func (v *desktopShell) movingPill(keys []string, selected *ui.Signal[string], wi
 	// Animate in DIPs. Intermediate tabs are not waypoints, and their
 	// lengths must not change the speed or width of the selection.
 	type target struct {
-		key      string
-		x, width float32
+		key         string
+		x, y, width float32
 	}
 	measure := func() target {
 		t := target{key: selected.Get()}
@@ -243,6 +254,12 @@ func (v *desktopShell) movingPill(keys []string, selected *ui.Signal[string], wi
 			w := widths[i].Get().Width
 			if key == t.key {
 				t.width = w
+				if size.rows != nil {
+					// Reflow can move a button without changing its own width.
+					size.rows.size.Get()
+					pos := size.rows.offset(i)
+					t.x, t.y = pos.X, pos.Y
+				}
 				break
 			}
 			t.x += w + gap
@@ -250,47 +267,92 @@ func (v *desktopShell) movingPill(keys []string, selected *ui.Signal[string], wi
 		return t
 	}
 	slide := ui.Animation{Duration: motionMillis250 * time.Millisecond, Ease: ui.EaseOut}
+	if size.softSelection {
+		// Start at rest and carry velocity through retargets on the same spring.
+		slide = ui.Animation{Spring: ui.SpringOptions{Duration: motionMillis250 * time.Millisecond, Precision: ratio0p1}}
+	}
 	leftEdge, span := ui.NewAnimated(dip0, slide), ui.NewAnimated(dip0, slide)
+	var topEdge *ui.Animated
+	if size.rows != nil {
+		topEdge = ui.NewAnimated(dip0, slide)
+	}
 	ui.Watch(measure, func(next, prev target) {
-		if prev.width == dip0 || next.width == dip0 || next.key == prev.key && leftEdge.Settled() && span.Settled() {
+		settled := leftEdge.Settled() && span.Settled() && (topEdge == nil || topEdge.Settled())
+		if prev.width == dip0 || next.width == dip0 || next.key == prev.key && settled {
 			leftEdge.Jump(next.x)
 			span.Jump(next.width)
+			if topEdge != nil {
+				topEdge.Jump(next.y)
+				topEdge.Stop()
+			}
+			if size.softSelection {
+				// Jump tracks velocity for drags. Layout changes aren't a fling.
+				leftEdge.Stop()
+				span.Stop()
+			}
 			return
 		}
 		a := slide
-		if !leftEdge.Settled() || !span.Settled() {
+		if !size.softSelection && !settled {
 			// Carry velocity through a second click instead of restarting
 			// the fast part of the easing curve.
 			a = ui.Animation{Spring: ui.SpringOptions{Duration: motionMillis180 * time.Millisecond, Precision: ratio0p1}}
 		}
 		leftEdge.Animate(next.x, a)
 		span.Animate(next.width, a)
+		if topEdge != nil {
+			topEdge.Animate(next.y, a)
+		}
 	})
-	// The moving mask paints just the text it covers in the inverse color.
+	// The moving mask paints just the text it covers in the selected color.
 	// Keep the actual buttons stationary for focus, accessibility and clicks.
 	pill := ui.Box().HitTest(func(_, _ float32, _ ui.Rect) bool { return false })
 	pill.Style(s.Position(s.Absolute), s.Top(gap), s.Left(gap), s.Height(h), s.Dynamic(func() s.Attr {
+		if size.rows != nil {
+			bounds := size.rows.size.Get()
+			return s.Of(s.Width(max(dip0, bounds.Width-dip2*gap)), s.Height(max(dip0, bounds.Height-dip2*gap)))
+		}
 		w := gap * float32(len(keys)-lastIndexOffset)
 		for _, size := range widths {
 			w += size.Get().Width
 		}
 		return s.Width(w)
 	})).Draw(func(p *ui.Painter, r ui.Rect) {
-		x := leftEdge.Peek()
-		r.X += x
+		origin := ui.Point{X: r.X, Y: r.Y}
+		r.X += leftEdge.Peek()
+		if topEdge != nil {
+			r.Y += topEdge.Peek()
+			r.H = h
+		}
+		labelHeight := r.H
 		r.W = span.Peek()
+		fill, ink, corner := inverse, onInverse, radius
+		if size.softSelection {
+			// Inset only the paint, keeping the full hit area and focus ring.
+			fill, ink = navSelectionColor, accentText
+			corner -= gap
+			r.X += gap
+			r.Y += gap
+			r.W -= dip2 * gap
+			r.H -= dip2 * gap
+		}
 		if r.W <= dip0 {
 			return
 		}
-		if selected != v.page {
-			p.Shadow(r, radius, dip0, dip1, dip2, dip0, s.Hex(hex00000026))
+		if !size.softSelection && selected != v.page {
+			p.Shadow(r, corner, dip0, dip1, dip2, dip0, s.Hex(hex00000026))
 		}
-		p.Fill(r, p.Theme().Resolve(inverse), radius)
-		p.Clip(r, radius, func() {
-			left := r.X - x
+		p.Fill(r, p.Theme().Resolve(fill), corner)
+		textColor := p.Theme().Resolve(ink)
+		p.Clip(r, corner, func() {
+			left, top := origin.X, origin.Y
 			for i, key := range keys {
 				w := widths[i].Get().Width
-				if left < r.X+r.W && left+w > r.X {
+				if size.rows != nil {
+					pos := size.rows.offset(i)
+					left, top = origin.X+pos.X, origin.Y+pos.Y
+				}
+				if left < r.X+r.W && left+w > r.X && top < r.Y+r.H && top+labelHeight > r.Y {
 					l := p.ShapeText(v.tabLabel(key, size), font, unconstrainedWidth)
 					start := left + (w-l.Width)/centerDivisor
 					if key == pageSettings {
@@ -300,9 +362,9 @@ func (v *desktopShell) movingPill(keys []string, selected *ui.Signal[string], wi
 					if count != nil {
 						n := p.ShapeText(count(key), font, unconstrainedWidth)
 						start -= (n.Width + dip4) / centerDivisor
-						p.Text(n, start+l.Width+dip4, r.Y+(r.H-n.Height)/centerDivisor, p.Theme().Resolve(onInverse))
+						p.Text(n, start+l.Width+dip4, top+(labelHeight-n.Height)/centerDivisor, textColor)
 					}
-					p.Text(l, start, r.Y+(r.H-l.Height)/centerDivisor-lift, p.Theme().Resolve(onInverse))
+					p.Text(l, start, top+(labelHeight-l.Height)/centerDivisor-lift, textColor)
 				}
 				left += w + gap
 			}
@@ -316,6 +378,9 @@ func (v *desktopShell) movingPill(keys []string, selected *ui.Signal[string], wi
 	repaint := func(_, _ float32) { pill.Repaint() }
 	ui.Watch(leftEdge.Get, repaint)
 	ui.Watch(span.Get, repaint)
+	if topEdge != nil {
+		ui.Watch(topEdge.Get, repaint)
+	}
 	ui.Watch(v.language.Get, func(_, _ string) { pill.Repaint() })
 }
 
@@ -368,6 +433,10 @@ func (v *desktopShell) feedbackButton(label func() string, run func(done func(st
 const resultDuration = 1600 * time.Millisecond
 
 func (v *desktopShell) buttonResult() (*ui.Signal[string], func(string)) {
+	return v.buttonResultFor(resultDuration)
+}
+
+func (v *desktopShell) buttonResultFor(duration time.Duration) (*ui.Signal[string], func(string)) {
 	key := ui.NewSignal(emptyString)
 	var cancel func()
 	disposed := false
@@ -388,7 +457,7 @@ func (v *desktopShell) buttonResult() (*ui.Signal[string], func(string)) {
 		key.Set(next)
 		if next != emptyString {
 			v.window.Announce(v.tr(next)())
-			cancel = v.window.After(resultDuration, func() { key.Set(emptyString); cancel = nil })
+			cancel = v.window.After(duration, func() { key.Set(emptyString); cancel = nil })
 		}
 	}
 }

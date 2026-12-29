@@ -51,6 +51,18 @@ func (c *Client) BackgroundAPIRetryAt() (time.Time, bool) {
 	return budget.BackgroundAPIRetryAt(id), true
 }
 
+func (c *Client) BackgroundGraphRetryAt() (time.Time, bool) {
+	budget, ok := c.HTTP.(interface{ BackgroundGraphRetryAt(int64) time.Time })
+	if !ok {
+		return time.Time{}, false
+	}
+	a := c.account()
+	if !a.Active {
+		return time.Time{}, true
+	}
+	return budget.BackgroundGraphRetryAt(a.ID), true
+}
+
 func (c *Client) rest(req *http.Request, a auth.Snapshot) (*http.Response, error) {
 	if !a.Active {
 		return c.HTTP.Do(req)
@@ -61,14 +73,18 @@ func (c *Client) rest(req *http.Request, a auth.Snapshot) (*http.Response, error
 // Release representations have no visibility field. Confirm the parent
 // before accepting them for the public cache, never forwarding validators
 // between authenticated and anonymous requests.
-func (c *Client) releaseREST(req *http.Request, a auth.Snapshot, owner, repo string) (*http.Response, error) {
+func (c *Client) releaseREST(req *http.Request, a auth.Snapshot, q Query) (*http.Response, error) {
+	owner, repo := q.Owner, q.Repo
 	if a.Active {
 		if check := currentCheck(req.Context()); check != nil {
 			p := c.previewFor(owner, repo, previewUnknownID, a)
 			c.mu.Lock()
-			confirmed := p.identityCheck == check
+			confirmed, id := p.identityCheck == check, p.repositoryID
 			c.mu.Unlock()
 			if confirmed {
+				if q.repositoryID != unsetID && id != q.repositoryID {
+					return nil, ErrSubscriptionIdentity
+				}
 				return c.rest(req, a)
 			}
 		}
@@ -84,6 +100,11 @@ func (c *Client) releaseREST(req *http.Request, a auth.Snapshot, owner, repo str
 		if !v.public() || v.ID <= unsetID || !strings.EqualFold(v.FullName, owner+slash+repo) {
 			c.discardPreview(owner, repo)
 			return nil, errors.New(errMsgInvalidRepositoryMetadata)
+		}
+		// Reject a recycled path before a response can enter the bound cache.
+		if q.repositoryID != unsetID && v.ID != q.repositoryID {
+			c.discardPreview(owner, repo)
+			return nil, ErrSubscriptionIdentity
 		}
 		if err := c.confirmRepositoryIdentity(req.Context(), owner, repo, v.ID); err != nil {
 			return nil, err

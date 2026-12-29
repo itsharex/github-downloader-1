@@ -1,5 +1,7 @@
 package app
 
+import "github.com/lifei6671/github-downloader/internal/brand"
+
 // Diagnostics
 const (
 	codeCanceled          = "canceled"
@@ -40,9 +42,10 @@ const (
 
 // app.go
 const (
-	ProductName = "GitTrove"
+	ProductName = brand.ProductName
 	// Keep the existing profile, including settings, history and cached data.
 	applicationDirName  = "GitHubDownloader"
+	portableDirName     = "data"
 	databaseFilename    = "state.db"
 	fallbackSettingsKey = "attachment_fallback"
 )

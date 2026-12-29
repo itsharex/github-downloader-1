@@ -1,6 +1,7 @@
 package library
 
 import (
+	"runtime"
 	"slices"
 
 	"github.com/lifei6671/github-downloader/internal/assetmatch"
@@ -24,7 +25,7 @@ func (c Card) Supports(want Target) bool {
 	}
 	targets := c.targets
 	if targets == nil {
-		targets = programTargets(c.DisplayRelease())
+		targets, _ = programTargets(c.DisplayRelease(), emptyString)
 	}
 	for _, t := range targets {
 		if (want.System == emptyString || want.System == t.System) &&
@@ -35,17 +36,23 @@ func (c Card) Supports(want Target) bool {
 	return false
 }
 
-func programTargets(r github.Release) []Target {
+func programTargets(r github.Release, language string) ([]Target, int64) {
 	if len(r.Assets) == emptyCount {
-		return nil
+		return nil, emptyCount
 	}
+	var recommended int64
 	targets := []Target{}
 	add := func(t Target) {
 		if !slices.Contains(targets, t) {
 			targets = append(targets, t)
 		}
 	}
-	for _, m := range assetmatch.Rank(r, emptyString, emptyString) {
+	// Reuse the observer's classification pass rather than sorting assets
+	// on the UI thread for every tile mount.
+	for _, m := range assetmatch.RankForLanguage(r, runtime.GOOS, runtime.GOARCH, language) {
+		if m.Recommended {
+			recommended = m.Size
+		}
 		if !m.Program() {
 			continue
 		}
@@ -56,26 +63,27 @@ func programTargets(r github.Release) []Target {
 			add(Target{System: m.System, Arch: m.Arch})
 		}
 	}
-	return targets
+	return targets, recommended
 }
 
 // IndexTargets runs on the library observer before publishing a new snapshot.
 // Releases can be edited in place, so neither tag nor release ID alone suffices.
-func IndexTargets(cards, previous []Card) {
+func IndexTargets(cards, previous []Card, language string) {
 	old := make(map[int64]*Card, len(previous))
 	for i := range previous {
 		old[previous[i].ID] = &previous[i]
 	}
 	for i := range cards {
 		c := &cards[i]
-		if prev := old[c.ID]; prev != nil && prev.targets != nil {
+		c.recommendationLanguage = language
+		if prev := old[c.ID]; prev != nil && prev.targets != nil && prev.recommendationLanguage == language {
 			a, b := prev.DisplayRelease(), c.DisplayRelease()
 			if a.ID == b.ID && a.Repo == b.Repo && a.Tag == b.Tag && a.Prerelease == b.Prerelease &&
 				a.Body == b.Body && slices.Equal(a.Assets, b.Assets) {
-				c.targets = prev.targets
+				c.targets, c.RecommendedBytes = prev.targets, prev.RecommendedBytes
 				continue
 			}
 		}
-		c.targets = programTargets(c.DisplayRelease())
+		c.targets, c.RecommendedBytes = programTargets(c.DisplayRelease(), language)
 	}
 }

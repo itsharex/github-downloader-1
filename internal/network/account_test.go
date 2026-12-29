@@ -45,6 +45,34 @@ const (
 	testListOverLimit    = (16 << 20) + 1
 )
 
+func TestAccountRepositoryIDScope(t *testing.T) {
+	svc := New(nil, true)
+	defer svc.Close()
+	transport := svc.NewAccountTransport()
+	ctx, endpoint := RepositoryIDRequest(t.Context(), testListAccountID)
+	transport.readTransport(testListAccountID, nil).(*http.Transport).RegisterProtocol(httpsScheme, diagnosticTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.String() != endpoint {
+			t.Fatal(req.URL)
+		}
+		res := budgetResponse(req, http.StatusOK)
+		res.Header.Set(testListVersionField, testListVersion)
+		return res, nil
+	}))
+	if _, err := transport.API(t.Context(), testListAccountID, endpoint, testListCredential); !errors.Is(err, ErrAccountEndpoint) {
+		t.Fatal(err)
+	}
+	for _, target := range []string{endpoint + testListTag, endpoint + testListQuery, endpoint + testListOwner} {
+		if _, err := transport.API(ctx, testListAccountID, target, testListCredential); !errors.Is(err, ErrAccountEndpoint) {
+			t.Fatal(err)
+		}
+	}
+	res, err := transport.API(ctx, testListAccountID, endpoint, testListCredential)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+}
+
 func TestAccountRepositoryMovePreservesStatus(t *testing.T) {
 	s := New(nil, true)
 	defer s.Close()
@@ -272,3 +300,21 @@ const (
 	urlReleaseAssetsGithubusercontentComPath        = "https://release-assets.githubusercontent.com/path"
 	urlTokenApiGithubComUser                        = "https://token@api.github.com/user"
 )
+
+func TestMixedProbeQuotaIsolation(t *testing.T) {
+	s := New(nil, true)
+	defer s.Close()
+	now := time.Now()
+	r := budgetResponse(nil, http.StatusForbidden)
+	r.Header.Set(headerXRateLimitRemaining, zeroText)
+	r.Header.Set(headerXRateLimitResource, string(graphResource))
+	s.budget.observeResource(sampleCount123, apiHost, graphResource, r, now)
+	if s.BackgroundGraphRetryAt(sampleCount123).IsZero() || !s.BackgroundGraphRetryAt(sampleCount234).IsZero() || !s.BackgroundAPIRetryAt(sampleCount123).IsZero() {
+		t.Fatal(msgPrimaryQuotaShared)
+	}
+	r.Header.Set(headerRetryAfter, test120)
+	s.budget.observeResource(sampleCount123, apiHost, graphResource, r, now)
+	if !s.BackgroundGraphRetryAt(sampleCount234).Equal(now.Add(testSeconds120 * time.Second)) {
+		t.Fatal(msgSharedRetryTimeLost)
+	}
+}

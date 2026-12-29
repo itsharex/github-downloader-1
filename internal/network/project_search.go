@@ -1,6 +1,7 @@
 package network
 
 import (
+	"context"
 	"errors"
 	"net/url"
 	"regexp"
@@ -11,6 +12,18 @@ import (
 )
 
 type searchRequest struct{}
+type searchPageScope struct {
+	term string
+	page int
+}
+
+const SearchPageLimit = 10
+
+// WithSearchPage permits only the locally selected term and page. A response
+// Link is never used as the target of an anonymous or authenticated request.
+func WithSearchPage(ctx context.Context, term string, page int) context.Context {
+	return context.WithValue(ctx, searchPageScope{}, searchPageScope{term, page})
+}
 
 const (
 	SearchTermLimit = 128
@@ -57,12 +70,16 @@ func ValidSearchTerm(term string) bool {
 
 // RepositorySearchURL is shared by the anonymous and authenticated transports.
 func RepositorySearchURL(term string) (string, error) {
-	if !ValidSearchTerm(term) {
+	return RepositorySearchPageURL(term, firstPage)
+}
+
+func RepositorySearchPageURL(term string, page int) (string, error) {
+	if page < firstPage || page > SearchPageLimit || !ValidSearchTerm(term) {
 		return emptyString, ErrAccountEndpoint
 	}
 	query := url.Values{
 		searchTermKey: {term + searchScope},
-		pageParam:     {strconv.Itoa(firstPage)},
+		pageParam:     {strconv.Itoa(page)},
 		pageSizeParam: {strconv.Itoa(SearchFetchSize)},
 	}
 	return searchBase + query.Encode(), nil
@@ -70,15 +87,19 @@ func RepositorySearchURL(term string) (string, error) {
 
 // Reconstruct the endpoint to reject duplicate keys, other scopes and
 // non-canonical paths, ports or encodings before credentials are attached.
-func allowedSearchURL(u *url.URL) bool {
-	query, err := url.ParseQuery(u.RawQuery)
-	if err != nil {
-		return false
+func allowedSearchURL(ctx context.Context, u *url.URL) bool {
+	scope, scoped := ctx.Value(searchPageScope{}).(searchPageScope)
+	if !scoped {
+		query, err := url.ParseQuery(u.RawQuery)
+		if err != nil {
+			return false
+		}
+		term, ok := strings.CutSuffix(query.Get(searchTermKey), searchScope)
+		if !ok {
+			return false
+		}
+		scope = searchPageScope{term, firstPage}
 	}
-	term, ok := strings.CutSuffix(query.Get(searchTermKey), searchScope)
-	if !ok {
-		return false
-	}
-	want, err := RepositorySearchURL(term)
+	want, err := RepositorySearchPageURL(scope.term, scope.page)
 	return err == nil && u.String() == want
 }

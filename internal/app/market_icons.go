@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"slices"
 	"time"
@@ -46,6 +47,27 @@ func readMarketArtwork(ctx context.Context, reader github.CatalogReader, commit,
 		network.RouteResult(part, network.MarketPartDone, err)
 		return data, err
 	})
+}
+
+// On Android the icon pack also supplies the offline APK list. Stage it
+// before replacing a working catalog, so a failed part cannot split revisions.
+func (a *App) mobileMarketArtwork(ctx context.Context, next store.CatalogSource, index []byte) ([]byte, error) {
+	var cache marketIconCache
+	if err := a.Store.Get(ctx, marketIconCacheKey, &cache); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	data, err := readMarketArtwork(ctx, a.marketReader(), next.Commit, next.UUID, next.Hash, cache.Data, index)
+	if err != nil {
+		return nil, err
+	}
+	pack, err := catalog.ReadIcons(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	if pack.ID != next.UUID || pack.Snapshot != next.Hash {
+		return nil, catalog.ErrChanged
+	}
+	return json.Marshal(marketIconCache{Commit: next.Commit, Data: data})
 }
 
 type marketRecord struct {

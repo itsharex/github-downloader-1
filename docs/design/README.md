@@ -1,5 +1,7 @@
 # Stitch 界面索引
 
+[Android 手机原型](android/README.md)单独收录 35 组液态玻璃风格截图和 HTML 源码，附[页面交互规范](android/gittrove.md)。以下为桌面端设计稿。
+
 **这里的 PNG 是桌面端视觉验收基准。** 按[设计基准](../../DESIGN.md)选择对应稿件，先看 PNG，再查同名 HTML。截图与 HTML 有出入时以 PNG 的可见结果为准。Windows 和 macOS 的标题栏分别看下方平台稿，导航顺序以[当前规范](../2026-12-13-ui-design.md)为准。顶部胶囊默认六项，「我的应用」在首位，「应用商城」在第二位，关闭软件推荐后隐藏商城。
 
 共 44 组桌面 Stitch 稿，含 25 组原稿、5 组[应用详情](#app-detail)、3 组[更新日志](#release-notes)、4 组[发行附件](#release-assets)、4 组[自动下载](#auto-download)和 3 组[应用商城](#app-store)补充稿。每组 HTML 和 PNG 在同一目录下，只有扩展名不同。点击截图查看原图，点击 HTML 查看对应源码。表中「—」表示本次未提供该主题。GitHub 账号与收藏的 MyGo 离屏截图单独列出，不计入配对数。

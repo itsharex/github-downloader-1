@@ -44,6 +44,8 @@ func MarketRequest(ctx context.Context) context.Context {
 	return context.WithValue(ctx, marketConnectKey{}, true)
 }
 
+func IsMarketRequest(ctx context.Context) bool { return ctx.Value(marketConnectKey{}) != nil }
+
 type marketWebBody struct {
 	io.ReadCloser
 	once   sync.Once

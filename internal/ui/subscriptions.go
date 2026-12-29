@@ -200,7 +200,7 @@ func (v *desktopShell) subscriptionTab(entry, repo int64, tab *ui.Signal[string]
 	ui.Show(func() bool { return tab.Get() == subTab }, func() {
 		ui.DynamicOn(editor.Get, func(e *subEditor) {
 			if e == nil {
-				ui.Show(loading.Get, func() { ui.Text(v.tr(keySubLoad)).Style(captionStyle) }, func() { ui.Button(v.tr(keySubTry)).Style(controlStyle).OnClick(load) })
+				ui.Show(loading.Get, func() { ui.Text(v.tr(keySubLoad)).Style(captionStyle) }, func() { ui.Button(v.tr(keySubTry)).Style(detailHeaderAction).OnClick(load) })
 				return
 			}
 			v.subscriptionForm(ctx, e, release, func() {
@@ -378,7 +378,7 @@ func (v *desktopShell) subscriptionForm(ctx context.Context, e *subEditor, sourc
 		}
 		return n
 	}
-	ui.Row().Style(rowStyle, s.Shrink(dip0), detailSurface, s.Padding(dip12, dip20)).Children(func() {
+	ui.Row().Style(rowStyle, s.Shrink(dip0), detailCard, s.Padding(dip12, dip20)).Children(func() {
 		pillSwitch(e.enabled, accentFill, detailEdge, white).Label(v.tr(keySubEnabled)).Disabled(e.busy.Get).OnChange(func() { e.message.Set(emptyString) })
 		ui.Text(func() string {
 			if e.enabled.Get() {
@@ -418,10 +418,10 @@ func (v *desktopShell) subscriptionForm(ctx context.Context, e *subEditor, sourc
 			if status.Get() == keySubRunning {
 				return subSuccess
 			}
-			return badgeStyle(s.Palette.TextMuted, panelColor)
-		}))
+			return badgeStyle(s.Palette.TextMuted, insetColor)
+		}), s.BorderWidth(float32(dip0)))
 		ui.Text(func() string { return fmt.Sprintf(v.tr(keySubActiveCount)(), active(), len(e.fields.Get())) }).Style(flexible, captionStyle, s.SingleLine(true)).TooltipTruncated()
-		v.ioAction(keyDownload, v.tr(keySubBatch), func() { e.message.Set(emptyString); e.showHistory.Set(true) }).Style(detailAction).Disabled(e.busy.Get)
+		v.ioAction(keyDownload, v.tr(keySubBatch), func() { e.message.Set(emptyString); e.showHistory.Set(true) }).Style(detailHeaderAction).Disabled(e.busy.Get)
 	})
 	ui.Row().Style(pageFill, s.Gap(dip12)).Children(func() {
 		scrollView().Style(flexible, s.Grow(dip7), s.Height(s.Fill), s.Padding(dip0, dip6, dip0, dip0), insetScrollStyle).Children(func() {
@@ -431,9 +431,9 @@ func (v *desktopShell) subscriptionForm(ctx context.Context, e *subEditor, sourc
 				v.subscriptionReview(ctx, e)
 			})
 		})
-		ui.Column().Style(flexible, s.Grow(dip5), s.Height(s.Fill), detailPanel).Children(func() { v.subPreview(e, release, preview.Get) })
+		ui.Column().Style(flexible, s.Grow(dip5), s.Height(s.Fill), detailCard, s.Overflow(s.Clip)).Children(func() { v.subPreview(e, release, preview.Get) })
 	})
-	ui.Row().Style(rowStyle, s.Shrink(dip0), s.Padding(dip10, dip16), detailSurface).Children(func() {
+	ui.Row().Style(rowStyle, s.Shrink(dip0), s.Padding(dip10, dip16), detailCard).Children(func() {
 		ui.Text(func() string {
 			if k := e.message.Get(); k != emptyString && k != keySubSaved {
 				return v.tr(k)()
@@ -455,17 +455,17 @@ func (v *desktopShell) subscriptionForm(ctx context.Context, e *subEditor, sourc
 			}
 			return emptyString
 		}).Style(flexible, captionStyle, s.SingleLine(true)).TooltipTruncated()
-		ui.Button(v.tr(keyCancel)).Style(detailAction).Disabled(func() bool { return e.busy.Get() || !dirty.Get() }).OnClick(reset)
+		ui.Button(v.tr(keyCancel)).Style(detailHeaderAction).Disabled(func() bool { return e.busy.Get() || !dirty.Get() }).OnClick(reset)
 		ui.Button(func() string {
 			e.saved.Get()
 			if e.enabled.Get() || !e.config.Activated.IsZero() {
 				return v.tr(keySubApply)()
 			}
 			return v.tr(keySubSave)()
-		}).Style(detailAction, primaryStyle, detailFlat, s.Height(dip32), s.Radius(dip6)).Disabled(func() bool { return e.busy.Get() || !dirty.Get() }).OnClick(save)
+		}).Style(subPrimary).Disabled(func() bool { return e.busy.Get() || !dirty.Get() }).OnClick(save)
 	})
 	ui.Dialog(e.showHistory, func(panel ui.Element) {
-		panel.Style(v.readingDialog(detailMotion), s.Dynamic(func() s.Attr {
+		panel.Style(v.readingDialog(detailMotion), subDialog, s.Dynamic(func() s.Attr {
 			w := min(float32(dip660), v.viewport.Get().Width-dip64)
 			h := float32(dip228)
 			if b := e.history.Get(); b != nil {
@@ -475,7 +475,7 @@ func (v *desktopShell) subscriptionForm(ctx context.Context, e *subEditor, sourc
 		}))
 		line(func() {
 			ui.Text(v.tr(keySubBatch)).Style(dialogTitleStyle, flexible)
-			iconButton(iconClose, v.tr(keyDismiss), func() { e.showHistory.Set(false) })
+			iconButton(iconClose, v.tr(keyDismiss), func() { e.showHistory.Set(false) }).Style(detailClose)
 		})
 		v.historyForm(ctx, e, release)
 	})

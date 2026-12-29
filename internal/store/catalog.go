@@ -152,7 +152,15 @@ func (s *Store) ReplaceCatalog(ctx context.Context, c CatalogSource, items []Cat
 // SeedMarket publishes the initial binding, package index and artwork together.
 // A concurrent binding must win over the bundled snapshot.
 func (s *Store) SeedMarket(ctx context.Context, c CatalogSource, items []CatalogPackage, artwork []byte) error {
-	if c.ID != newSource || !c.IsMarket() || len(artwork) == emptyCount {
+	if c.ID != newSource {
+		return ErrCatalogStale
+	}
+	return s.ReplaceMarket(ctx, c, items, artwork)
+}
+
+// ReplaceMarket keeps the catalog, package index and verified artwork at one revision.
+func (s *Store) ReplaceMarket(ctx context.Context, c CatalogSource, items []CatalogPackage, artwork []byte) error {
+	if !c.IsMarket() || len(artwork) == emptyCount {
 		return ErrCatalogStale
 	}
 	if err := s.replaceCatalog(ctx, c, items, artwork); err != nil {

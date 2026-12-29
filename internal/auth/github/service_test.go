@@ -302,3 +302,45 @@ const (
 	text403                         = "403"
 	text429                         = "429"
 )
+
+func TestMobileVaultUnavailableDoesNotRestoreOrActivate(t *testing.T) {
+	s, v, n := accountFixture(t)
+	mem := map[string][]byte{}
+	offline := false
+	vault := MobileVault(func(op VaultOp, key string, b []byte) ([]byte, error) {
+		if offline {
+			return nil, ErrStorage
+		}
+		switch op {
+		case VaultLoad:
+			return mem[key], nil
+		case VaultSave:
+			mem[key] = b
+		case VaultRemove:
+			delete(mem, key)
+		}
+		return nil, nil
+	})
+	for key, p := range v.data {
+		if err := vault.save(key, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reopen := func() *Service { a := newService(t.Context(), s.cfg, s.db, vault, n); t.Cleanup(a.Close); return a }
+	a := reopen()
+	if !a.Snapshot().Active {
+		t.Fatal(a.Snapshot().Status)
+	}
+	offline = true
+	b := reopen()
+	if b.Snapshot().Active || b.Snapshot().Status != StorageError {
+		t.Fatal(b.Snapshot().Status)
+	}
+	offline = false
+	if err := a.Disconnect(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(mem) > unsetID || reopen().Snapshot().Active {
+		t.Fatal(len(mem))
+	}
+}

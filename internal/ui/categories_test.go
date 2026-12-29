@@ -1218,6 +1218,37 @@ func TestCategoryAppearanceAndOrder(t *testing.T) {
 	}
 }
 
+func TestCategoryRailLabels(t *testing.T) {
+	const (
+		transfer = "文件传输与同步"
+		extended = "跨平台文件管理器"
+	)
+	tt, v := categoryFixture(t, false)
+	tt.SetScale(testRatio1p5)
+	tt.Resize(testDIP1000+dip32, testDIP840)
+	v.categories.list.Set([]store.Category{{ID: sampleID1, Name: transfer}, {ID: sampleID2, Name: extended}})
+	v.market.update(classPreview(t, true))
+	for _, page := range []string{pageLibrary, pageMarket} {
+		v.page.Set(page)
+		tt.Frame()
+		tt.Frame()
+		names := []string{transfer}
+		if page == pageLibrary {
+			names = append(names, extended)
+		}
+		for _, name := range names {
+			// TooltipTruncated adds a second copy of the label only when it is clipped.
+			before := strings.Count(strings.Join(tt.Texts(), lineBreak), name)
+			tt.MoveTo(categoryPoint(t, tt, name))
+			tt.Advance(time.Second)
+			if after := strings.Count(strings.Join(tt.Texts(), lineBreak), name); after > before {
+				t.Error(page, name, before, after)
+			}
+		}
+		menuPreview(t, tt, t.Name()+hyphen+page)
+	}
+}
+
 func TestCategoryLongNameAndResize(t *testing.T) {
 	tt, v, _, run := categoryDBFixture(t)
 	name := strings.Repeat(text测, library.MaxCategoryNameLength)

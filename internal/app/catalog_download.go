@@ -45,7 +45,8 @@ type CatalogChoice struct {
 }
 
 type CatalogOrigin struct {
-	Local                           bool `json:",omitempty"`
+	History                         int64 `json:",omitempty"`
+	Local                           bool  `json:",omitempty"`
 	SourceID                        int64
 	Source, UUID, Commit, Snapshot  string
 	Revision                        int32
@@ -71,6 +72,7 @@ type CatalogPlan struct {
 	// Display-only. Rechecking the same files does not change the plan seal.
 	CheckedAt    time.Time `json:"-"`
 	Cached       bool      `json:"-"`
+	fallback     bool
 	seal         string
 	market       bool
 	meta         github.Repository
@@ -220,11 +222,23 @@ func (p CatalogPlan) Repository() github.Repository { return p.meta }
 // ReleaseNotes returns the available public changelog without fetching history.
 func (p CatalogPlan) ReleaseNotes() string { return p.releaseNotes }
 
+// PreviewRelease keeps the changelog and its freshness together for both clients.
+func (p CatalogPlan) PreviewRelease() github.Release {
+	r := p.release()
+	r.RepositoryID, r.PublishedAt, r.Body = p.RepoID, p.PublishedAt, p.releaseNotes
+	r.Cached, r.FetchedAt, r.Fallback = p.Cached, p.CheckedAt, p.fallback
+	return r
+}
+
 func (p CatalogPlan) fingerprint() string {
 	raw, _ := json.Marshal(p)
 	return catalog.Digest(raw)
 }
 func (a *App) PreviewCatalogDownload(ctx context.Context, c CatalogChoice) (CatalogPlan, error) {
+	return a.previewCatalogDownload(ctx, c, false)
+}
+
+func (a *App) previewCatalogDownload(ctx context.Context, c CatalogChoice, cacheCustom bool) (CatalogPlan, error) {
 	selected, p, src, meta, err := a.catalogUpstream(ctx, c)
 	s := selected.binding
 	market := s.IsMarket() && s.Name == github.ProjectCatalog
@@ -244,6 +258,7 @@ func (a *App) PreviewCatalogDownload(ctx context.Context, c CatalogChoice) (Cata
 			// Returning the error alongside the plan keeps the failure visible.
 			plan, readErr := a.localMarketDownload(ctx, c, true)
 			if readErr == nil {
+				plan.fallback = true
 				return plan, err
 			}
 			return CatalogPlan{}, &CatalogRefreshError{Cause: err, local: readErr}
@@ -256,7 +271,7 @@ func (a *App) PreviewCatalogDownload(ctx context.Context, c CatalogChoice) (Cata
 	if c.History != unsetID && c.HistoryTag != emptyString && c.HistoryTag != r.Tag {
 		return CatalogPlan{}, catalog.ErrChanged
 	}
-	if market {
+	if market || cacheCustom {
 		// Publish the complete official scan. A catalog lock may intentionally
 		// select just one of the release's files for this download.
 		tag, mixed := marketReleaseKey(p.Policy, c)
@@ -266,7 +281,7 @@ func (a *App) PreviewCatalogDownload(ctx context.Context, c CatalogChoice) (Cata
 		if err := a.GitHub.SaveRepositoryRelease(ctx, meta.ID, r, tag, mixed); err != nil {
 			return CatalogPlan{}, err
 		}
-		if tag == emptyString {
+		if market && tag == emptyString {
 			a.Library.Notify()
 		}
 	}
@@ -313,7 +328,7 @@ func (a *App) officialCatalogPlan(selected selectedCatalog, p catalog.Package, c
 }
 func catalogPlan(s store.CatalogSource, p catalog.Package, c CatalogChoice, r github.Release, info catalog.MarketApp) (CatalogPlan, error) {
 	repoID := p.Repository.NumericID()
-	origin := CatalogOrigin{Local: s.Local, SourceID: s.ID, Source: s.Name, UUID: s.UUID, Commit: s.Commit, Snapshot: s.Hash, Revision: s.Revision, Schema: s.Schema, Match: s.Match, PackageID: p.ID, Hash: c.Hash}
+	origin := CatalogOrigin{History: c.History, Local: s.Local, SourceID: s.ID, Source: s.Name, UUID: s.UUID, Commit: s.Commit, Snapshot: s.Hash, Revision: s.Revision, Schema: s.Schema, Match: s.Match, PackageID: p.ID, Hash: c.Hash}
 	plan := CatalogPlan{market: s.IsMarket() && s.Name == github.ProjectCatalog, Origin: origin, Choice: c, RepoID: repoID, ReleaseID: r.ID, Owner: r.Owner, Repo: r.Repo, Tag: r.Tag, Provider: r.Provider, Prerelease: r.Prerelease, PublishedAt: r.PublishedAt, observed: r.FetchedAt}
 	files, err := catalogFiles(p, r, info)
 	if err != nil {

@@ -36,9 +36,15 @@ func (l *Library) Categories(ctx context.Context) ([]store.Category, error) {
 	return l.db.Categories(ctx)
 }
 
+// ValidCategoryName checks the stored form shared by editing and backup.
+func ValidCategoryName(name string) bool {
+	return name != emptyString && strings.TrimSpace(name) == name &&
+		!strings.ContainsAny(name, invalidCategoryChars) && !CategoryNameTooLong(name)
+}
+
 func (l *Library) SaveCategory(ctx context.Context, c store.Category) (store.Category, error) {
 	c.Name = strings.TrimSpace(c.Name)
-	if c.Name == emptyString || CategoryNameTooLong(c.Name) || strings.ContainsAny(c.Name, invalidCategoryChars) {
+	if !ValidCategoryName(c.Name) {
 		return store.Category{}, ErrCategoryName
 	}
 	list, err := l.db.Categories(ctx)

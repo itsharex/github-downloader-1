@@ -26,11 +26,13 @@ const (
 	ruleTagShrink       = 1
 )
 
-var subPanel = s.Of(detailSurface, s.Width(s.Fill), s.Padding(dip16), s.Gap(dip10))
-var subSuccess = badgeStyle(s.Palette.Success, pair(hexD8F5E5, hex123C31))
-var subWarn = badgeStyle(s.Palette.Warning, pair(hexFFEFD2, hex513917))
+var subPrimary = s.Of(detailButton, primaryStyle, detailFlat, s.BorderWidth(float32(dip0)), s.Radius(dip10))
+var subPanel = s.Of(detailCard, s.Width(s.Fill), s.Padding(dip16), s.Gap(dip10))
+var subSuccess = detailBadgeStyle(s.Palette.Success, pair(hexD8F5E5, hex123C31))
+var subWarn = detailBadgeStyle(s.Palette.Warning, pair(hexFFEFD2, hex513917))
 var subLink = s.Of(quietButtonStyle, s.TextColor(accentText), s.Padding(dip0, dip6), s.Height(dip28), s.FontSize(fontSize12))
-var subDivider = s.Of(s.Width(s.Fill), s.BorderWidth(float32(hairlineWidth), dip0, dip0, dip0), s.BorderColor(separatorColor), s.Padding(dip12, dip0, dip0, dip0))
+var subDialog = s.Of(s.BorderWidth(float32(dip0)), s.Background(pair(whiteHex, hex1A1F2C)))
+var subToolbar = s.Of(s.Width(s.Fill), s.Padding(dip12, dip0, dip0, dip0))
 
 func (v *desktopShell) ruleList(ctx context.Context, e *subEditor, release func() github.Release) {
 	ui.Row().Style(rowStyle).Children(func() {
@@ -41,30 +43,30 @@ func (v *desktopShell) ruleList(ctx context.Context, e *subEditor, release func(
 			}
 			return v.tr(keySubOrder)()
 		}).Style(flexible, captionStyle, s.SingleLine(true)).TooltipTruncated()
-		add := ui.Button(emptyString).Label(v.tr(keyAddRuleGroup)).Style(detailAction, primaryStyle, detailFlat, s.Radius(dip6), s.Height(dip32), s.Direction(s.Horizontal), s.Gap(dip4), s.Align(s.Center)).Disabled(func() bool { return e.busy.Get() || len(e.fields.Get()) >= assetmatch.MaxRules }).Children(func() {
+		add := ui.Button(emptyString).Label(v.tr(keyAddRuleGroup)).Style(subPrimary, s.Direction(s.Horizontal), s.Gap(dip4), s.Align(s.Center)).Disabled(func() bool { return e.busy.Get() || len(e.fields.Get()) >= assetmatch.MaxRules }).Children(func() {
 			ui.Icon(icons.Must(iconAdd)).Style(s.Width(dip15), s.Height(dip15), s.TextColor(white))
 			ui.Text(v.tr(keyAddRuleGroup)).Style(captionStyle, s.TextColor(white))
 			ui.Icon(icons.Must(iconArrowDownS)).Style(s.Width(dip14), s.Height(dip14), s.TextColor(white))
 		})
-		libraryMenu(add.MenuBase(ui.NewSignal(false)), func(m *ui.MenuParts) {
+		styledMenu(add.MenuBase(ui.NewSignal(false)), []s.Attr{detailPopup}, func(m *ui.MenuParts) {
 			menuAction(m, v.tr(keySubFromAssets)(), iconFileText).Disabled(len(release().Assets) == emptyCount).OnClick(func() { v.prepareRules(ctx, e, release) })
 			menuAction(m, v.tr(keySubManual)(), iconEdit).OnClick(func() { e.add(v, assetmatch.Rule{Enabled: true}) })
 		})
 	})
 	ui.DynamicOn(func() int { return len(e.fields.Get()) }, func(n int) {
 		if n == firstIndex {
-			ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(dip10), s.Background(detailBase), hairline, s.BorderColor(detailEdge), s.Radius(dip10), s.Padding(dip14)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(dip10), s.Background(detailBase), s.Radius(dip10), s.Padding(dip14)).Children(func() {
 				ui.Icon(icons.Must(iconNodeTree)).Style(s.Width(dip20), s.Height(dip20), s.TextColor(s.Palette.TextMuted))
 				ui.Text(v.tr(keySubEmptyDraft)).Style(labelStyle)
 				ui.Row().Style(rowStyle, s.Wrap(true), s.Justify(s.Center)).Children(func() {
-					ui.Button(v.tr(keySubFromAssets)).Style(detailAction, primaryStyle, detailFlat, s.Height(dip32), s.Radius(dip6)).Disabled(func() bool { return e.busy.Get() || len(release().Assets) == emptyCount }).OnClick(func() { v.prepareRules(ctx, e, release) })
-					ui.Button(v.tr(keySubManual)).Style(detailAction).Disabled(e.busy.Get).OnClick(func() { e.add(v, assetmatch.Rule{Enabled: true}) })
+					ui.Button(v.tr(keySubFromAssets)).Style(subPrimary).Disabled(func() bool { return e.busy.Get() || len(release().Assets) == emptyCount }).OnClick(func() { v.prepareRules(ctx, e, release) })
+					ui.Button(v.tr(keySubManual)).Style(detailHeaderAction).Disabled(e.busy.Get).OnClick(func() { e.add(v, assetmatch.Rule{Enabled: true}) })
 				})
 			})
 		}
 		for i, f := range e.fields.Peek() {
 			title := func() string { return fmt.Sprintf(v.tr(keySubRule)(), i+indexStep) }
-			ui.Column().Style(s.Width(s.Fill), s.Radius(dip10), hairline, s.BorderColor(detailEdge), s.Padding(dip10, dip12), s.Background(panelColor)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Radius(dip10), s.Padding(dip10, dip12), s.Background(detailBase)).Children(func() {
 				ui.Row().Style(rowStyle, s.Gap(dip3), s.When(f.open.Get, s.Padding(dip0, dip0, dip7, dip0))).Children(func() {
 					disclosureButton(title, f.open.Get, func() { f.open.Set(!f.open.Peek()) })
 					ui.Show(f.open.Get, func() {
@@ -85,7 +87,7 @@ func (v *desktopShell) ruleList(ctx context.Context, e *subEditor, release func(
 							if f.enabled.Get() {
 								return subSuccess
 							}
-							return badgeStyle(s.Palette.TextMuted, insetColor)
+							return detailBadgeStyle(s.Palette.TextMuted, insetColor)
 						}))
 						space()
 					})
@@ -107,7 +109,7 @@ func (v *desktopShell) ruleList(ctx context.Context, e *subEditor, release func(
 						return strings.Join(append([]string{v.keywordMode(f.any.Get())}, terms...), spacedSlash)
 					}).Style(captionStyle, s.Width(s.Fill), s.SingleLine(true), s.Padding(dip5, dip4, dip4, dip4)).TooltipTruncated()
 				})
-				disclosure(f.open.Get, s.Of(subDivider, s.Gap(dip11), s.Padding(dip12, dip3, dip8, dip3)), func() { v.ruleInputs(f, title, false, e.busy.Get, func() { e.message.Set(emptyString) }) })
+				disclosure(f.open.Get, s.Of(s.Width(s.Fill), s.Gap(dip11), s.Padding(dip12, dip3, dip8, dip3)), func() { v.ruleInputs(f, title, false, e.busy.Get, func() { e.message.Set(emptyString) }) })
 			})
 		}
 	})
@@ -124,7 +126,7 @@ func (v *desktopShell) ruleInputs(f *ruleFields, title func() string, compact bo
 	ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
 		if compact {
 			ui.Text(v.tr(keySubName)).Style(captionStyle)
-			ui.TextInput(f.name).Placeholder(title).Label(v.tr(keySubName)).Style(flexible, searchStyle, rulePlaceholder, s.MinWidth(dip88)).Disabled(busy).OnChange(changed)
+			ui.TextInput(f.name).Placeholder(title).Label(v.tr(keySubName)).Style(flexible, searchStyle, detailSoftField, rulePlaceholder, s.MinWidth(dip88)).Disabled(busy).OnChange(changed)
 		} else {
 			ui.Text(v.tr(keySubPolicy)).Style(captionStyle)
 			space()
@@ -138,7 +140,7 @@ func (v *desktopShell) ruleInputs(f *ruleFields, title func() string, compact bo
 			}
 			changed()
 		}).Children(func() { ui.Text(v.tr(keyRuleUnique)).Style(captionStyle) })
-		horizontalScroll(ui.Row()).Style(downloadTabsStyle, s.Height(dip31), s.Padding(dip2)).Children(func() {
+		horizontalScroll(ui.Row()).Style(downloadTabsStyle, detailSoftField, s.Height(dip31), s.Padding(dip2)).Children(func() {
 			for _, any := range []bool{false, true} {
 				on := func() bool { return f.any.Get() == any }
 				ui.Button(func() string { return v.keywordMode(any) }).Style(downloadTabStyle, s.Height(dip26), selectedPill(on)).AccessSelected(on).Disabled(busy).OnClick(func() { f.any.Set(any); changed() })
@@ -202,12 +204,12 @@ func (v *desktopShell) ruleTags(field *ui.Signal[string], key string, label func
 	if compact {
 		width = s.Width(s.Fill)
 	}
-	ui.Row().Style(width, s.Gap(dip4), s.Align(s.Center), s.Wrap(true), recessed, s.Padding(dip4, dip6), s.Radius(dip9)).Children(func() {
+	ui.Row().Style(width, s.Gap(dip4), s.Align(s.Center), s.Wrap(true), recessed, detailSoftField, s.Padding(dip4, dip6), s.Radius(dip9)).Children(func() {
 		ui.DynamicOn(func() string { return strings.Join(tags.Get(), comma) }, func(_ string) {
 			for j, t := range tags.Peek() {
-				style := badgeStyle(accentText, navSelectionColor)
+				style := detailBadgeStyle(accentText, navSelectionColor)
 				if key == keySubExclude {
-					style = badgeStyle(s.Palette.Danger, panelColor)
+					style = detailBadgeStyle(s.Palette.Danger, panelColor)
 				}
 				ui.Button(emptyString).Label(t+ruleTagRemoveSuffix).Style(quietButtonStyle, style, s.Height(ruleTagHeight), s.MaxWidth(ruleTagMaxWidth), s.Shrink(ruleTagShrink), s.Gap(ruleTagGap)).Tooltip(t).Disabled(busy).OnClick(func() {
 					tags.Set(slices.Delete(slices.Clone(tags.Peek()), j, j+ruleSingleChoice))
@@ -254,14 +256,14 @@ func subscriptionOption[T ~string](v *desktopShell, e *subEditor, changed func()
 				k = archiveSuffix
 			}
 			return v.tr(historyKeyPrefix + k)()
-		}).Style(detailOutline, s.Height(dip36), s.Justify(s.SpaceBetween), s.Grow(dip2), s.Basis(dip0), s.MinWidth(dip0)).Disabled(e.busy.Get).OnChange(changed)
+		}, detailPopup).Style(detailSoftField, s.Height(dip36), s.Justify(s.SpaceBetween), s.Grow(dip2), s.Basis(dip0), s.MinWidth(dip0)).Disabled(e.busy.Get).OnChange(changed)
 	})
 }
 
 func (v *desktopShell) subscriptionOptions(ctx context.Context, e *subEditor, release func() github.Release, canRematch func() bool) {
 	changed := func() { e.message.Set(emptyString) }
 	input := func(field *ui.Signal[string], key string) {
-		ui.TextInput(field).Placeholder(v.tr(key)).Label(v.tr(key)).Style(flexible, searchStyle).Disabled(e.busy.Get).OnChange(changed)
+		ui.TextInput(field).Placeholder(v.tr(key)).Label(v.tr(key)).Style(flexible, searchStyle, detailSoftField).Disabled(e.busy.Get).OnChange(changed)
 	}
 
 	ui.Column().Style(subPanel).Children(func() {
@@ -289,7 +291,7 @@ func (v *desktopShell) subscriptionOptions(ctx context.Context, e *subEditor, re
 		})
 		ui.Show(func() bool { return e.start.Get() == app.StartHistory }, func() {
 			ui.Row().Style(rowStyle).Children(func() {
-				ui.Button(func() string { return fmt.Sprintf(v.tr(keySubFromTag)(), release().Tag) }).Style(controlStyle).Disabled(func() bool { return e.busy.Get() || release().ID <= unsetID }).OnClick(func() { e.anchor.Set(release().ID); changed() })
+				ui.Button(func() string { return fmt.Sprintf(v.tr(keySubFromTag)(), release().Tag) }).Style(detailHeaderAction).Disabled(func() bool { return e.busy.Get() || release().ID <= unsetID }).OnClick(func() { e.anchor.Set(release().ID); changed() })
 				ui.Text(func() string {
 					if id := e.anchor.Get(); id > unsetID {
 						return fmt.Sprintf(releaseNumberFormat, id)

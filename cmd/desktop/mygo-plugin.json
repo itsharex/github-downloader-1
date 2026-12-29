@@ -1,0 +1,22 @@
+{
+  "mobile": {
+    "id": "gittrove",
+    "android": {
+      "sources": [
+        "android/*.kt"
+      ],
+      "class": "GitTrovePlugin",
+      "permissions": [
+        "REQUEST_INSTALL_PACKAGES",
+        "RUN_USER_INITIATED_JOBS",
+        "FOREGROUND_SERVICE_DATA_SYNC"
+      ],
+      "application": [
+        "<receiver android:name=\"dev.mygo.InstallResult\" android:exported=\"false\" />",
+        "<service android:name=\"dev.mygo.TransferJob\" android:permission=\"android.permission.BIND_JOB_SERVICE\" android:exported=\"false\" />",
+        "<service android:name=\"dev.mygo.TransferService\" android:foregroundServiceType=\"dataSync\" android:exported=\"false\" />",
+        "<receiver android:name=\"dev.mygo.TransferPause\" android:exported=\"false\" />"
+      ]
+    }
+  }
+}

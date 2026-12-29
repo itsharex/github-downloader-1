@@ -128,6 +128,7 @@ type Release struct {
 	Repo        string    `json:"repo,omitempty"`
 	CreatedAt   time.Time `json:"created_at,omitzero"`
 	PublishedAt time.Time `json:"published_at"`
+	UpdatedAt   time.Time `json:"updated_at,omitzero"`
 	Body        string    `json:"body,omitempty"`
 	Prerelease  bool      `json:"prerelease"`
 	Draft       bool      `json:"draft"`
@@ -137,6 +138,13 @@ type Release struct {
 	URL         string    `json:"html_url"`
 	FetchedAt   time.Time `json:"fetched_at"`
 	Cached      bool      `json:"cached"`
+	// ListedAPKs holds file names for displaying release history only. A nil
+	// list means the page supplied no asset information. Never use it to
+	// select a download or establish that an asset scan is complete.
+	ListedNotes string   `json:"-"`
+	ListedAPKs  []string `json:"-"`
+	// Only a completed, paginated asset scan may set this local cache flag.
+	AssetsScanned bool `json:"assets_scanned,omitempty"`
 	// LegacyOrder marks a display-only snapshot selected by publication time.
 	LegacyOrder  bool   `json:"-"`
 	Provider     string `json:"provider,omitempty"`
@@ -149,6 +157,8 @@ type Release struct {
 	// MarketCommit binds a library preview to its catalog without changing Provider.
 	MarketCommit string `json:"-"`
 	searchTag    string
+	// A failed lookup can return an official snapshot for browsing only.
+	Fallback bool `json:"-"`
 }
 
 type Client struct {
@@ -187,7 +197,7 @@ func (c *Client) Fetch(ctx context.Context, q Query) (Release, error) {
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	var err error
-	q.cachePrefix, err = c.releasePrefix(ctx, q.Owner, q.Repo)
+	q.cachePrefix, q.repositoryID, err = c.releaseIdentity(ctx, q.Owner, q.Repo)
 	if err != nil {
 		return Release{}, err
 	}
@@ -229,19 +239,20 @@ func (c *Client) Fetch(ctx context.Context, q Query) (Release, error) {
 
 // Resolve once per operation so a request started before a repository change
 // can neither join a new owner's request nor write into its cache.
-func (c *Client) releasePrefix(ctx context.Context, owner, repo string) (string, error) {
-	prefix, _, err := c.releaseIdentity(ctx, owner, repo)
-	return prefix, err
-}
-
 func (c *Client) releaseIdentity(ctx context.Context, owner, repo string) (string, int64, error) {
 	if c.Store == nil {
 		return emptyString, previewUnknownID, nil
 	}
-	id, err := c.releaseCacheID(ctx, owner+slash+repo)
-	if err != nil || id == unsetID {
+	var id int64
+	err := c.cachedValue(ctx, store.ReleaseCacheKey(owner+slash+repo), &id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return emptyString, previewUnknownID, nil
+	}
+	if err != nil {
 		return emptyString, previewUnknownID, err
 	}
+	// An explicit zero is a vacated path. Keep new lookups separate from
+	// both the legacy path-only cache and the former owner's releases.
 	return repositoryPrefix(id), id, nil
 }
 
@@ -348,7 +359,7 @@ func (c *Client) fetchFor(ctx context.Context, q Query, a auth.Snapshot) (result
 	if conditional {
 		setValidators(req, previous.ETag, previous.LastModified)
 	}
-	res, err := c.releaseREST(req, a, q.Owner, q.Repo)
+	res, err := c.releaseREST(req, a, q)
 	if err != nil {
 		return Release{}, metadataFailure(a, err)
 	}
@@ -387,7 +398,7 @@ func (c *Client) cached(ctx context.Context, q Query, cause error) (Release, err
 			}
 		}
 		if found {
-			newest.Cached = true
+			newest.Cached, newest.Fallback = true, true
 			return newest, nil
 		}
 	}

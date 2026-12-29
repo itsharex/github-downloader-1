@@ -13,33 +13,52 @@ import (
 )
 
 const (
-	detailSidebarWidth = 340
-	// Radix Slate, steps 2 and 6.
-	detailBlueEdge     = "#8EC8F6"
-	detailBlueFill     = "#F0F7FF"
-	detailBaseLight    = "#F9F9FB"
-	detailBaseDark     = "#18191B"
-	detailEdgeLight    = "#D9D9E0"
-	detailEdgeDark     = "#363A3F"
-	keyDetailVersion   = "detail_version"
-	keyDetailInstaller = "detail_installer"
-	keyDetailFiles     = "detail_files"
-	keyDetailStars     = "detail_stars"
-	keyDetailLanguage  = "detail_language"
-	keyDetailRetry     = "detail_retry"
+	detailSidebarWidth  = 340
+	detailColumnGap     = dip16
+	detailReadmeInset   = dip18
+	detailMaxWidth      = introReadingWidth + detailSidebarWidth + detailColumnGap + dip2*(readingDialogInset+detailReadmeInset)
+	detailBackdropLight = "#F0F3FA"
+	detailControlDark   = "#282D3A"
+	detailInstallerDark = "#222A40"
+	detailBlueEdge      = "#8EC8F6"
+	detailBlueFill      = "#F0F7FF"
+	detailBaseLight     = "#F9F9FB"
+	detailBaseDark      = "#18191B"
+	detailEdgeLight     = "#D9D9E0"
+	detailEdgeDark      = "#363A3F"
+	keyDetailVersion    = "detail_version"
+	keyDetailInstaller  = "detail_installer"
+	keyDetailFiles      = "detail_files"
+	keyDetailStars      = "detail_stars"
+	keyDetailLanguage   = "detail_language"
+	keyDetailRetry      = "detail_retry"
 )
 
 var (
-	detailBase    = pair(detailBaseLight, detailBaseDark)
-	detailEdge    = pair(detailEdgeLight, detailEdgeDark)
-	detailToolbar = s.Of(s.Width(s.Fill), s.Shrink(dip0), s.Background(detailBase), s.Radius(dip16, dip16, dip0, dip0), s.Padding(dip14, dip20), hairline, s.BorderColor(detailEdge))
-	detailSurface = s.Of(hairline, s.BorderColor(detailEdge), s.Background(panelColor), s.Radius(dip16))
-	detailPanel   = s.Of(detailSurface, s.Overflow(s.Clip))
-	detailFlat    = s.Of(s.Shadow(s.BoxShadow{}), s.Pressed(s.Shadow(s.BoxShadow{})), s.FocusVisible(s.Shadow(s.BoxShadow{Inset: true, Spread: dip1, Color: s.Palette.Focus})))
-	detailOutline = s.Of(detailFlat, hairline, s.BorderColor(detailEdge), s.Background(panelColor), s.Radius(dip6), s.Height(dip32))
-	detailAction  = s.Of(controlStyle, detailOutline, s.FontSize(fontSize12), s.Padding(dip0, dip10), s.Gap(dip6))
-	detailPrimary = s.Of(primaryStyle, detailFlat, s.Width(s.Fill), s.Height(dip40), s.Radius(dip10))
+	detailBackdrop      = pair(detailBackdropLight, detailBaseDark)
+	detailFrame         = s.Of(s.Background(detailBackdrop), s.BorderWidth(float32(dip0)), s.MaxWidth(detailMaxWidth))
+	detailBase          = pair(detailBaseLight, detailBaseDark)
+	detailEdge          = pair(detailEdgeLight, detailEdgeDark)
+	detailBarFill       = pair(hexF8FAFF, hex202635)
+	detailToolbar       = s.Of(s.Width(s.Fill), s.Shrink(dip0), s.Background(detailBarFill), s.Radius(dip16, dip16, dip0, dip0), s.Padding(dip14, dip20))
+	detailCard          = s.Of(s.Background(panelColor), s.Radius(dip16))
+	detailPanel         = s.Of(detailCard, s.Overflow(s.Clip))
+	detailFlat          = s.Of(s.Shadow(s.BoxShadow{}), s.Pressed(s.Shadow(s.BoxShadow{})), s.FocusVisible(s.Shadow(s.BoxShadow{Inset: true, Spread: dip1, Color: s.Palette.Focus})))
+	detailOutline       = s.Of(detailFlat, hairline, s.BorderColor(detailEdge), s.Background(panelColor), s.Radius(dip6), s.Height(dip32))
+	detailButton        = s.Of(controlStyle, s.FontSize(fontSize12), s.Padding(dip0, dip10), s.Gap(dip6))
+	detailAction        = s.Of(detailButton, detailOutline)
+	detailSoftField     = s.Of(detailFlat, s.BorderWidth(float32(dip0)), s.Background(pair(detailBackdropLight, detailControlDark)), s.Radius(dip10))
+	detailSoftControl   = s.Of(detailSoftField, s.Height(dip32))
+	detailHeaderAction  = s.Of(detailButton, detailSoftControl)
+	detailClose         = s.Of(detailSoftControl, s.Radius(dip16), s.Background(s.Transparent))
+	detailLinkAction    = s.Of(detailButton, detailSoftControl, s.Background(s.Transparent), s.TextColor(accentText))
+	detailPrimaryButton = s.Of(primaryStyle, detailFlat, s.BorderWidth(float32(dip0)), s.Radius(dip10))
+	detailPrimary       = s.Of(detailPrimaryButton, s.Width(s.Fill), s.Height(dip40))
 )
+
+func detailBadgeStyle(ink, fill s.Color) s.Attr {
+	return s.Of(badgeStyle(ink, fill), s.BorderWidth(float32(dip0)))
+}
 
 // Keep release selection, download authorization and task state with each caller.
 type detailVersion struct {
@@ -65,17 +84,20 @@ type appDetail struct {
 
 func (v *desktopShell) applicationDetail(d appDetail) {
 	wide := func() bool { return readingWidth(v.viewport.Get()) >= dip860 }
-	v.detailHeader(d, wide)
-	v.detailTabs(d)
+	ui.Column().Style(detailPanel, s.Width(s.Fill), s.Shrink(dip0)).Children(func() {
+		v.detailHeader(d, wide)
+		v.detailTabs(d)
+	})
 	v.detailOverview(d, wide)
 	v.detailNotes(d)
 	ui.Show(func() bool { return d.version().tag != emptyString }, func() {
-		ui.Column().Hidden(func() bool { return d.tab.Get() != keyReleaseAssets }).Style(pageFill, detailSurface).Children(d.files)
+		// The asset scrollbar extends into the dialog padding. Clipping the card blocks dragging it.
+		ui.Column().Hidden(func() bool { return d.tab.Get() != keyReleaseAssets }).Style(pageFill, detailCard).Children(d.files)
 	})
 }
 
 func (v *desktopShell) detailHeader(d appDetail, wide func() bool) {
-	ui.Column().Style(detailPanel, s.Width(s.Fill), s.Padding(dip16, dip20), s.Shrink(dip0), s.Gap(dip10),
+	ui.Column().Style(s.Width(s.Fill), s.Padding(dip14, dip18, dip12, dip18), s.Shrink(dip0), s.Gap(dip10),
 		s.When(wide, s.Direction(s.Horizontal), s.Align(s.Center))).Children(func() {
 		ui.Row().Style(s.Align(s.Center), s.Gap(dip16), s.When(wide, flexible)).Children(func() {
 			d.art()
@@ -85,7 +107,7 @@ func (v *desktopShell) detailHeader(d appDetail, wide func() bool) {
 						return c.Name()
 					}
 					return d.repo
-				}).Style(dialogTitleStyle, s.FontSize(fontSize20), s.SingleLine(true)).TooltipTruncated()
+				}).Selectable().Style(dialogTitleStyle, s.FontSize(fontSize20), s.SingleLine(true)).TooltipTruncated()
 				ui.Row().Style(s.Align(s.Center), s.Gap(dip8)).Children(func() {
 					v.detailRepo(d.repo)
 					ui.Text(func() string {
@@ -111,7 +133,7 @@ func (v *desktopShell) detailHeader(d appDetail, wide func() bool) {
 
 func (v *desktopShell) detailTabs(d appDetail) {
 	type options struct{ notes, assets, sub bool }
-	ui.Row().Style(rowStyle, s.Shrink(dip0), s.Wrap(true)).Children(func() {
+	ui.Row().Style(rowStyle, s.Shrink(dip0), s.Wrap(true), s.Background(detailBarFill), s.Padding(dip8, dip18)).Children(func() {
 		ui.DynamicOn(func() options {
 			return options{strings.TrimSpace(d.release().Body) != emptyString, d.version().tag != emptyString, d.canSubscribe != nil && d.canSubscribe()}
 		}, func(o options) {
@@ -132,7 +154,7 @@ func (v *desktopShell) detailTabs(d appDetail) {
 				d.tab.Set(keyAppDetails)
 			}
 			metrics := tabMetrics{height: dip32, radius: dip16, gap: dip4, fontSize: fontSize13, inset: func() float32 { return dip16 }}
-			ui.Row().Role(ui.RoleTabList).FocusGroup(ui.Horizontal).Style(hairline, s.BorderColor(detailEdge), s.Align(s.Center), s.Background(panelColor), s.Height(dip42), s.Gap(metrics.gap), s.Padding(metrics.gap), s.Radius(dip22), s.Shrink(dip0)).Children(func() { v.tabStrip(keys, d.tab, metrics) })
+			ui.Row().Role(ui.RoleTabList).FocusGroup(ui.Horizontal).Style(s.Align(s.Center), s.Height(dip36), s.Gap(metrics.gap), s.Shrink(dip0)).Children(func() { v.tabStrip(keys, d.tab, metrics) })
 		})
 		d.status()
 	})
@@ -143,8 +165,8 @@ func (v *desktopShell) detailOverview(d appDetail, wide func() bool) {
 	body := scrollView().Hidden(func() bool { return d.tab.Get() != keyAppDetails }).Style(flexible, insetScrollStyle)
 	bounds := body.Size()
 	body.Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Gap(dip16), s.Align(s.Start), s.When(wide, s.Direction(s.Horizontal), s.Reverse(true))).Children(func() {
-			ui.Column().Style(detailSurface, s.Shrink(dip0), s.Padding(dip12, dip0), s.Dynamic(func() s.Attr {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(detailColumnGap), s.Align(s.Start), s.When(wide, s.Direction(s.Horizontal), s.Reverse(true))).Children(func() {
+			ui.Column().Style(detailCard, s.Shrink(dip0), s.Padding(dip12, dip0), s.Dynamic(func() s.Attr {
 				if wide() {
 					return s.Of(s.Width(detailSidebarWidth), s.MaxHeight(bounds.Get().Height))
 				}
@@ -198,22 +220,16 @@ func (v *desktopShell) detailSummary(d appDetail, wide func() bool) {
 					return
 				}
 				if r.installer.Name != emptyString {
-					ui.Column().Style(s.Width(s.Fill), s.Padding(dip10, dip12), s.Gap(dip4), s.Radius(dip10), hairline, s.BorderColor(detailEdge), s.Background(detailBase)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Padding(dip10, dip12), s.Gap(dip4), s.Radius(dip10), s.Background(pair(hexF2F5FF, detailInstallerDark))).Children(func() {
 						v.detailValue(keyDetailInstaller, size(r.installer.Size))
 						ui.Text(r.installer.Name).Style(captionStyle, s.Font(monospaceFont), s.SingleLine(true)).TooltipTruncated()
 					})
 				}
 				d.download(r.installer)
-				ui.Button(func() string { return fmt.Sprintf(v.tr(keyDetailFiles)(), r.count) }).Style(detailAction, s.Width(s.Fill)).OnClick(func() { d.tab.Set(keyReleaseAssets) })
+				ui.Button(func() string { return fmt.Sprintf(v.tr(keyDetailFiles)(), r.count) }).Style(detailLinkAction, s.Width(s.Fill)).OnClick(func() { d.tab.Set(keyReleaseAssets) })
 			})
 		})
-		ui.Box().Style(s.Background(detailEdge), s.Dynamic(func() s.Attr {
-			if wide() {
-				return s.Of(s.Width(s.Fill), s.Height(hairlineWidth))
-			}
-			return s.Of(s.Width(hairlineWidth), s.AlignSelf(s.Stretch))
-		})).Style(s.Shrink(dip0))
-		ui.Column().Style(column, s.Gap(dip6)).Children(func() {
+		ui.Column().Style(column, s.Gap(dip5), s.When(wide, s.Gap(dip8))).Children(func() {
 			v.detailMetadata(d)
 		})
 	})
@@ -237,7 +253,7 @@ func (v *desktopShell) detailMetadata(d appDetail) {
 		}
 		v.detailValue(keyLibraryDownloaded, last)
 		if c.Metadata.Stars != nil || c.Metadata.Language != emptyString || d.repo != emptyString {
-			detailDivider()
+			detailSectionGap()
 		}
 		if c.Metadata.Stars != nil {
 			v.detailValue(keyDetailStars, starCount(c.Metadata.Stars))
@@ -255,8 +271,8 @@ func (v *desktopShell) detailMetadata(d appDetail) {
 	d.extra()
 }
 
-func detailDivider() {
-	ui.Box().Style(s.Width(s.Fill), s.Height(hairlineWidth), s.Shrink(dip0), s.Background(detailEdge), s.Margin(dip4, dip0))
+func detailSectionGap() {
+	ui.Box().Style(s.Height(dip6), s.Shrink(dip0))
 }
 
 func (v *desktopShell) detailValue(key, value string) {
@@ -267,7 +283,7 @@ func (v *desktopShell) detailValue(key, value string) {
 }
 
 func (v *desktopShell) detailRepo(repo string) {
-	ui.Button(emptyString).Label(v.tr(keyOpenRepo)).Style(quietButtonStyle, s.Padding(dip0), s.MinWidth(dip0), s.Shrink(flexUnit), s.Height(dip20), s.Overflow(s.Clip)).Disabled(repo == emptyString).Tooltip(repo).OnClick(func() { v.openPolicy(githubBaseURL + repo) }).Children(func() {
-		ui.Text(repo).Style(s.Font(monospaceFont), s.FontSize(fontSize12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.MinWidth(dip0), s.Shrink(flexUnit))
-	})
+	selectableLink(func() string { return repo }, func() { v.openPolicy(githubBaseURL + repo) }, s.Palette.TextMuted).
+		Label(v.tr(keyOpenRepo)).Disabled(repo == emptyString).Tooltip(repo).
+		Style(s.Font(monospaceFont), s.FontSize(fontSize12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.MinWidth(dip0), s.Shrink(flexUnit))
 }

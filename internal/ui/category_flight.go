@@ -17,11 +17,22 @@ const (
 )
 
 type movingCard struct {
-	card  library.Card
-	icon  *ui.Bitmap
-	box   ui.Rect
-	scale float32
-	delay time.Duration
+	selected bool
+	card     library.Card
+	icon     *ui.Bitmap
+	box      ui.Rect
+	scale    float32
+	delay    time.Duration
+}
+
+// The source selection can be cleared before the move finishes.
+func (m movingCard) gridStyle() s.Attr {
+	// Drag windows have no page behind the card, so use an opaque face.
+	fill, _ := gridCardColors(m.card)
+	if m.selected {
+		fill = gridCardSelected
+	}
+	return s.Of(gridCardSurface, s.Background(fill))
 }
 
 type flightFrame struct {
@@ -72,7 +83,7 @@ func (a *categoryUI) captureFlight(cards []library.Card, to int64) *categoryFlig
 		box.X += visible.Center().X - box.W/centerDivisor
 		box.Y += visible.Center().Y - box.H/centerDivisor
 		delay := min(time.Duration(len(f.cards))*delayMillis44*time.Millisecond, delayMillis160*time.Millisecond)
-		m := movingCard{card: c, box: box, scale: scale, delay: delay}
+		m := movingCard{card: c, selected: a.selected.PeekHas(c.ID), box: box, scale: scale, delay: delay}
 		if lease := a.v.artUsers[c.ID]; lease != nil {
 			m.icon = lease.image.Peek()
 		}
@@ -100,11 +111,11 @@ func (a *categoryUI) playFlight(f *categoryFlight) {
 			progress := func() float32 { return m.progress(f.frame.Get().elapsed) }
 			ui.Box().IgnoreInput(true).AccessHidden(true).Style(
 				s.Position(s.Absolute), s.Left(m.box.X), s.Top(m.box.Y), s.Width(m.box.W), s.Height(m.box.H),
-				surfaceStyle, s.BorderColor(accentText), s.ZIndex(int(m.delay/time.Millisecond)),
+				m.gridStyle(), s.ZIndex(int(m.delay/time.Millisecond)),
 				ui.LivePose(func() s.Transform { return m.pose(progress(), f.frame.Get().target) }),
 				ui.LiveOpacity(func() float32 { return min(fullProgress, (fullProgress-progress())*fadeOutRate) }),
 			).Children(func() {
-				a.v.cardContent(m.card, a.showPins, s.Of(), &m)
+				a.v.cardContent(m.card, a.showPins, nil, s.Of(), &m)
 			})
 		}
 		// A short pulse on the destination icon leaves the row text stationary.

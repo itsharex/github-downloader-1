@@ -68,6 +68,8 @@ func (v *desktopShell) scrollArea(settings bool) s.Attr {
 	}))
 }
 
+const readingDialogInset = dip20
+
 // Use the same reading area for release notes and application history.
 // Override the native dialog width cap and let short documents size to content.
 func readingWidth(size ui.Size) float32 {
@@ -84,7 +86,7 @@ func (v *desktopShell) wideInspector() s.Attr {
 }
 
 func (v *desktopShell) readingDialog(motion s.Attr) s.Attr {
-	return s.Of(motion, hairline, s.Background(s.Palette.Surface), s.Padding(dip20), s.Gap(dip12), s.Radius(dip20),
+	return s.Of(motion, hairline, s.Background(s.Palette.Surface), s.Padding(readingDialogInset), s.Gap(dip12), s.Radius(dip20),
 		s.Dynamic(func() s.Attr {
 			size := v.viewport.Get()
 			width := readingWidth(size)

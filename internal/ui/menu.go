@@ -21,8 +21,10 @@ func (menuGlass) PaintMaterial(p *ui.Painter, r ui.Rect, radii [cornerCount]floa
 }
 
 var (
-	menuTint      = pair(whiteHex, hex212733)
-	menuEdge      = pair(hex15203B24, hexFFFFFF27)
+	menuTint    = pair(whiteHex, hex212733)
+	menuEdge    = pair(hex15203B24, hexFFFFFF27)
+	detailPopup = s.Of(s.BorderWidth(float32(dip0)), s.Background(pair(whiteHex, hex1A1F2C)), s.Radius(dip16),
+		s.Shadow(s.BoxShadow{Y: dip2, Blur: dip5, Color: pair(hex0B173111, hex00000034)}, s.BoxShadow{Y: dip9, Blur: dip26, Spread: -dip4, Color: pair(hex0B173118, hex00000050)}))
 	menuHighlight = s.Background(pair(hex0000000E, hexFFFFFF16))
 	menuPanel     = s.Of(s.MinWidth(dip172), s.MaxWidth(dip360), s.Padding(menuPadding), s.Radius(menuRadius),
 		hairline, s.BorderColor(menuEdge),
@@ -39,9 +41,20 @@ func glassMenuPanel(panel ui.Element) ui.Element {
 	return panel.Style(menuPanel).Material(menuGlass{})
 }
 
+func popupPanel(panel ui.Element, styles ...s.Attr) ui.Element {
+	if len(styles) == emptyCount {
+		return glassMenuPanel(panel)
+	}
+	return panel.Style(menuPanel).Style(styles...)
+}
+
 func libraryMenu(m *ui.MenuParts, build func(*ui.MenuParts), placement ...ui.Placement) {
+	styledMenu(m, nil, build, placement...)
+}
+
+func styledMenu(m *ui.MenuParts, popup []s.Attr, build func(*ui.MenuParts), placement ...ui.Placement) {
 	m.Popup(func(panel ui.Element) {
-		menuScroll(glassMenuPanel(panel)).Style(s.Overflow(s.Scroll))
+		menuScroll(popupPanel(panel, popup...)).Style(s.Overflow(s.Scroll))
 		build(m)
 	}, placement...)
 }
@@ -63,15 +76,15 @@ func choiceTrigger[T comparable](v *desktopShell, selected *ui.Signal[T], label 
 	return sel
 }
 
-func choiceSelect[T comparable](v *desktopShell, selected *ui.Signal[T], keys []T, label string, text func(T) string) ui.Element {
+func choiceSelect[T comparable](v *desktopShell, selected *ui.Signal[T], keys []T, label string, text func(T) string, popup ...s.Attr) ui.Element {
 	sel := choiceTrigger(v, selected, label, text)
-	choicePopup(sel, keys, text, selected.Get)
+	choicePopup(sel, keys, text, selected.Get, popup...)
 	return sel.Trigger
 }
 
-func choicePopup[T comparable](sel *ui.SelectParts[T], keys []T, text func(T) string, current func() T) {
+func choicePopup[T comparable](sel *ui.SelectParts[T], keys []T, text func(T) string, current func() T, popup ...s.Attr) {
 	sel.Popup(func(panel ui.Element) {
-		menuScroll(glassMenuPanel(panel)).Style(s.Overflow(s.Scroll))
+		menuScroll(popupPanel(panel, popup...)).Style(s.Overflow(s.Scroll))
 		for _, key := range keys {
 			label := func() string { return text(key) }
 			sel.Item(key).Label(label).Style(menuItemStyle).Children(func() {

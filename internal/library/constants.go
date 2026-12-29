@@ -1,5 +1,7 @@
 package library
 
+import "github.com/lifei6671/github-downloader/internal/store"
+
 type iconReason string
 
 const (
@@ -149,7 +151,7 @@ const (
 	keyByName           = "by_name"
 	keyByRelease        = "by_release"
 	keyByStars          = "by_stars"
-	keyCheckLimited     = "check_limited"
+	keyCheckLimited     = store.CheckLimited
 	keyDifferentVersion = "different_version"
 	keyDownloadedLatest = "downloaded_latest"
 	IdentityChanged     = "identity_changed"
@@ -167,7 +169,7 @@ const (
 	releaseListKind     = "release_including_previews"
 	repositoryKind      = "repository"
 	keyNotDownloaded    = "not_downloaded"
-	tagKind             = "tag"
+	tagKind             = store.TagRefresh
 )
 
 // Shared values

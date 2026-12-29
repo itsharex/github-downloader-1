@@ -11,6 +11,8 @@ const (
 	releaseFilterEndpoint  = discoveryHost + discoveryGraph
 	ReleaseFilterBatchSize = 20
 	ReleaseFilterAlias     = "r%d"
+	ReleaseHeadDepth       = 5
+	releaseHeadNode        = ReleaseFilterAlias + ":repository(owner:%q,name:%q){databaseId nameWithOwner visibility releases(first:%d,orderBy:{field:CREATED_AT,direction:DESC}){nodes{databaseId tagName isDraft isPrerelease createdAt publishedAt updatedAt}}} "
 	releaseFilterNode      = ReleaseFilterAlias + ":repository(owner:%q,name:%q){databaseId nameWithOwner visibility releases(first:%d%s){nodes{isDraft releaseAssets(first:1){totalCount}} pageInfo{hasNextPage endCursor}}} "
 	filterAfter            = ",after:"
 	maxFilterCursor        = 512
@@ -59,9 +61,31 @@ func ReleaseFilterRequest(ctx context.Context, targets []ReleaseFilterTarget, st
 		}
 		fmt.Fprintf(&doc, releaseFilterNode, i, owner, repo, size, after)
 	}
+	return releaseDocument(ctx, doc.String())
+}
+
+// ReleaseHeadsRequest only permits the fixed public release comparison.
+// Its nodes contain neither download coordinates nor release bodies.
+func ReleaseHeadsRequest(ctx context.Context, paths []string) (context.Context, string, error) {
+	if len(paths) == emptyCount || len(paths) > ReleaseFilterBatchSize {
+		return ctx, emptyString, ErrAccountEndpoint
+	}
+	var doc strings.Builder
+	doc.WriteString(discoveryQuery)
+	for i, path := range paths {
+		owner, repo, _ := strings.Cut(path, slash)
+		if !discoveryRepoRE.MatchString(path) || repo == dot || repo == parentDir {
+			return ctx, emptyString, ErrAccountEndpoint
+		}
+		fmt.Fprintf(&doc, releaseHeadNode, i, owner, repo, ReleaseHeadDepth)
+	}
+	return releaseDocument(ctx, doc.String())
+}
+
+func releaseDocument(ctx context.Context, doc string) (context.Context, string, error) {
 	data, err := json.Marshal(struct {
 		Query string `json:"query"`
-	}{doc.String() + discoveryEnd})
+	}{doc + discoveryEnd})
 	if err != nil {
 		return ctx, emptyString, err
 	}

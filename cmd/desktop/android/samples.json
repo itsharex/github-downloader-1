@@ -1,0 +1,38 @@
+[
+  {
+    "Name": "github-downloader-cli-0.5.0-windows-amd64.zip",
+    "Resource": {
+      "Owner": "lifei6671",
+      "Repo": "github-downloader",
+      "Tag": "v0.5.0",
+      "URL": "https://github.com/lifei6671/github-downloader/releases/download/v0.5.0/github-downloader-cli-0.5.0-windows-amd64.zip",
+      "Size": 5818556,
+      "SHA256": "b98136e194286efd03b7c86b7311bdfaa5134b61adb75a0e44ce8cffc3d60284",
+      "DigestSource": "official-web"
+    }
+  },
+  {
+    "Name": "github-downloader-cli-0.5.0-darwin-universal.zip",
+    "Resource": {
+      "Owner": "lifei6671",
+      "Repo": "github-downloader",
+      "Tag": "v0.5.0",
+      "URL": "https://github.com/lifei6671/github-downloader/releases/download/v0.5.0/github-downloader-cli-0.5.0-darwin-universal.zip",
+      "Size": 11265760,
+      "SHA256": "637688bc9991834bf1eddeda0e2a638bbe0875259b35692dbd77c9308cf5e567",
+      "DigestSource": "official-web"
+    }
+  },
+  {
+    "Name": "github-downloader-0.5.0-windows-amd64.tar.gz",
+    "Resource": {
+      "Owner": "lifei6671",
+      "Repo": "github-downloader",
+      "Tag": "v0.5.0",
+      "URL": "https://github.com/lifei6671/github-downloader/releases/download/v0.5.0/github-downloader-0.5.0-windows-amd64.tar.gz",
+      "Size": 20101802,
+      "SHA256": "41c4678d803c92e71c91479b3564159c4c18ae2b2476e79caac30c143138b190",
+      "DigestSource": "official-web"
+    }
+  }
+]

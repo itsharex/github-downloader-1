@@ -78,7 +78,7 @@ func (d *introDocument) htmlTable(raw string) bool {
 				d.centered, d.startCenter = true, true
 			}
 		}
-		d.html(strings.TrimSpace(body.String()))
+		d.html(strings.TrimSpace(body.String()), true)
 		table.cells = append(table.cells, d.pieces)
 		d.centered, d.startCenter = false, false
 	}

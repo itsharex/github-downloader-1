@@ -122,3 +122,43 @@ func TestRepositorySearchAccountGenerationAndPrivacy(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+type pagedSearchAccount struct {
+	mockAccount
+	requested string
+}
+
+func (a *pagedSearchAccount) Get(ctx context.Context, generation uint64, endpoint string) (*http.Response, error) {
+	if ctx.Err() != nil || generation != a.generation.Load() {
+		return nil, auth.ErrChanged
+	}
+	a.requested = endpoint
+	body := fmt.Sprintf(searchFixturePage, searchFixtureValid)
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+}
+
+func TestRepositorySearchSignedInPagination(t *testing.T) {
+	const nextPage = firstPage + pageStep
+	account := &pagedSearchAccount{}
+	account.generation.Add(singleIncrement)
+	client := Client{Account: account}
+	session := account.Snapshot()
+	for _, n := range []int{nextPage, network.SearchPageLimit} {
+		want, err := network.RepositorySearchPageURL(searchFixtureTerm, n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		page, err := client.SearchPageFor(t.Context(), searchFixtureTerm, n, session)
+		if err != nil || account.requested != want || len(page.Items) != sampleCount1 || page.Items[firstIndex].ID != searchFixtureID {
+			t.Fatal(n, account.requested, page, err)
+		}
+	}
+	account.requested = emptyString
+	if _, err := client.SearchPageFor(t.Context(), searchFixtureTerm, network.SearchPageLimit+pageStep, session); !errors.Is(err, network.ErrAccountEndpoint) || account.requested != emptyString {
+		t.Fatal(err, account.requested)
+	}
+	account.generation.Add(singleIncrement)
+	if _, err := client.SearchPageFor(t.Context(), searchFixtureTerm, nextPage, session); !errors.Is(err, auth.ErrChanged) || account.requested != emptyString {
+		t.Fatal(err, account.requested)
+	}
+}

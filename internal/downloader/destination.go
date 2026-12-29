@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"unicode"
+
+	"github.com/lifei6671/github-downloader/internal/store"
 )
 
 // EnqueueIn uses a single untrusted filename under the user's chosen directory.
@@ -21,8 +23,36 @@ func (e *Engine) EnqueueIn(ctx context.Context, r Resource, dir, name string) (T
 	return e.enqueueIn(ctx, r, dir, name, reservedPaths(e.Tasks()))
 }
 
+// EnqueueForGrant reserves the private destination without opting into
+// desktop startup recovery. The caller serializes confirmations by asset.
+func (e *Engine) EnqueueForGrant(ctx context.Context, selection Selection, dir string, target Publication) (Task, error) {
+	e.enqueueMu.Lock()
+	defer e.enqueueMu.Unlock()
+	path, err := destinationPath(ctx, dir, selection.Name, reservedPaths(e.Tasks()))
+	if err != nil {
+		return Task{}, err
+	}
+	t, err := prepareTask(selection.Resource, path, false)
+	if err != nil {
+		return Task{}, err
+	}
+	t.Media = Publication{OriginalName: selection.Name, TargetOS: target.TargetOS, TargetArch: target.TargetArch, TargetVariant: target.TargetVariant}
+	t.ExpectedSHA256, t.CatalogOrigin = selection.ExpectedSHA256, selection.CatalogOrigin
+	if in := selection.Mobile; in != nil {
+		r := t.Resource
+		t.Media.Automatic = in.Policy.Automatic
+		if err = e.db.EnqueueMobile(ctx, t.ID, t, r.RepositoryID, r.ReleaseID, r.AssetID, *in); err != nil {
+			return Task{}, err
+		}
+		e.publishTask(t)
+		return t, nil
+	}
+	return t, e.save(ctx, t)
+}
+
 // Selection binds the suggested filename to the exact release asset.
 type Selection struct {
+	Mobile         *store.MobileIntent `json:"-"`
 	CatalogOrigin  string
 	ExpectedSHA256 string
 	Resource       Resource
@@ -126,7 +156,7 @@ next:
 			}
 		}
 		for _, t := range tasks {
-			if t.State == StateCanceled || !item.Resource.SameAsset(t.Resource) {
+			if t.State == StateCanceled || t.State == StateUnknown || !item.Resource.SameAsset(t.Resource) {
 				continue
 			}
 			if t.State != StateCompleted {
@@ -210,7 +240,7 @@ next:
 func reservedPaths(tasks []Task) map[string]bool {
 	reserved := make(map[string]bool)
 	for _, t := range tasks {
-		if t.State != StateCompleted && t.State != StateCanceled {
+		if t.State != StateCompleted && t.State != StateCanceled && t.State != StateUnknown {
 			reserved[strings.ToLower(t.Path)] = true
 		}
 	}

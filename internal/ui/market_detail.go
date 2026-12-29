@@ -96,14 +96,22 @@ func (d *catalogUI) marketDetail(i *app.CatalogItem) {
 		}
 		fetch(unsetID, emptyString, false)
 	}
+	loadingHistory := ui.NewSignal(false)
 	page := func(n int) {
+		if d.busy.Peek() || v.app == nil {
+			return
+		}
+		loadingHistory.Set(true)
 		choice := d.choice(i)
 		d.run(func(ctx context.Context) (func(), error) {
 			rows, more, err := v.app.CatalogHistory(ctx, choice, n)
-			if err != nil {
-				return nil, err
-			}
-			return func() { verified.Set(true); history.Set(&catalogHistory{rows, n, more}) }, nil
+			return func() {
+				loadingHistory.Set(false)
+				if err == nil {
+					verified.Set(true)
+					history.Set(&catalogHistory{rows, n, more})
+				}
+			}, err
 		})
 	}
 	repo := marketRepo(p)
@@ -126,10 +134,13 @@ func (d *catalogUI) marketDetail(i *app.CatalogItem) {
 	})
 	release := func() github.Release {
 		r := current.Get()
-		result := github.Release{Owner: p.Repository.Owner, Repo: p.Repository.Name, Tag: version.Get().tag, Body: r.body, PublishedAt: r.publishedAt, FetchedAt: r.checkedAt}
+		var result github.Release
 		if r.plan != nil {
-			result.Provider, result.Cached, result.Prerelease = r.plan.Provider, r.plan.Cached, r.plan.Prerelease
+			result = r.plan.PreviewRelease()
 		}
+		// A catalog snapshot can supply display fields missing from the plan.
+		result.Owner, result.Repo, result.Tag = p.Repository.Owner, p.Repository.Name, version.Get().tag
+		result.Body, result.PublishedAt, result.FetchedAt = r.body, r.publishedAt, r.checkedAt
 		return result
 	}
 	past := func() bool { return state() == keyMarketPast }
@@ -138,7 +149,7 @@ func (d *catalogUI) marketDetail(i *app.CatalogItem) {
 		tab:    tab, id: p.Repository.NumericID(), repo: repo, card: card.Get, version: version.Get,
 		release: release,
 		refreshNotes: func() {
-			v.progressButton(iconRestart, v.tr(keyRefreshPage), d.busy.Get, nil).Style(detailAction).Disabled(d.busy).OnClick(func() {
+			v.progressButton(iconRestart, v.tr(keyRefreshPage), d.busy.Get, nil).Style(detailLinkAction).Disabled(d.busy).OnClick(func() {
 				if past() {
 					r := current.Peek()
 					fetch(r.plan.Choice.History, r.tag, true)
@@ -150,7 +161,7 @@ func (d *catalogUI) marketDetail(i *app.CatalogItem) {
 		art: func() { ui.DynamicOn(owned, func(c *library.Card) { d.marketArt(i, c, dip56) }) },
 		actions: func() {
 			if p.Policy.Mode != catalog.Pinned {
-				v.inspectorVersion(release, func() bool { return false }, func() bool { return false }).Label(v.tr(catHistory)).Style(detailAction, s.Reverse(true)).Disabled(d.busy).OnClick(func() {
+				v.inspectorVersion(release, loadingHistory.Get, func() bool { return false }).Label(v.tr(catHistory)).Style(detailHeaderAction, s.Reverse(true)).Disabled(d.busy).OnClick(func() {
 					if history.Peek() != nil {
 						history.Set(nil)
 					} else {
@@ -166,15 +177,15 @@ func (d *catalogUI) marketDetail(i *app.CatalogItem) {
 					return v.tr(keyMarketQuery)()
 				}
 				return v.tr(catLive)()
-			}, d.busy.Get, nil).Style(detailAction).Disabled(d.busy).OnClick(func() { fetch(unsetID, emptyString, true) })
+			}, func() bool { return d.busy.Get() && !loadingHistory.Get() }, nil).Style(detailHeaderAction).Disabled(d.busy).OnClick(func() { fetch(unsetID, emptyString, true) })
 			ui.DynamicOn(owned, func(c *library.Card) {
-				d.marketLibraryButton(i, c, detailOutline)
+				d.marketLibraryButton(i, c, detailSoftControl)
 			})
-			iconButton(iconClose, v.tr(keyMarketBack), func() { d.item.Set(nil) }).Style(detailOutline)
+			iconButton(iconClose, v.tr(keyMarketBack), func() { d.item.Set(nil) }).Style(detailClose)
 		},
 		status: func() {
 			space()
-			ui.Text(func() string { return v.tr(state())() }).Hidden(blocked).Style(badgeStyle(accentText, insetColor), s.When(func() bool { return state() == keyMarketLive }, s.TextColor(s.Palette.Success)))
+			ui.Text(func() string { return v.tr(state())() }).Hidden(blocked).Style(detailBadgeStyle(accentText, insetColor), s.When(func() bool { return state() == keyMarketLive }, s.TextColor(s.Palette.Success)))
 			ui.DynamicOn(current.Get, func(r *marketRelease) {
 				if r == unavailable {
 					return
@@ -185,7 +196,7 @@ func (d *catalogUI) marketDetail(i *app.CatalogItem) {
 				}
 			})
 			ui.Show(past, func() {
-				ui.Button(v.tr(keyMarketLatest)).Style(detailAction, s.TextColor(accentText)).Disabled(d.busy).OnClick(func() {
+				ui.Button(v.tr(keyMarketLatest)).Style(detailHeaderAction, s.TextColor(accentText)).Disabled(d.busy).OnClick(func() {
 					if latest := d.live[p.ID]; latest != nil {
 						current.Set(latest)
 					} else {
@@ -198,13 +209,14 @@ func (d *catalogUI) marketDetail(i *app.CatalogItem) {
 					return
 				}
 				line(func() {
-					ui.Button(v.tr(catPrevious)).Style(detailAction).Disabled(func() bool { return d.busy.Get() || h.page <= singleItem }).OnClick(func() { page(h.page - singleItem) })
+					ui.Button(v.tr(catPrevious)).Style(detailHeaderAction).Disabled(func() bool { return d.busy.Get() || h.page <= singleItem }).OnClick(func() { page(h.page - singleItem) })
 					v.categories.menuButton(v.tr(keyMarketHistory), ui.NewSignal(false), func(m *ui.MenuParts) {
 						for _, row := range h.rows {
-							menuAction(m, row.Tag, iconBox3).OnClick(func() { fetch(row.ID, row.Tag, false) })
+							selected := func() bool { return row.Tag == release().Tag }
+							menuAction(m, row.Tag, iconBox3).AccessSelected(selected).Style(s.When(selected, s.Background(navSelectionColor)), s.Hover(menuHighlight)).OnClick(func() { fetch(row.ID, row.Tag, false) })
 						}
-					}).Style(flexible, detailOutline).Disabled(func() bool { return len(h.rows) == emptyCount || d.busy.Get() })
-					ui.Button(v.tr(catNext)).Style(detailAction).Disabled(func() bool { return d.busy.Get() || !h.more }).OnClick(func() { page(h.page + singleItem) })
+					}, detailPopup).Style(flexible, detailSoftControl).Disabled(func() bool { return len(h.rows) == emptyCount || d.busy.Get() })
+					ui.Button(v.tr(catNext)).Style(detailHeaderAction).Disabled(func() bool { return d.busy.Get() || !h.more }).OnClick(func() { page(h.page + singleItem) })
 				})
 				if len(h.rows) == emptyCount {
 					ui.Text(v.tr(catHistoryEmpty)).Style(captionStyle)
@@ -288,7 +300,7 @@ func (d *catalogUI) marketFiles(i *app.CatalogItem, r *marketRelease, download f
 	}
 	actions.action = func(a marketFile, button s.Attr) {
 		v.inlineDownload(func() progressSample { return v.marketTransfer(i, r, []marketFile{a}) }, inlineAsset, nil, func() {
-			v.ioAction(keyDownload, v.tr(keyDownload), func() { download([]marketFile{a}) }).Style(button, s.Height(dip32), s.Radius(dip6)).Disabled(d.busy)
+			v.ioAction(keyDownload, v.tr(keyDownload), func() { download([]marketFile{a}) }).Style(button, s.Height(dip32)).Disabled(d.busy)
 		})
 	}
 	actions.selection = func(visible, selected func() []github.Asset, checks func() map[github.Asset]*ui.Signal[bool], clear func()) {
@@ -300,7 +312,7 @@ func (d *catalogUI) marketFiles(i *app.CatalogItem, r *marketRelease, download f
 			return out
 		}
 		ui.Row().Style(rowStyle).Children(func() {
-			ui.Button(v.tr(keySelectVisible)).Style(detailAction).OnClick(func() {
+			ui.Button(v.tr(keySelectVisible)).Style(detailHeaderAction).OnClick(func() {
 				for _, a := range visible() {
 					checks()[a].Set(true)
 				}
@@ -313,7 +325,7 @@ func (d *catalogUI) marketFiles(i *app.CatalogItem, r *marketRelease, download f
 				}
 				return fmt.Sprintf(v.tr(keyMarketSelected)(), len(files), size(total))
 			}).Style(captionStyle, flexible, s.SingleLine(true)).TooltipTruncated()
-			ui.Button(v.tr(catPickNone)).Style(detailAction).OnClick(clear)
+			ui.Button(v.tr(catPickNone)).Style(detailHeaderAction).OnClick(clear)
 			v.inlineDownload(func() progressSample {
 				files := picked()
 				if len(files) == emptyCount {
@@ -321,7 +333,7 @@ func (d *catalogUI) marketFiles(i *app.CatalogItem, r *marketRelease, download f
 				}
 				return v.marketTransfer(i, r, files)
 			}, inlineCard, nil, func() {
-				ui.Button(func() string { return fmt.Sprintf(v.tr(keyMarketBulk)(), len(selected())) }).Style(primaryStyle, detailFlat, s.Height(dip32), s.Radius(dip6)).Disabled(func() bool { return d.busy.Get() || len(selected()) == emptyCount }).OnClick(func() { download(picked()) })
+				ui.Button(func() string { return fmt.Sprintf(v.tr(keyMarketBulk)(), len(selected())) }).Style(detailPrimaryButton).Disabled(func() bool { return d.busy.Get() || len(selected()) == emptyCount }).OnClick(func() { download(picked()) })
 			})
 		})
 	}

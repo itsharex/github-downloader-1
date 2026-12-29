@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/lifei6671/github-downloader/internal/github"
 	"github.com/lifei6671/github-downloader/internal/network"
+	"github.com/lifei6671/github-downloader/internal/store"
 )
 
 const (
@@ -50,6 +52,65 @@ const (
 )
 
 type fakeHTTP func(*http.Request) (*http.Response, error)
+
+type notesTranslator struct{ calls int }
+
+const (
+	fixtureNotesGoogle    = `["你好"]`
+	fixtureNotesMicrosoft = `[{"translations":[{"text":"你好","to":"zh-Hans"}]}]`
+)
+
+func (tr *notesTranslator) Translate(_ context.Context, engine network.Translator, _ []byte) ([]byte, time.Time, error) {
+	tr.calls++
+	if engine == network.Google {
+		return []byte(fixtureNotesGoogle), time.Time{}, nil
+	}
+	return []byte(fixtureNotesMicrosoft), time.Time{}, nil
+}
+
+func TestReleaseTranslationIdentityAndCache(t *testing.T) {
+	release := github.Release{FetchedAt: time.Now()}
+	body := fixtureParent
+	tr := &notesTranslator{}
+	svc := New(t.TempDir(), &github.Client{HTTP: fakeHTTP(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != fixtureParentURL {
+			t.Error(r.URL.Path)
+		}
+		return result(http.StatusOK, body), nil
+	})}, tr)
+	for _, test := range []struct {
+		id     int64
+		engine network.Translator
+		source string
+		calls  int
+	}{
+		{first, network.Google, fixtureTitle, one},
+		{fixtureID, network.Google, fixtureTitle, one},
+		{fixtureID, network.Google, fixtureSource, pair},
+		{fixtureID, network.Microsoft, fixtureSource, pair + one},
+	} {
+		got, err := svc.TranslateRelease(t.Context(), Target{ID: test.id, Repo: fixtureRepo}, release, test.engine, []string{test.source})
+		if err != nil || got[test.source] != fixtureTranslation || tr.calls != test.calls {
+			t.Fatal(test, got, err, tr.calls)
+		}
+	}
+	release.FetchedAt = time.Now().Add(-github.ReleaseCacheTTL)
+	for _, stale := range []github.Release{
+		release,
+		{FetchedAt: time.Now(), Cached: true, Fallback: true},
+	} {
+		if _, err := svc.TranslateRelease(t.Context(), target().Target, stale, network.Google, []string{fixtureTitle}); err != nil || tr.calls != pair+one {
+			t.Fatal(err, tr.calls)
+		}
+		if _, err := svc.TranslateRelease(t.Context(), target().Target, stale, network.Microsoft, []string{fixtureTitle}); !errors.Is(err, ErrStale) || tr.calls != pair+one {
+			t.Fatal(err, tr.calls)
+		}
+	}
+	body = fixturePrivate
+	if _, err := svc.TranslateRelease(t.Context(), target().Target, release, network.Google, []string{fixtureTitle}); !errors.Is(err, ErrRevoked) || tr.calls != pair+one {
+		t.Fatal(err, tr.calls)
+	}
+}
 
 func (f fakeHTTP) Do(r *http.Request) (*http.Response, error) { return f(r) }
 func result(status int, text string) *http.Response {
@@ -550,5 +611,34 @@ func TestReadmeTranslation(t *testing.T) {
 	}
 	if _, e := tr(t.Context(), network.Google); !errors.Is(e, ErrRevoked) {
 		t.Fatal(e)
+	}
+}
+
+const translationCacheDB = "translation.db"
+
+func TestReleaseTranslationAfterWithdrawal(t *testing.T) {
+	for _, emptyList := range []bool{true, false} {
+		db, err := store.Open(filepath.Join(t.TempDir(), translationCacheDB))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		client := &github.Client{Store: db, HTTP: fakeHTTP(func(r *http.Request) (*http.Response, error) { return result(http.StatusOK, fixtureParent), nil })}
+		tr := &notesTranslator{}
+		svc := New(t.TempDir(), client, tr)
+		owner, name, _ := strings.Cut(fixtureRepo, slash)
+		r := github.Release{Owner: owner, Repo: name, Tag: fixtureRef, FetchedAt: time.Now().Add(-time.Minute)}
+		if emptyList {
+			err = client.RecordEmptyReleases(t.Context(), owner, name, fixtureID, time.Now())
+		} else {
+			err = client.WithdrawRelease(t.Context(), owner, name, fixtureID, r.Tag)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = svc.TranslateRelease(t.Context(), Target{Repo: fixtureRepo}, r, network.Google, []string{fixtureTitle})
+		if !errors.Is(err, ErrStale) || tr.calls != first {
+			t.Error(emptyList, err, tr.calls)
+		}
 	}
 }

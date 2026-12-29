@@ -375,12 +375,25 @@ func TestMarketRawIdleDeadline(t *testing.T) {
 		if (*events)[firstIndex].Failure != string(registryTimeout) {
 			t.Fatal(*events)
 		}
+		checkListings := func() {
+			t.Helper()
+			start := time.Now()
+			res, err := s.RawCatalog(MarketRequest(ctx), ProjectCatalog, marketTestCommit, CatalogListings)
+			if err == nil {
+				_, err = ReadRawResponse(res, CatalogMetadataLimit)
+			}
+			if !errors.Is(err, context.DeadlineExceeded) || !RawFallback(ctx, err) || time.Since(start) != marketRawIdleTimeout {
+				t.Fatal(err, time.Since(start))
+			}
+		}
+		checkListings()
 		s.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			res := budgetResponse(r, http.StatusOK)
 			res.Body = &stalledMarketBody{contextBody{r.Context()}}
 			return res, nil
 		})
 		check()
+		checkListings()
 		s.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			return marketResponse(r, marketTestData), nil
 		})
@@ -436,5 +449,28 @@ func TestMarketWaitsOnlyForBusyRelays(t *testing.T) {
 				t.Fatal(err, hosts, time.Since(start), *events)
 			}
 		})
+	}
+}
+
+func TestMarketOfficialArtworkOnly(t *testing.T) {
+	s := isolatedDNS(t)
+	m := s.MarketRoutes()
+	s.SetFallbackEnabled(true)
+	var calls []string
+	s.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls = append(calls, r.URL.Host)
+		if r.URL.Host != iconHost {
+			t.Fatal(r.URL)
+		}
+		if strings.HasSuffix(r.URL.Path, marketIndex) {
+			return marketResponse(r, marketTestData), nil
+		}
+		return marketResponse(r, marketWrongData), nil
+	})
+	if _, err := m.Index(t.Context(), marketTestCommit); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.IconPart(t.Context(), marketTestCommit, firstIndex, marketDigest()); !errors.Is(err, ErrMarketFile) || len(calls) != sampleCount2 {
+		t.Fatal(err, calls)
 	}
 }

@@ -21,6 +21,7 @@ type Entry struct {
 	Repo                         string
 	Tracking, Pinned             bool
 	Subscribed                   bool
+	RestorePending               bool // A restored path has not yet been verified against GitHub.
 	SharedPath                   bool // Another known repository, possibly removed, used this path.
 	AddedAt                      time.Time
 	History                      []History
@@ -33,7 +34,7 @@ func (s *Store) BindReleaseCache(ctx context.Context, repo string, repositoryID 
 	return s.Put(ctx, ReleaseCacheKey(repo), repositoryID)
 }
 
-// ReleaseCacheID returns zero for paths that still use the original cache keys.
+// ReleaseCacheID returns zero when the current owner has not been confirmed.
 func (s *Store) ReleaseCacheID(ctx context.Context, repo string) (int64, error) {
 	var id int64
 	err := s.Get(ctx, ReleaseCacheKey(repo), &id)
@@ -46,6 +47,9 @@ func (s *Store) ReleaseCacheID(ctx context.Context, repo string) (int64, error) 
 // History is the immutable result of a published download. Missing identifiers
 // and completion times from old task snapshots remain zero in memory.
 type History struct {
+	TargetOS, TargetArch, TargetVariant          string
+	ContentURI, DisplayName                      string
+	OriginalName, OriginalURL                    string
 	CatalogOrigin, ExpectedSHA256                string
 	TaskID, Path, Tag, Source                    string
 	AssetID, ReleaseID, Size                     int64
@@ -75,23 +79,57 @@ func instant(n int64) time.Time {
 
 // RecordDownload indexes a durable Completed task. Check the task ID before
 // looking up its old repository path: the repository might have moved since.
-func (s *Store) RecordDownload(ctx context.Context, repo string, repositoryID int64, h History) (returnErr error) {
+func (s *Store) RecordDownload(ctx context.Context, repo string, repositoryID int64, h History) error {
+	return s.recordDownload(ctx, repo, repositoryID, h, nil)
+}
+
+// CompleteMedia commits the task and its public URI in one transaction.
+func (s *Store) CompleteMedia(ctx context.Context, repo string, repositoryID int64, h History, task any) error {
+	data, err := json.Marshal(task)
+	if err != nil {
+		return err
+	}
+	return s.recordDownload(ctx, repo, repositoryID, h, data)
+}
+
+func (s *Store) recordDownload(ctx context.Context, repo string, repositoryID int64, h History, data []byte) (returnErr error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer rollback(tx, &returnErr)
+	if data != nil {
+		if _, err = tx.ExecContext(ctx, sqlSaveTaskInsertTasks, h.TaskID, data); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, sqlSaveTerminalAsset, DispatchCompleted, time.Now().UnixNano(), h.TaskID); err != nil {
+			return err
+		}
+	}
 	var exists bool
-	if err = tx.QueryRowContext(ctx, sqlRecordDownloadSelectDownloadHistory, h.TaskID).Scan(&exists); err != nil || exists {
+	if err = tx.QueryRowContext(ctx, sqlRecordDownloadSelectDownloadHistory, h.TaskID).Scan(&exists); err != nil {
 		return err
+	}
+	if exists {
+		// Media completion and history are atomic. A prior history paired with
+		// a non-terminal snapshot cannot be attributed to this publication.
+		if data != nil {
+			return ErrUnconfirmedHistory
+		}
+		return nil
 	}
 	id, err := downloadEntry(ctx, tx, repo, repositoryID, h.CompletedAt)
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, sqlRecordDownloadInsertDownloadHistory, h.TaskID, id, timestamp(h.CompletedAt), h.Path, h.Tag, h.ReleaseID, h.AssetID, h.Size, h.Source, h.Verified, h.UpdatedAt, h.SHA256, h.DigestSource, h.FinalSHA256, h.Prerelease, h.CatalogOrigin, h.ExpectedSHA256)
+	_, err = tx.ExecContext(ctx, sqlRecordDownloadInsertDownloadHistory, h.TaskID, id, timestamp(h.CompletedAt), h.Path, h.Tag, h.ReleaseID, h.AssetID, h.Size, h.Source, h.Verified, h.UpdatedAt, h.SHA256, h.DigestSource, h.FinalSHA256, h.Prerelease, h.CatalogOrigin, h.ExpectedSHA256, h.OriginalName, h.OriginalURL, h.ContentURI, h.DisplayName, h.TargetOS, h.TargetArch, h.TargetVariant)
 	if err != nil {
 		return err
+	}
+	if data != nil && repositoryID > unsetID && h.AssetID > unsetID && h.ReleaseID > unsetID && h.ContentURI != emptyString && h.TargetVariant != emptyString && h.TargetArch != emptyString {
+		if _, err = tx.ExecContext(ctx, sqlMobilePublish, h.TargetVariant, h.TargetArch, repositoryID, h.TaskID); err != nil {
+			return err
+		}
 	}
 	// Delayed reconciliation can include older, previously unindexed tasks.
 	if _, err = tx.ExecContext(ctx, sqlRecordDownloadUpdateLibraryEntries, time.Now().UnixNano(), id, timestamp(h.CompletedAt)); err != nil {
@@ -218,14 +256,8 @@ func addRepository(ctx context.Context, tx *sql.Tx, repo string, repositoryID, c
 	if _, err = tx.ExecContext(ctx, sqlAddRepository, repo, categoryID, now.UnixNano(), id); err != nil {
 		return unsetID, err
 	}
-	var shared bool
-	if err = tx.QueryRowContext(ctx, sqlSharedRepositoryPath, repo, id).Scan(&shared); err != nil {
+	if err = bindVerifiedPath(ctx, tx, repo, id, repositoryID); err != nil {
 		return unsetID, err
-	}
-	if shared {
-		if _, err = tx.ExecContext(ctx, sqlPutInsertSettings, ReleaseCacheKey(repo), []byte(strconv.FormatInt(repositoryID, decimalBase))); err != nil {
-			return unsetID, err
-		}
 	}
 	if _, err = tx.ExecContext(ctx, sqlPutInsertSettings, RepositoryMetadataKey(id), data); err != nil {
 		return unsetID, err
@@ -234,6 +266,51 @@ func addRepository(ctx context.Context, tx *sql.Tx, repo string, repositoryID, c
 		return unsetID, err
 	}
 	return id, nil
+}
+
+// A previously shared or vacated path must keep using ID-scoped releases,
+// even after the old entry has moved away.
+func bindVerifiedPath(ctx context.Context, tx *sql.Tx, repo string, id, repositoryID int64) error {
+	key := ReleaseCacheKey(repo)
+	_, err := tx.ExecContext(ctx, sqlBindVerifiedPath, key, []byte(strconv.FormatInt(repositoryID, decimalBase)), key, repo, id)
+	return err
+}
+
+// MoveRepository changes only the path and its caches. The previous path
+// guards against a delayed check overwriting a later rename or removal.
+func (s *Store) MoveRepository(ctx context.Context, entry Entry, repo string, metadata any) (returnErr error) {
+	data, err := json.Marshal(metadata)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer rollback(tx, &returnErr)
+	res, err := tx.ExecContext(ctx, sqlMoveRepository, repo, entry.ID, entry.RepositoryID, entry.Repo, noTimestamp)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n != oneRow {
+		return sql.ErrNoRows
+	}
+	// An explicit zero isolates old path-only releases without requiring
+	// future lookups to match the departed owner. Keep any new owner's ID.
+	binding := []byte(strconv.FormatInt(entry.RepositoryID, decimalBase))
+	vacant := []byte(strconv.FormatInt(unsetID, decimalBase))
+	if _, err = tx.ExecContext(ctx, sqlVacateMovedPath, ReleaseCacheKey(entry.Repo), vacant, binding); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, sqlPutInsertSettings, ReleaseCacheKey(repo), binding); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, sqlPutInsertSettings, RepositoryMetadataKey(entry.ID), data); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // Library reads both sets from one snapshot, with no repeated repository data.
@@ -280,7 +357,7 @@ func scanEntries(rows *sql.Rows, checking bool) ([]Entry, error) {
 	for rows.Next() {
 		var e Entry
 		var added int64
-		fields := []any{&e.ID, &e.RepositoryID, &e.Repo, &e.Tracking, &e.Pinned, &e.CategoryID, &added, &e.SharedPath, &e.Subscribed}
+		fields := []any{&e.ID, &e.RepositoryID, &e.Repo, &e.Tracking, &e.Pinned, &e.CategoryID, &added, &e.SharedPath, &e.Subscribed, &e.RestorePending}
 		var completed sql.NullInt64
 		var origin sql.NullString
 		if checking {
@@ -310,7 +387,7 @@ func attachLibraryHistory(ctx context.Context, tx *sql.Tx, entries []Entry) erro
 		var h History
 		var id, completed int64
 		if err = rows.Scan(&id, &h.TaskID, &h.Path, &h.Tag, &h.Source, &h.AssetID, &h.ReleaseID,
-			&h.Size, &completed, &h.Verified, &h.UpdatedAt, &h.SHA256, &h.DigestSource, &h.FinalSHA256, &h.Prerelease, &h.CatalogOrigin, &h.ExpectedSHA256); err != nil {
+			&h.Size, &completed, &h.Verified, &h.UpdatedAt, &h.SHA256, &h.DigestSource, &h.FinalSHA256, &h.Prerelease, &h.CatalogOrigin, &h.ExpectedSHA256, &h.OriginalName, &h.OriginalURL, &h.ContentURI, &h.DisplayName, &h.TargetOS, &h.TargetArch, &h.TargetVariant); err != nil {
 			return err
 		}
 		for entries[i].ID < id {
@@ -384,7 +461,8 @@ func (s *Store) Identify(ctx context.Context, id, repositoryID int64, repo strin
 	}
 	defer rollback(tx, &returnErr)
 	var known int64
-	if err = tx.QueryRowContext(ctx, sqlIdentifySelectLibraryEntries, id).Scan(&known); err != nil {
+	var restored bool
+	if err = tx.QueryRowContext(ctx, sqlIdentifySelectLibraryEntries, id).Scan(&known, &restored); err != nil {
 		return unsetID, err
 	}
 	if known != unsetID && known != repositoryID {
@@ -398,8 +476,8 @@ func (s *Store) Identify(ctx context.Context, id, repositoryID int64, repo strin
 		return unsetID, err
 	}
 	if target != id {
-		// Looking up today's owner is not evidence about an older record
-		// when both entries already have the same path.
+		// Today's owner cannot prove who owned older path-only downloads.
+		// A restored entry with no downloads has no such history to protect.
 		var ambiguous bool
 		if err = tx.QueryRowContext(ctx, sqlUnconfirmedHistory, id, target).Scan(&ambiguous); err != nil {
 			return unsetID, err
@@ -410,8 +488,16 @@ func (s *Store) Identify(ctx context.Context, id, repositoryID int64, repo strin
 		if err = mergeEntry(ctx, tx, id, target); err != nil {
 			return unsetID, err
 		}
+		if restored {
+			if err = remapRestoredOrder(ctx, tx, id, target); err != nil {
+				return unsetID, err
+			}
+		}
 	}
 	if _, err = tx.ExecContext(ctx, sqlDownloadEntryUpdateLibraryEntries, repositoryID, repo, target); err != nil {
+		return unsetID, err
+	}
+	if err = bindVerifiedPath(ctx, tx, repo, target, repositoryID); err != nil {
 		return unsetID, err
 	}
 	return target, tx.Commit()

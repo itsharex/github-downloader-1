@@ -178,6 +178,7 @@ func testResetProxy(t *testing.T, save, expanded bool) {
 	v.openSettings(keyData)
 	tt.Frame()
 	tt.Advance(time.Second)
+	scrollToDataActions(t, tt, v)
 	click(t, tt, wantRestoreDefaultsAction)
 	tt.Frame()
 	click(t, tt, wantRestoreDefaultsConfirm)

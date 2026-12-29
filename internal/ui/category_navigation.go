@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	categoryRailWidth  = 208
+	categoryRailWidth  = 240
 	categoryRailGap    = 14
 	categoryMoreWidth  = 30
 	categoryItemHeight = 36
@@ -206,10 +206,14 @@ func (a *categoryUI) bindCardDrag(cell, panel, frame ui.Element, c library.Card,
 		}
 		return s.Of()
 	}))
-	frame.Style(s.When(dragging.Get, s.Background(navSelectionColor), s.BorderColor(accentText))).Draw(func(p *ui.Painter, r ui.Rect) {
+	frame.Style(s.When(dragging.Get, s.Background(navSelectionColor))).Draw(func(p *ui.Painter, r ui.Rect) {
 		// Reinforce the native translucent preview so text beneath it stays faint.
 		if dragging.Peek() {
-			p.Fill(ui.Rect{X: r.X + dip1, Y: r.Y + dip1, W: r.W - dip2, H: r.H - dip2}, navSelectionColor, dip19)
+			fill, radius := navSelectionColor, float32(gridCardRadius-dip1)
+			if a.selected.PeekHas(c.ID) {
+				fill = gridCardSelected
+			}
+			p.Fill(ui.Rect{X: r.X + dip1, Y: r.Y + dip1, W: r.W - dip2, H: r.H - dip2}, fill, radius)
 		}
 	})
 }

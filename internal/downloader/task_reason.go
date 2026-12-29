@@ -53,9 +53,16 @@ func taskReason(err error) string {
 		}
 		return ReasonNetwork
 	}
-	switch reason := err.Error(); reason {
-	case errMsgSHA256Mismatch, errMsgRangeResponseLengthMismatch, errMsgResourceLengthMismatch, errMsgResourceLengthChanged, errMsgResourceValidatorChanged, errMsgPendingPublicationFileFailedVerification:
-		return reason
+	if (Task{Error: err.Error()}).IntegrityFailure() {
+		return err.Error()
 	}
 	return ReasonUnknown
+}
+
+func (t Task) IntegrityFailure() bool {
+	switch t.Error {
+	case errMsgSHA256Mismatch, errMsgRangeResponseLengthMismatch, errMsgResourceLengthMismatch, errMsgResourceLengthChanged, errMsgResourceValidatorChanged, errMsgPendingPublicationFileFailedVerification:
+		return true
+	}
+	return false
 }

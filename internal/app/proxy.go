@@ -8,6 +8,7 @@ import (
 	"errors"
 	"sync"
 
+	auth "github.com/lifei6671/github-downloader/internal/auth/github"
 	"github.com/lifei6671/github-downloader/internal/network"
 	"github.com/zalando/go-keyring"
 )
@@ -28,6 +29,7 @@ type savedProxy struct {
 }
 
 type proxyState struct {
+	vault       auth.MobileVault
 	mu          sync.Mutex
 	saved       savedProxy
 	unavailable bool
@@ -37,6 +39,12 @@ func (a *App) ProxySettings() (ProxySettings, bool) {
 	a.proxy.mu.Lock()
 	defer a.proxy.mu.Unlock()
 	return a.proxy.saved.ProxySettings, a.proxy.unavailable
+}
+
+// RestoreMobileProxy runs before account startup or any network activity.
+func (a *App) RestoreMobileProxy(ctx context.Context, vault auth.MobileVault) error {
+	a.proxy.vault = vault
+	return a.loadProxy(ctx)
 }
 
 func (a *App) loadProxy(ctx context.Context) error {
@@ -64,8 +72,16 @@ func (p *proxyState) resolve(settings ProxySettings, login network.ProxyLogin) (
 		if settings.Endpoint != p.saved.Endpoint || p.saved.Key == emptyString {
 			return login, network.ErrProxyCredentials
 		}
-		raw, err := keyring.Get(proxyService, p.saved.Key)
-		if err != nil || json.Unmarshal([]byte(raw), &login) != nil || login == (network.ProxyLogin{}) {
+		var raw []byte
+		var err error
+		if p.vault != nil {
+			raw, err = p.vault(auth.VaultLoad, proxyService+p.saved.Key, nil)
+		} else {
+			var text string
+			text, err = keyring.Get(proxyService, p.saved.Key)
+			raw = []byte(text)
+		}
+		if err != nil || json.Unmarshal(raw, &login) != nil || login == (network.ProxyLogin{}) {
 			return network.ProxyLogin{}, network.ErrProxyCredentials
 		}
 	}
@@ -102,14 +118,21 @@ func (a *App) SaveProxy(ctx context.Context, settings ProxySettings, login netwo
 		if settings.Authenticate && !reuse {
 			next.Key = rand.Text()
 			data, err := json.Marshal(login)
-			if err != nil || keyring.Set(proxyService, next.Key, string(data)) != nil {
+			if err == nil {
+				if p.vault != nil {
+					_, err = p.vault(auth.VaultSave, proxyService+next.Key, data)
+				} else {
+					err = keyring.Set(proxyService, next.Key, string(data))
+				}
+			}
+			if err != nil {
 				return network.ErrProxyCredentials
 			}
 		}
 	}
 	if err := a.Store.Put(ctx, proxySettingsKey, next); err != nil {
 		if next.Key != emptyString && next.Key != old.Key {
-			return errors.Join(err, removeProxyLogin(next.Key))
+			return errors.Join(err, p.removeProxyLogin(next.Key))
 		}
 		return err
 	}
@@ -122,12 +145,18 @@ func (a *App) SaveProxy(ctx context.Context, settings ProxySettings, login netwo
 		a.Wake()
 	}
 	if old.Key != emptyString && old.Key != next.Key {
-		return removeProxyLogin(old.Key)
+		return p.removeProxyLogin(old.Key)
 	}
 	return nil
 }
 
-func removeProxyLogin(key string) error {
+func (p *proxyState) removeProxyLogin(key string) error {
+	if p.vault != nil {
+		if _, err := p.vault(auth.VaultRemove, proxyService+key, nil); err != nil {
+			return network.ErrProxyCredentials
+		}
+		return nil
+	}
 	if err := keyring.Delete(proxyService, key); err != nil && !errors.Is(err, keyring.ErrNotFound) {
 		return network.ErrProxyCredentials
 	}

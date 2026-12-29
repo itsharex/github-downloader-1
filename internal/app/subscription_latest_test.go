@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,6 +13,8 @@ import (
 	"time"
 
 	"github.com/lifei6671/github-downloader/internal/github"
+	"github.com/lifei6671/github-downloader/internal/library"
+	"github.com/lifei6671/github-downloader/internal/store"
 )
 
 const (
@@ -377,5 +380,198 @@ func TestMixedLatestStopsAtFirstRelease(t *testing.T) {
 			}
 		}
 		t.Log(tc, pages, assetPaths)
+	}
+}
+
+func TestManualSubscriptionRespectsPriorWebCooldown(t *testing.T) {
+	f := subscriptionSetup(t, ModeLatest, StartFuture)
+	policy := f.a.Preferences().Library
+	if err := f.a.Library.Check(f.ctx, policy, true, f.s.EntryID, nil); err != nil {
+		t.Fatal(err)
+	}
+	before := f.calls
+	var probes int
+	f.a.GitHub.HTTP = fakeAPI(func(req *http.Request) (*http.Response, error) {
+		if req.Method != http.MethodHead || req.URL.Host != githubHost {
+			return f.Do(req)
+		}
+		probes++
+		return &http.Response{Request: req, StatusCode: http.StatusTooManyRequests, Header: http.Header{previewTestRetry: {strconv.Itoa(int(time.Hour / time.Second))}}, Body: http.NoBody}, nil
+	})
+	for range sampleCount2 {
+		var result library.Progress
+		err := f.a.Library.CheckWithSubscriptions(f.ctx, policy, library.CheckRequest{Manual: true, ID: f.s.EntryID}, func(p library.Progress) { result = p }, func(ctx context.Context) error {
+			return f.a.CheckSubscriptions(ctx, f.s.EntryID, true, SubscriptionRunner{}, time.Now())
+		})
+		if err != nil || result.Waiting != singleItem || probes != singleItem || f.calls != before {
+			t.Fatal(err, result, probes, before, f.calls)
+		}
+	}
+	if result := f.check(t, true, time.Now().Add(time.Hour+time.Minute)); result.EntryID != f.s.EntryID || f.calls == before {
+		t.Fatal(result, before, f.calls)
+	}
+}
+
+func TestSubscriptionMixedDeferredEdit(t *testing.T) {
+	f := subscriptionSetup(t, ModeLatest, StartFuture)
+	f.s.Channel = ChannelAll
+	var err error
+	f.s, err = f.a.saveSubscription(f.ctx, f.s, f.s.Rules(), nil, f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := f.now.Add(latestTestCheckDelay)
+	if r := f.check(t, false, now); len(r.Tasks) != previewTestMatches {
+		t.Fatal(r)
+	}
+	f.entries = append(f.entries, fileNewArmDmg)
+	if err = f.a.Store.SaveRefresh(f.ctx, f.s.EntryID, store.MixedEditRefresh, store.RefreshState{LastSuccessAt: now.Add(time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	f.ctx = github.WithReleaseCheck(t.Context())
+	if r := f.check(t, false, now.Add(time.Hour)); r.EntryID != unsetID {
+		t.Fatal(r)
+	}
+	f.ctx = github.WithReleaseCheck(t.Context())
+	if r := f.check(t, false, now.Add(testHours24*time.Hour)); len(r.Tasks) != singleItem {
+		t.Fatal(r)
+	}
+	f.ctx = github.WithReleaseCheck(t.Context())
+	before := f.calls
+	if r := f.check(t, false, now.Add(testHours24*time.Hour*wantCount2)); r.Reason != SubscriptionUnchanged || f.calls-before != wantCount2 {
+		t.Fatal(r, f.calls-before)
+	}
+}
+
+func TestSubscriptionMixedAccountBudget(t *testing.T) {
+	f := subscriptionSetup(t, ModeLatest, StartFuture)
+	now := time.Now()
+	ready, blocked := time.Time{}, now.Add(time.Hour)
+	for _, tc := range []struct {
+		kind    string
+		saved   time.Time
+		current *time.Time
+		allowed bool
+	}{
+		{store.MixedProbeRefresh, blocked, &ready, true},
+		{store.MixedProbeRefresh, ready, &blocked, false},
+		{store.MixedProbeRefresh, blocked, nil, false},
+		{store.MixedProbeRefresh, ready, nil, true},
+		{store.TagRefresh, blocked, &ready, false},
+	} {
+		state := store.RefreshState{LastError: store.CheckLimited, CooldownUntil: tc.saved}
+		if err := f.a.Store.SaveRefresh(f.ctx, f.s.EntryID, tc.kind, state); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := f.a.Store.SubscriptionEntries(f.ctx, f.s.EntryID, true, now, tc.kind == store.MixedProbeRefresh, tc.current)
+		if err != nil || (len(rows) == singleItem) != tc.allowed {
+			t.Fatal(err, tc, rows)
+		}
+	}
+}
+
+func TestSubscriptionCooldownUsesEffectiveChannel(t *testing.T) {
+	for _, channel := range []SubscriptionChannel{ChannelStable, ChannelAll, ChannelGlobal} {
+		for _, global := range []bool{false, true} {
+			f := subscriptionSetup(t, ModeLatest, StartFuture)
+			p := f.a.Preferences()
+			p.Library.IncludePrereleases = global
+			if err := f.a.Save(f.ctx, p); err != nil {
+				t.Fatal(err)
+			}
+			f.s.Channel = channel
+			var err error
+			f.s, err = f.a.saveSubscription(f.ctx, f.s, f.s.Rules(), nil, f.now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now()
+			blocked, other := store.TagRefresh, store.MixedProbeRefresh
+			if f.s.includesPreview(global) {
+				blocked, other = other, blocked
+			}
+			state := store.RefreshState{CooldownUntil: now.Add(time.Hour), LastError: store.CheckLimited}
+			if err = f.a.Store.SaveRefresh(f.ctx, f.s.EntryID, other, state); err != nil {
+				t.Fatal(err)
+			}
+			entries, err := f.a.Store.SubscriptionEntries(f.ctx, unsetID, false, now, global, nil)
+			if err != nil || len(entries) != singleItem || entries[firstIndex].ID != f.s.EntryID {
+				t.Fatal(channel, global, other, entries, err)
+			}
+			if r := f.check(t, true, now); r.EntryID != f.s.EntryID {
+				t.Error(channel, global, other, r)
+			}
+			if err = f.a.Store.SaveRefresh(f.ctx, f.s.EntryID, blocked, state); err != nil {
+				t.Fatal(err)
+			}
+			if r := f.check(t, true, now); r.EntryID != unsetID {
+				t.Fatal(channel, global, blocked, r)
+			}
+		}
+	}
+}
+
+func TestSubscriptionCooldownChannelChangedDuringBatch(t *testing.T) {
+	f := subscriptionSchedulerFixture(t, sampleCount2)
+	f.entries = nil
+	now := time.Now()
+	entries, err := f.a.Store.SubscriptionEntries(f.ctx, unsetID, true, now, false, nil)
+	if err != nil || len(entries) != sampleCount2 {
+		t.Fatal(entries, err)
+	}
+	e := entries[singleItem]
+	cfg, err := f.a.Subscription(f.ctx, e.ID, e.RepositoryID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Channel = ChannelStable
+	cfg, err = f.a.saveSubscription(f.ctx, cfg, cfg.Rules(), nil, f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := store.RefreshState{CooldownUntil: now.Add(time.Hour), LastError: store.CheckLimited}
+	if err = f.a.Store.SaveRefresh(f.ctx, e.ID, store.MixedProbeRefresh, state); err != nil {
+		t.Fatal(err)
+	}
+	checks := emptyCount
+	runner := SubscriptionRunner{Notify: func(r SubscriptionResult) {
+		checks++
+		if r.EntryID != f.s.EntryID {
+			t.Fatal(r.EntryID)
+		}
+		cfg.Channel = ChannelAll
+		if _, saveErr := f.a.saveSubscription(f.ctx, cfg, cfg.Rules(), nil, now); saveErr != nil {
+			t.Fatal(saveErr)
+		}
+	}}
+	if err = f.a.CheckSubscriptions(f.ctx, unsetID, true, runner, now); err != nil || checks != singleItem {
+		t.Fatal(err, checks)
+	}
+}
+
+func TestManualSubscriptionRespectsFailedTagFallback(t *testing.T) {
+	f := subscriptionSetup(t, ModeLatest, StartFuture)
+	policy := f.a.Preferences().Library
+	if err := f.a.Library.Check(f.ctx, policy, true, f.s.EntryID, nil); err != nil {
+		t.Fatal(err)
+	}
+	probes, confirmations := emptyCount, emptyCount
+	f.a.GitHub.HTTP = fakeAPI(func(req *http.Request) (*http.Response, error) {
+		if req.Method == http.MethodHead {
+			probes++
+			return nil, context.DeadlineExceeded
+		}
+		if req.URL.Path == guardLatestPath {
+			confirmations++
+			return &http.Response{Request: req, StatusCode: http.StatusForbidden, Header: make(http.Header), Body: http.NoBody}, nil
+		}
+		return f.Do(req)
+	})
+	var result library.Progress
+	err := f.a.Library.CheckWithSubscriptions(f.ctx, policy, library.CheckRequest{Manual: true, ID: f.s.EntryID}, func(p library.Progress) { result = p }, func(ctx context.Context) error {
+		return f.a.CheckSubscriptions(ctx, f.s.EntryID, true, SubscriptionRunner{}, time.Now())
+	})
+	if err != nil || result.Failed != singleItem || probes != singleItem || confirmations != singleItem {
+		t.Fatal(err, result, probes, confirmations)
 	}
 }

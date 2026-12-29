@@ -1,5 +1,7 @@
 package network
 
+import "github.com/lifei6671/github-downloader/internal/brand"
+
 // Diagnostics
 const (
 	codeBodyFailed           = "body_failed"
@@ -182,7 +184,7 @@ const (
 	textHelloGitHub = "HelloGitHub"
 	textHttps       = "HTTPS"
 	transportTCP    = "tcp"
-	userAgent       = "GitTrove"
+	userAgent       = brand.ProductName
 )
 
 // network.go

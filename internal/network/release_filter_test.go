@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -96,5 +97,79 @@ func TestReleaseFilterTransport(t *testing.T) {
 	res.Body.Close()
 	if _, err := account.API(ctx, testListAccountID, target, testListCredential); !errors.Is(err, ErrBudget) || calls != singleItem || !s.Quota(testListAccountID).Reset.IsZero() || !s.SearchQuota(testListAccountID).Reset.IsZero() {
 		t.Fatal(err, calls)
+	}
+}
+
+const (
+	headTestFields = "databaseId tagName isDraft isPrerelease createdAt publishedAt updatedAt"
+	headTestSort   = "orderBy:{field:CREATED_AT,direction:DESC}"
+	headTestDepth  = "releases(first:5,"
+)
+
+func TestReleaseHeadsFixedDocument(t *testing.T) {
+	for _, paths := range [][]string{nil, {filterInvalidPath}, make([]string, ReleaseFilterBatchSize+singleItem)} {
+		if _, _, err := ReleaseHeadsRequest(t.Context(), paths); !errors.Is(err, ErrAccountEndpoint) {
+			t.Fatal(paths, err)
+		}
+	}
+	paths := make([]string, ReleaseFilterBatchSize)
+	for i := range paths {
+		paths[i] = filterTestPath
+	}
+	ctx, endpoint, err := ReleaseHeadsRequest(t.Context(), paths)
+	if err != nil || endpoint != releaseFilterEndpoint {
+		t.Fatal(endpoint, err)
+	}
+	doc := ctx.Value(filterDocument{}).(string)
+	for _, field := range []string{headTestFields, headTestSort, headTestDepth} {
+		if strings.Count(doc, field) != ReleaseFilterBatchSize || strings.Contains(doc, filterTestAssets) {
+			t.Fatal(field)
+		}
+	}
+}
+
+const (
+	headTestLimitTag  = `{"data":{"r0":{"tagName":"RATE_LIMITED"}}}`
+	headTestOtherPath = "Owner/second"
+	headTestLimited   = `{"data":null,"errors":[{"type":"RATE_LIMITED"}]}`
+)
+
+func TestReleaseHeadsSharedCooldown(t *testing.T) {
+	if graphLimitResponse([]byte(headTestLimitTag)) {
+		t.Fatal(headTestLimitTag)
+	}
+	for _, remaining := range []string{text129, zeroText} {
+		s := New(nil, false)
+		account := s.NewAccountTransport()
+		calls := emptyCount
+		account.readTransport(testListAccountID, nil).(*http.Transport).RegisterProtocol(httpsScheme, diagnosticTransport(func(req *http.Request) (*http.Response, error) {
+			calls++
+			res := budgetResponse(req, http.StatusOK)
+			res.Body = io.NopCloser(strings.NewReader(headTestLimited))
+			res.Header.Set(headerXRateLimitRemaining, remaining)
+			res.Header.Set(headerXRateLimitResource, string(graphResource))
+			if remaining != zeroText {
+				res.Header.Set(headerRetryAfter, test120)
+			}
+			return res, nil
+		}))
+		before := time.Now()
+		for _, path := range []string{filterTestPath, headTestOtherPath} {
+			ctx, target, err := ReleaseHeadsRequest(t.Context(), []string{path})
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := account.API(ctx, testListAccountID, target, testListCredential)
+			if res != nil {
+				res.Body.Close()
+			}
+			if !errors.Is(err, ErrBudget) || calls != singleItem || !RetryAt(err).After(before.Add(time.Minute)) {
+				t.Error(path, calls, err, RetryAt(err))
+			}
+		}
+		if err := s.budget.take(t.Context(), apiHost, time.Now()); errors.Is(err, ErrBudget) != (remaining != zeroText) {
+			t.Error(remaining, err)
+		}
+		s.Close()
 	}
 }

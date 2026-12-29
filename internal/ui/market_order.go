@@ -24,7 +24,7 @@ type marketRank struct {
 	name      string
 	stars     int64
 	published time.Time
-	listed    int32
+	listed    int64
 }
 
 // Compute once per result using the same metadata precedence as the cards.

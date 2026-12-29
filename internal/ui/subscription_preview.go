@@ -153,13 +153,13 @@ func (v *desktopShell) subPreview(e *subEditor, release func() github.Release, p
 func (v *desktopShell) previewAsset(a github.Asset, key string, showReason bool, reason func() string) {
 	open := ui.NewSignal(showReason)
 	matched := key == keySubMatched || key == keySubExpected
-	style := badgeStyle(s.Palette.TextMuted, insetColor)
+	style := detailBadgeStyle(s.Palette.TextMuted, insetColor)
 	if matched {
 		style = subSuccess
 	} else if key != keySubUnmatched {
 		style = subWarn
 	}
-	ui.Column().Style(listRowStyle, s.Padding(dip4, dip10), s.When(func() bool { return matched }, s.Background(pair(subMatchLight, subMatchDark)))).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Padding(dip4, dip10), s.When(func() bool { return matched }, s.Background(pair(subMatchLight, subMatchDark)))).Children(func() {
 		ui.Button(emptyString).Label(a.Name).Style(quietButtonStyle, s.Hover(s.Background(navSelectionColor)), s.Width(s.Fill), s.Padding(dip6, dip5), s.Gap(dip7), s.Align(s.Center)).Expanded(open.Get).OnClick(func() { open.Set(!open.Peek()) }).Children(func() {
 			ui.Column().Style(flexible, s.Gap(dip3)).Children(func() {
 				ui.Text(a.Name).Style(labelStyle, s.Font(monospaceFont), s.Width(s.Fill), s.SingleLine(true)).TooltipTruncated()

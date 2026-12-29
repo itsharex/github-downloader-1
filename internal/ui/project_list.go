@@ -43,11 +43,33 @@ func projectKey(p app.Project) int64 {
 	return -p.EntryID
 }
 
+// The idle download button can be remounted as a transfer starts or ends.
+type projectButtons struct {
+	ui.Element      // Versions is the default keyboard action.
+	about, download ui.Element
+}
+
+func (b *projectButtons) action(a projectAction) ui.Element {
+	if b == nil {
+		return ui.Element{}
+	}
+	switch a {
+	case projectAbout:
+		return b.about
+	case projectDownload:
+		if b.download.Valid() {
+			return b.download
+		}
+	}
+	return b.Element
+}
+
 type projectList struct {
-	scroll                     *ui.ScrollState
-	buttons                    map[int64]ui.Element
-	pressed, focused, returnTo int64
-	resetting                  bool
+	returnAction, focusedAction, pressedAction projectAction
+	scroll                                     *ui.ScrollState
+	buttons                                    map[int64]*projectButtons
+	pressed, focused, returnTo                 int64
+	resetting                                  bool
 }
 
 type projectRows struct {
@@ -65,8 +87,8 @@ func (rows projectRows) item(id int64) app.Project {
 
 // Bind the virtual list to identities alone. An online description or market
 // badge arriving under the pointer must not replace the pressed action.
-func (v *desktopShell) projectList(items func() []app.Project, busy func() int64, choose func(app.Project)) *projectList {
-	l := &projectList{scroll: ui.NewScrollState(), buttons: map[int64]ui.Element{}}
+func (v *desktopShell) projectList(items func() []app.Project, busy func() int64, choose func(app.Project, projectAction)) *projectList {
+	l := &projectList{scroll: ui.NewScrollState(), buttons: map[int64]*projectButtons{}}
 	rows := ui.NewMemoFunc(func() projectRows {
 		all := items()
 		out := projectRows{all, make([]int64, len(all)), make(map[int64]int, len(all))}
@@ -91,34 +113,15 @@ func (v *desktopShell) projectList(items func() []app.Project, busy func() int64
 			return
 		}
 		current := func() app.Project { return rows.Get().item(id) }
-		button := v.projectRow(current, func() { v.projectMetadata(current) }, func() bool { return busy() == id }, func() {
+		button := v.projectRow(current, func() { v.projectMetadata(current) }, func() bool { return busy() == id }, func(action projectAction) {
 			if p := current(); projectKey(p) == id && busy() != id {
-				choose(p)
+				choose(p, action)
 			}
+		}, func(el ui.Element, action projectAction) {
+			l.trackAction(id, action, el)
 		})
 		l.buttons[id] = button
-		button.OnPress(func(down bool) {
-			if down {
-				l.pressed = id
-			} else if l.pressed == id {
-				l.pressed = unsetID
-			}
-		}).OnFocus(func(on bool) {
-			if on {
-				l.focused = id
-			} else if l.focused == id {
-				l.focused = unsetID
-			}
-		})
-		ui.OnCleanup(func() {
-			delete(l.buttons, id)
-			if l.pressed == id {
-				l.pressed = unsetID
-			}
-			if l.focused == id {
-				l.focused = unsetID
-			}
-		})
+		ui.OnCleanup(func() { delete(l.buttons, id) })
 	}).EstimatedRowHeight(projectRowHeight).RowStyle(s.Of(s.Padding(dip0), s.Background(s.Transparent))).Style(pageFill, s.Padding(dip0), s.Background(s.Transparent))
 	verticalScroll(list.Element).TrackScroll(l.scroll)
 	ui.AfterFrame(func() {
@@ -127,11 +130,32 @@ func (v *desktopShell) projectList(items func() []app.Project, busy func() int64
 			return
 		}
 		if button, ok := l.buttons[l.returnTo]; ok {
-			button.Focus(ui.FocusOptions{PreventScroll: true})
+			button.action(l.returnAction).Focus(ui.FocusOptions{PreventScroll: true})
 		}
-		l.returnTo = unsetID
+		l.returnTo, l.returnAction = unsetID, projectVersions
 	})
 	return l
+}
+
+// Each action owns its callbacks, including the download button that
+// remounts when inline progress ends.
+func (l *projectList) trackAction(id int64, action projectAction, el ui.Element) {
+	press := func(down bool) {
+		if down {
+			l.pressed, l.pressedAction = id, action
+		} else if l.pressed == id && l.pressedAction == action {
+			l.pressed = unsetID
+		}
+	}
+	focus := func(on bool) {
+		if on {
+			l.focused, l.focusedAction = id, action
+		} else if l.focused == id && l.focusedAction == action {
+			l.focused = unsetID
+		}
+	}
+	el.OnPress(press).OnFocus(focus)
+	ui.OnCleanup(func() { press(false); focus(false) })
 }
 
 func (l *projectList) reset() {
@@ -140,7 +164,10 @@ func (l *projectList) reset() {
 	l.scroll.ScrollTo(dip0, dip0)
 }
 
-func (l *projectList) restore(id int64) { l.returnTo = id }
+func (l *projectList) restore(id int64) { l.restoreAction(id, projectVersions) }
+func (l *projectList) restoreAction(id int64, action projectAction) {
+	l.returnTo, l.returnAction = id, action
+}
 
 func (l *projectList) rebase(next, oldRows projectRows) {
 	if len(next.keys) == emptyCount {
@@ -176,8 +203,10 @@ func (l *projectList) rebase(next, oldRows projectRows) {
 			if !ok {
 				continue
 			}
-			if l.focused == anchor && anchor != unsetID || l.returnTo != unsetID {
+			if l.returnTo != unsetID {
 				l.returnTo = before[old]
+			} else if l.focused == anchor && anchor != unsetID {
+				l.restoreAction(before[old], l.focusedAction)
 			}
 			if at != from {
 				l.scroll.ScrollTo(dip0, max(dip0, y+float32(at-from)*projectRowHeight))
@@ -224,26 +253,40 @@ func (v *desktopShell) projectIcon(current func() app.Project) {
 	})
 }
 
-func (v *desktopShell) projectRow(current func() app.Project, metadata func(), waiting func() bool, choose func()) ui.Element {
+func (v *desktopShell) projectRow(current func() app.Project, metadata func(), waiting func() bool, choose func(projectAction), track func(ui.Element, projectAction)) *projectButtons {
 	path := func() string { p := current(); return p.Owner + pathSlash + p.Repo }
-	// The title opens GitHub independently of the row's release action.
-	row := ui.Button(emptyString).Label(func() string { return v.tr(keyProjectView)() + fourSpaces + path() }).
-		Busy(waiting).OnClick(choose).Style(rowStyle, projectDivider,
+	open := func() { choose(projectAbout) }
+	active := func(action projectAction) func() bool {
+		return func() bool {
+			if v.projects == nil {
+				return waiting() && action == projectVersions
+			}
+			return waiting() && v.projects.action == action
+		}
+	}
+	buttons := &projectButtons{}
+	row := ui.Row().Role(ui.RoleGroup).Focusable().Label(func() string { return v.tr(keyIntro)() + fourSpaces + path() }).
+		Busy(waiting).OnClick(open).Style(rowStyle, projectDivider,
 		s.Height(projectRowHeight), s.Direction(s.Horizontal), s.Padding(dip0, projectInset), s.Gap(projectTitleGap),
 		s.Radius(dip0), s.Background(s.Transparent), s.TextColor(s.Palette.Text),
 		s.Hover(s.Background(projectHeaderFill)), s.Pressed(s.Background(insetColor)), s.FocusVisible(s.Background(projectBadgeFill)))
+	buttons.about = row
+	if track != nil {
+		track(row, projectAbout)
+	}
 	row.Children(func() {
-		v.projectIcon(current)
+		ui.Box().Style(s.AlignSelf(s.Start), s.Shrink(dip0)).Children(func() {
+			spinning := v.progressOverlay(active(projectAbout), buttonProgressDelay)
+			ui.Box().Style(s.When(spinning, s.Opacity(dip0))).Children(func() { v.projectIcon(current) })
+		})
 		ui.Column().Style(flexible, s.Gap(dip8), s.Align(s.Start)).Children(func() {
 			line(func() {
-				ui.Button(path).Label(func() string { return v.tr(keyOpenRepo)() + singleSpace + path() }).
-					Style(titleButtonStyle, s.Padding(dip0), s.Radius(dip4), s.Cursor(s.CursorPointer),
+				selectableTitle(path, open).
+					Style(s.Cursor(s.CursorPointer),
 						s.Font(monospaceFont), s.FontSize(fontSize16Project), s.FontWeight(s.Semibold),
-						s.SingleLine(true), s.MinWidth(dip0), s.Shrink(flexUnit)).
-					Tooltip(func() string { return githubBaseURL + path() }).
-					OnClick(func() { v.openPolicy(githubBaseURL + path()) })
+						s.SingleLine(true), s.MinWidth(dip0), s.Shrink(flexUnit)).TooltipTruncated()
 				ui.Show(func() bool { p := current(); return p.Name != emptyString && !strings.EqualFold(p.Name, p.Repo) }, func() {
-					ui.Text(func() string { return current().Name }).Style(captionStyle, s.SingleLine(true), s.MaxWidth(dip180), s.Shrink(flexUnit)).TooltipTruncated()
+					selectableTitle(func() string { return current().Name }, open).Style(captionStyle, s.SingleLine(true), s.MaxWidth(dip180), s.Shrink(flexUnit)).TooltipTruncated()
 				})
 				badge := func(show func() bool, key string) {
 					ui.Show(show, func() {
@@ -260,15 +303,34 @@ func (v *desktopShell) projectRow(current func() app.Project, metadata func(), w
 			})
 			metadata()
 		})
-		ui.Row().Style(s.Dynamic(func() s.Attr { return s.Width(projectActionWidth(v.language.Get())) }), s.Height(dip33), s.Radius(dip6), hairline, s.Background(s.Palette.Surface),
-			s.Shrink(dip0), s.Align(s.Center), s.Justify(s.Center), s.Gap(dip6)).Children(func() {
-			spinning := v.progressOverlay(waiting, buttonProgressDelay)
-			content := s.When(spinning, s.Opacity(dip0))
-			ui.Text(v.tr(keyProjectView)).Style(content, captionStyle, s.TextColor(s.Palette.Text), s.FontWeight(s.Medium), s.SingleLine(true))
-			ui.Icon(icons.Must(iconArrowRightS)).Style(content, s.Width(dip14), s.Height(dip14))
+		ui.Row().Style(s.Align(s.Center), s.Gap(dip8), s.Shrink(dip0)).Children(func() {
+			iconButton(iconGitHub, func() string { return v.tr(keyOpenRepo)() + singleSpace + path() }, func() { v.openPolicy(githubBaseURL + path()) })
+			style := s.Of(controlStyle, s.Height(dip33), s.Radius(dip6), s.FontSize(fontSize12), s.Padding(dip0, dip10), s.Shrink(dip0), s.Gap(dip6))
+			width := s.Dynamic(func() s.Attr { return s.Width(projectActionWidth(v.language.Get())) })
+			buttons.Element = v.progressButton(iconArrowRightS, v.tr(keyProjectView), active(projectVersions), nil).
+				Style(style, s.Reverse(true), width).
+				OnClick(func() { choose(projectVersions) })
+			if track != nil {
+				track(buttons.Element, projectVersions)
+			}
+			v.inlineDownload(func() progressSample {
+				if p := v.projects; p != nil {
+					if res, ok := p.quick.Get()[projectKey(current())]; ok {
+						return v.releaseTransfer(res.RepositoryID, path(), res.Tag, res.ReleaseID, res.SameAsset)
+					}
+				}
+				return progressSample{}
+			}, s.Of(width, s.Height(dip33)), func() { v.showDownloads() }, func() {
+				buttons.download = v.progressButton(keyDownload, v.tr(keyMarketDownload), active(projectDownload), nil).
+					Style(style, width, s.TextColor(marketActionInk), s.Background(marketActionFill)).
+					OnClick(func() { choose(projectDownload) })
+				if track != nil {
+					track(buttons.download, projectDownload)
+				}
+			})
 		})
 	})
-	return row
+	return buttons
 }
 
 func (v *desktopShell) projectMetadata(current func() app.Project) {

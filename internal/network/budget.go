@@ -11,8 +11,29 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
+
+// MetadataAllowance counts actual sends across a single maintenance round,
+// including retries, after acquiring the ordinary per-host quota.
+type MetadataAllowance struct {
+	used  atomic.Int32
+	limit int32
+}
+type allowanceKey struct{}
+
+const sendStep = 1
+const noSends = 0
+const errRoundLimit = "metadata send limit reached"
+
+var ErrRoundLimit = errors.New(errRoundLimit)
+
+func WithMetadataAllowance(ctx context.Context, limit int32) (context.Context, *MetadataAllowance) {
+	a := &MetadataAllowance{limit: limit}
+	return context.WithValue(ctx, allowanceKey{}, a), a
+}
+func (a *MetadataAllowance) Remaining() int32 { return max(noSends, a.limit-a.used.Load()) }
 
 type backgroundKey struct{}
 type firstHopKey struct{}
@@ -32,6 +53,11 @@ func FirstHop(ctx context.Context) context.Context {
 	return context.WithValue(ctx, firstHopKey{}, true)
 }
 
+// IsFirstHop reports whether the caller needs the original redirect response.
+func IsFirstHop(ctx context.Context) bool {
+	return ctx.Value(firstHopKey{}) != nil
+}
+
 var ErrBudget = errors.New(errMsgGitHubRequestDeferredByRateLimit)
 
 // ErrBackgroundBudget marks a local reservation, never a host cooldown.
@@ -46,6 +72,31 @@ type budgetError struct{ until time.Time }
 
 func (e *budgetError) Error() string { return ErrBudget.Error() }
 func (e *budgetError) Unwrap() error { return ErrBudget }
+
+const GraphRateLimited = "RATE_LIMITED"
+
+// Check the error type, since release tags and repository names are user data.
+func graphLimitResponse(data []byte) bool {
+	if !bytes.Contains(data, []byte(GraphRateLimited)) {
+		return false
+	}
+	var reply struct{ Errors []struct{ Type string } }
+	if json.Unmarshal(data, &reply) != nil {
+		return false
+	}
+	for _, issue := range reply.Errors {
+		if issue.Type == GraphRateLimited {
+			return true
+		}
+	}
+	return false
+}
+
+// GraphRateLimit handles GraphQL's HTTP 200 responses with RATE_LIMITED
+// errors using the same retry and reset headers as a transport-level 429.
+func GraphRateLimit(header http.Header) error {
+	return &budgetError{resourceLimitUntil(&http.Response{StatusCode: http.StatusTooManyRequests, Header: header}, time.Now(), graphResource)}
+}
 
 func RetryAt(err error) time.Time {
 	var e *budgetError
@@ -354,6 +405,10 @@ func (t budgetTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err := t.budget.take(ctx, host, time.Now()); err != nil {
 		release()
 		return nil, err
+	}
+	if a, ok := ctx.Value(allowanceKey{}).(*MetadataAllowance); ok && a.used.Add(sendStep) > a.limit {
+		release()
+		return nil, ErrRoundLimit
 	}
 	res, err := t.next.RoundTrip(req)
 	if err != nil {
