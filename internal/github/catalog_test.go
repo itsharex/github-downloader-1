@@ -121,10 +121,13 @@ const (
 )
 
 func TestRawCatalogAndLegacyIcons(t *testing.T) {
-	for _, kind := range []network.CatalogResource{network.CatalogList, network.CatalogLegacyIcons} {
+	for _, kind := range []network.CatalogResource{network.CatalogList, network.CatalogLegacyIcons, network.CatalogListings} {
 		repo, tail := catRepo, catalogFile
-		if kind == network.CatalogLegacyIcons {
+		switch kind {
+		case network.CatalogLegacyIcons:
 			repo, tail = ProjectCatalog, catalogIconsFile
+		case network.CatalogListings:
+			repo, tail = ProjectCatalog, catalogListings
 		}
 		rawStatus, rawBody := http.StatusOK, rawJSONFile
 		rawCalls, apiCalls := emptyCount, emptyCount
@@ -132,7 +135,10 @@ func TestRawCatalogAndLegacyIcons(t *testing.T) {
 			return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(body))}
 		}
 		reader := CatalogReader{
-			Raw: func(_ context.Context, name, commit string, k network.CatalogResource) (*http.Response, error) {
+			Raw: func(ctx context.Context, name, commit string, k network.CatalogResource) (*http.Response, error) {
+				if kind == network.CatalogListings && !network.IsMarketRequest(ctx) {
+					t.Fatal(kind)
+				}
 				if repo != name || commit != catSHA || k != kind {
 					t.Fatal(name, commit, k)
 				}
@@ -140,6 +146,9 @@ func TestRawCatalogAndLegacyIcons(t *testing.T) {
 				return response(rawStatus, rawBody), nil
 			},
 			HTTP: doerFunc(func(req *http.Request) (*http.Response, error) {
+				if kind == network.CatalogListings && !network.IsMarketRequest(req.Context()) {
+					t.Fatal(req.URL)
+				}
 				if req.URL.String() != repositoryAPIBase+repo+tail+catSHA || req.Header.Get(headerAccept) != CatalogMedia {
 					t.Fatal(req.URL)
 				}
@@ -148,8 +157,11 @@ func TestRawCatalogAndLegacyIcons(t *testing.T) {
 			}),
 		}
 		load := func() ([]byte, error) {
-			if kind == network.CatalogLegacyIcons {
+			switch kind {
+			case network.CatalogLegacyIcons:
 				return reader.MarketIcons(t.Context(), catSHA)
+			case network.CatalogListings:
+				return reader.MarketListings(t.Context(), catSHA)
 			}
 			return reader.catalogData(t.Context(), &CatalogFile{CatalogBinding: CatalogBinding{Name: repo, Commit: catSHA}}, emptyString)
 		}

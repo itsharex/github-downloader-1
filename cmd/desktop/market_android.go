@@ -41,7 +41,7 @@ type project struct {
 }
 
 type marketEntry struct {
-	listed   int32
+	listed   int64
 	item     app.CatalogItem
 	project  project
 	apkCount int
@@ -251,7 +251,9 @@ func (p *phone) marketGrid(initial *marketCategory, scroll, list ui.Element) {
 		byListing := added.Get()
 		slices.SortStableFunc(rows, func(a, b *marketEntry) int {
 			if byListing {
-				return cmp.Compare(b.listed, a.listed)
+				return cmp.Or(cmp.Compare(b.listed, a.listed),
+					strings.Compare(strings.ToLower(a.item.Package.Name), strings.ToLower(b.item.Package.Name)),
+					strings.Compare(a.item.Package.ID, b.item.Package.ID))
 			}
 			return strings.Compare(b.published(), a.published())
 		})

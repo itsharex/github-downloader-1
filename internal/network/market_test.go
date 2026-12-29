@@ -375,12 +375,25 @@ func TestMarketRawIdleDeadline(t *testing.T) {
 		if (*events)[firstIndex].Failure != string(registryTimeout) {
 			t.Fatal(*events)
 		}
+		checkListings := func() {
+			t.Helper()
+			start := time.Now()
+			res, err := s.RawCatalog(MarketRequest(ctx), ProjectCatalog, marketTestCommit, CatalogListings)
+			if err == nil {
+				_, err = ReadRawResponse(res, CatalogMetadataLimit)
+			}
+			if !errors.Is(err, context.DeadlineExceeded) || !RawFallback(ctx, err) || time.Since(start) != marketRawIdleTimeout {
+				t.Fatal(err, time.Since(start))
+			}
+		}
+		checkListings()
 		s.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			res := budgetResponse(r, http.StatusOK)
 			res.Body = &stalledMarketBody{contextBody{r.Context()}}
 			return res, nil
 		})
 		check()
+		checkListings()
 		s.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			return marketResponse(r, marketTestData), nil
 		})

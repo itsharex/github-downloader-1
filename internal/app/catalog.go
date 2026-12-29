@@ -54,6 +54,7 @@ type CatalogPreview struct {
 	items       []store.CatalogPackage
 	seedArtwork *bundledArtwork
 	iconIndex   []byte
+	listings    map[string]int64
 }
 
 const previewIdentity = "%s   r%d   v%d/%d   #%d / #%d"
@@ -76,7 +77,7 @@ type CatalogView struct {
 	marketSession uint64
 	// Changes belongs to the same locked read as Binding and Items.
 	Changes      uint64
-	Listed       map[string]int32
+	Listed       map[string]int64
 	Binding      store.CatalogSource
 	Source       catalog.Source
 	Items        []CatalogItem
@@ -205,8 +206,12 @@ func (a *App) readSource(ctx context.Context, name string, s store.CatalogSource
 	s.Retry = time.Time{}
 	s.Reason = emptyString
 	p := CatalogPreview{binding: s, Source: old.Source, Revision: old.Revision}
+	next := old
 	if f.Data != nil {
-		p, e = catalogPreview(s, old, f.Data)
+		next, e = catalog.Read(bytes.NewReader(f.Data))
+		if e == nil {
+			p, e = parsedCatalogPreview(s, old, f.Data, next)
+		}
 	} else if f.Commit != previousCommit {
 		// Only artwork changed. Publish the new commit with the verified local list.
 		p, e = parsedCatalogPreview(s, old, s.Snapshot, old)
@@ -217,20 +222,13 @@ func (a *App) readSource(ctx context.Context, name string, s store.CatalogSource
 	}
 	if p.binding.IsMarket() {
 		p.iconIndex = f.IconIndex
+		p.listings = a.fetchMarketListings(ctx, reader, p.binding, next)
 		p.binding.Due = now.Add(marketPeriod)
 	} else {
 		p.binding.Due = now.Add(catalogPeriod + time.Duration(s.RepoID%catalogJitter)*time.Second)
 	}
 	return p, nil
 }
-func catalogPreview(s store.CatalogSource, old catalog.Catalog, data []byte) (CatalogPreview, error) {
-	next, e := catalog.Read(bytes.NewReader(data))
-	if e != nil {
-		return CatalogPreview{}, e
-	}
-	return parsedCatalogPreview(s, old, data, next)
-}
-
 func parsedCatalogPreview(s store.CatalogSource, old catalog.Catalog, data []byte, next catalog.Catalog) (CatalogPreview, error) {
 	digest := catalog.Digest(data)
 	if s.ID != unsetID {
@@ -307,9 +305,13 @@ func (a *App) PreviewFile(ctx context.Context, path string, target int64) (Catal
 			return CatalogPreview{}, e
 		}
 	}
-	p, e := catalogPreview(s, old, data)
+	next, e := catalog.Read(bytes.NewReader(data))
+	if e != nil {
+		return CatalogPreview{}, e
+	}
+	p, e := parsedCatalogPreview(s, old, data, next)
 	if errors.Is(e, github.ErrCatalogIdentity) {
-		p, e = catalogPreview(store.CatalogSource{Local: true}, catalog.Catalog{}, data)
+		p, e = parsedCatalogPreview(store.CatalogSource{Local: true}, catalog.Catalog{}, data, next)
 	}
 	if e != nil {
 		return p, e
@@ -391,6 +393,7 @@ func (a *App) ConfirmCatalog(ctx context.Context, p CatalogPreview) error {
 	if e = a.Store.ReplaceCatalog(ctx, c, p.items, p.replace...); e != nil {
 		return e
 	}
+	a.saveMarketListings(ctx, p)
 	for _, old := range p.replace {
 		a.stopSource(old.ID)
 	}
@@ -449,7 +452,8 @@ func (a *App) CatalogView(ctx context.Context, ids ...int64) (CatalogView, error
 	}
 	var header struct {
 		catalog.Source
-		Revision int32 `json:"revision"`
+		Revision int32  `json:"revision"`
+		Updated  string `json:"updated_at"`
 	}
 	if e = json.Unmarshal(s.Snapshot, &header); e != nil {
 		return CatalogView{}, e
@@ -474,7 +478,7 @@ func (a *App) CatalogView(ctx context.Context, ids ...int64) (CatalogView, error
 		view.Items = append(view.Items, item)
 	}
 	if view.OfficialMarket() {
-		a.marketListings(ctx, &view)
+		a.marketListings(ctx, &view, header.Updated)
 	}
 	return view, nil
 }
@@ -751,6 +755,9 @@ func (a *App) syncCatalog(ctx context.Context, s store.CatalogSource, r *catalog
 	}
 	if p.items == nil {
 		r.err = a.Store.CheckCatalog(ctx, p.binding)
+		if r.err == nil {
+			a.saveMarketListings(ctx, p)
+		}
 		a.catalog.changes.Add(singleItem)
 		return
 	}
@@ -760,6 +767,7 @@ func (a *App) syncCatalog(ctx context.Context, s store.CatalogSource, r *catalog
 		r.err = a.Store.ReplaceCatalog(ctx, p.binding, p.items)
 	}
 	if market && r.err == nil {
+		a.saveMarketListings(ctx, p)
 		a.acceptMarketIndexLocked(p)
 	}
 	a.catalog.changes.Add(singleItem)

@@ -21,6 +21,7 @@ const (
 	seedSource     = "source.json"
 	seedCatalog    = "catalog.json"
 	seedIcons      = "icons.json"
+	seedListings   = string(network.CatalogListings)
 )
 
 type bundledArtwork struct {
@@ -42,6 +43,17 @@ func PrepareMarketSeed(ctx context.Context, reader github.CatalogReader) ([]byte
 	if !officialSeed(f.CatalogBinding) {
 		return nil, github.ErrCatalogIdentity
 	}
+	var header struct{ Revision int32 }
+	if err := json.Unmarshal(f.Data, &header); err != nil {
+		return nil, err
+	}
+	var listings []byte
+	if header.Revision > listingBaselineRevision {
+		listings, err = reader.MarketListings(ctx, f.Commit)
+		if err != nil {
+			return nil, err
+		}
+	}
 	art, err := readMarketArtwork(ctx, reader, f.Commit, store.MarketCatalog, catalog.Digest(f.Data), nil, f.IconIndex)
 	if err != nil {
 		return nil, err
@@ -58,7 +70,10 @@ func PrepareMarketSeed(ctx context.Context, reader github.CatalogReader) ([]byte
 	for _, entry := range []struct {
 		name string
 		data []byte
-	}{{seedSource, meta}, {seedCatalog, f.Data}, {seedIcons, art}} {
+	}{{seedSource, meta}, {seedCatalog, f.Data}, {seedIcons, art}, {seedListings, listings}} {
+		if entry.data == nil {
+			continue
+		}
 		w, err := archive.Create(entry.name)
 		if err != nil {
 			return nil, err
@@ -147,6 +162,13 @@ func readMarketSeed(data []byte, now time.Time) (CatalogPreview, error) {
 		Representation: b.Representation, ETag: b.ETag, Modified: b.Modified, Enabled: true, Success: now, Due: now.Add(marketPeriod)}
 	p, err := parsedCatalogPreview(source, catalog.Catalog{}, raw, c)
 	if err != nil {
+		return CatalogPreview{}, err
+	}
+	listings, err := read(seedListings, network.CatalogMetadataLimit)
+	if err == nil {
+		p.listings, err = catalog.ReadListings(listings, p.binding.Hash, c)
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return CatalogPreview{}, err
 	}
 	cache, err := json.Marshal(marketIconCache{Commit: b.Commit, Data: art})

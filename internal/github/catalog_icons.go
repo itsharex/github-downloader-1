@@ -14,6 +14,7 @@ import (
 const (
 	catalogIconsFile  = "/contents/icons.json?ref="
 	catalogIconIndex  = "/contents/icons-index.json?ref="
+	catalogListings   = "/contents/listings.json?ref="
 	catalogPartPrefix = "/contents/icons-"
 	catalogPartSuffix = ".part?ref="
 )
@@ -29,14 +30,24 @@ func (c iconContents) Do(req *http.Request) (*http.Response, error) {
 // MarketIcons reads the legacy single-file pack at the verified commit.
 func (c CatalogReader) MarketIcons(ctx context.Context, commit string) ([]byte, error) {
 	ctx = network.WithRouteStage(ctx, network.MarketIcons)
+	return c.marketMetadata(ctx, commit, network.CatalogLegacyIcons, catalogIconsFile)
+}
+
+// MarketListings is optional on publications predating the listing index.
+// Always read the official file at the already verified catalog commit.
+func (c CatalogReader) MarketListings(ctx context.Context, commit string) ([]byte, error) {
+	return c.marketMetadata(network.MarketRequest(ctx), commit, network.CatalogListings, catalogListings)
+}
+
+func (c CatalogReader) marketMetadata(ctx context.Context, commit string, kind network.CatalogResource, file string) ([]byte, error) {
 	if c.Raw != nil && ValidCommit(commit) {
-		data, err := c.rawJSON(ctx, ProjectCatalog, commit, network.CatalogLegacyIcons, catalogMetadataLimit)
+		data, err := c.rawJSON(ctx, ProjectCatalog, commit, kind, catalogMetadataLimit)
 		if !marketFileCanRetry(ctx, err) {
 			return data, err
 		}
 		network.RouteFallback(ctx, err)
 	}
-	return c.optionalArtwork(ctx, catalogIconsFile, commit)
+	return c.optionalMarketFile(ctx, file, commit)
 }
 
 func marketFileCanRetry(ctx context.Context, err error) bool {
@@ -57,7 +68,7 @@ func (c CatalogReader) MarketIconIndex(ctx context.Context, commit string) (resu
 		}
 		network.RouteFallback(ctx, err)
 	}
-	return c.optionalArtwork(ctx, catalogIconIndex, commit)
+	return c.optionalMarketFile(ctx, catalogIconIndex, commit)
 }
 
 // A manifest can never supply a URL, pathname or ref. Missing parts are errors.
@@ -78,7 +89,7 @@ func (c CatalogReader) MarketIconPart(ctx context.Context, commit string, index 
 	return data, err
 }
 
-func (c CatalogReader) optionalArtwork(ctx context.Context, file, commit string) ([]byte, error) {
+func (c CatalogReader) optionalMarketFile(ctx context.Context, file, commit string) ([]byte, error) {
 	if !ValidCommit(commit) {
 		return nil, ErrCatalog
 	}
