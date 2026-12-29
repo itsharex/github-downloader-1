@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -184,7 +185,16 @@ func TestRepositoryCheckRenewsExpiringBatch(t *testing.T) {
 
 func TestLibraryAndSubscriptionShareOnlyCurrentCheck(t *testing.T) {
 	account := &previewTestAccount{}
-	c := Client{Account: account}
+	probes := previewTestNoCalls
+	c := Client{Account: account, HTTP: doerFunc(func(req *http.Request) (*http.Response, error) {
+		probes++
+		if req.Method != http.MethodHead || len(req.Header) != previewTestNoCalls {
+			t.Fatal(req.Method, req.Header)
+		}
+		res := apiResult(http.StatusFound, emptyString)
+		res.Header.Set(headerLocation, slash+anchorTag+slash+testB+releaseTagPath+testV1)
+		return res, nil
+	})}
 	ctx := WithReleaseCheck(t.Context())
 	if _, err := c.Repository(ctx, anchorTag, testB); err != nil {
 		t.Fatal(err)
@@ -208,8 +218,14 @@ func TestLibraryAndSubscriptionShareOnlyCurrentCheck(t *testing.T) {
 	if got, err := c.ProbeSubscriptionHead(ctx, anchorTag, testB, previewTestRepositoryID, false); err != nil || got.ID != latest.ID {
 		t.Fatal(got, err)
 	}
-	if got, err := c.ProbeSubscriptionHead(WithReleaseCheck(t.Context()), anchorTag, testB, previewTestRepositoryID, false); err != nil || got.ID != previewUnknownID {
-		t.Fatal(got, err)
+	if probes != previewTestNoCalls {
+		t.Fatal(probes)
+	}
+	fresh := WithReleaseCheck(t.Context())
+	for range sampleCount2 {
+		if got, err := c.ProbeSubscriptionHead(fresh, anchorTag, testB, previewTestRepositoryID, false); err != nil || got.ID != previewUnknownID || got.Tag != testV1 || probes != singleIncrement {
+			t.Fatal(got, err, probes)
+		}
 	}
 	scan(ctx)
 	if account.calls != previewTestNoCalls {
@@ -218,5 +234,47 @@ func TestLibraryAndSubscriptionShareOnlyCurrentCheck(t *testing.T) {
 	scan(WithReleaseCheck(t.Context()))
 	if account.calls != previewTestParentAndLatest {
 		t.Fatal(account.calls)
+	}
+}
+
+func TestSubscriptionProbeSurvivesLargeLibraryPass(t *testing.T) {
+	account := &previewTestAccount{}
+	probes := previewTestNoCalls
+	c := Client{Account: account, HTTP: doerFunc(func(req *http.Request) (*http.Response, error) {
+		probes++
+		res := apiResult(http.StatusFound, emptyString)
+		res.Header.Set(headerLocation, strings.TrimSuffix(req.URL.Path, latestReleasePath)+releaseTagPath+testV1)
+		return res, nil
+	})}
+	ctx := WithReleaseCheck(t.Context())
+	for i := range previewRepoLimit + singleIncrement {
+		if _, err := c.CheckLatest(ctx, anchorTag, testB+strconv.Itoa(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := testB + strconv.Itoa(firstIndex)
+	before := probes
+	if got, err := c.ProbeSubscriptionHead(ctx, anchorTag, first, previewTestRepositoryID, false); err != nil || got.Tag != testV1 || probes != before {
+		t.Fatal(got, err, probes)
+	}
+	account.generation.Add(previewTestNextGeneration)
+	if _, err := c.ProbeSubscriptionHead(ctx, anchorTag, first, previewTestRepositoryID, false); err != nil || probes != before+singleIncrement {
+		t.Fatal(err, probes)
+	}
+}
+
+func TestSubscriptionRespectsWebLimitInSamePass(t *testing.T) {
+	account := &previewTestAccount{}
+	probes := previewTestNoCalls
+	c := Client{Account: account, HTTP: doerFunc(func(req *http.Request) (*http.Response, error) {
+		probes++
+		return apiResult(http.StatusTooManyRequests, emptyString), nil
+	})}
+	ctx := WithReleaseCheck(t.Context())
+	if _, err := c.CheckLatest(ctx, anchorTag, testB); err == nil {
+		t.Fatal(probes)
+	}
+	if _, err := c.ProbeSubscriptionHead(ctx, anchorTag, testB, previewTestRepositoryID, false); err == nil || probes != singleIncrement || account.calls != previewTestNoCalls {
+		t.Fatal(err, probes, account.calls)
 	}
 }

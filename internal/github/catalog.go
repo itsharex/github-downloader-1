@@ -79,7 +79,7 @@ type CatalogReader struct {
 	Market MarketFiles
 }
 
-const repositoryByID = "https://api.github.com/repositories/"
+const repositoryByID = network.RepositoryByIDBase
 
 func (c CatalogReader) read(ctx context.Context, repo, tail string, prior CatalogBinding) (data []byte, h http.Header, err error) {
 	ctx, cancel := context.WithTimeout(ctx, releaseTimeout)

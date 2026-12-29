@@ -114,7 +114,7 @@ func (c *Client) prefetchHeads(ctx context.Context, items []SearchResult, tracki
 	}
 	for _, item := range items {
 		path := previewPath(item.Owner, item.Repo)
-		bound, err := c.releaseCacheID(ctx, path)
+		trackingPrefix, bound, err := c.releaseIdentity(ctx, item.Owner, item.Repo)
 		if err != nil || bound != unsetID && item.ID != unsetID && item.ID != bound {
 			continue
 		}
@@ -144,10 +144,7 @@ func (c *Client) prefetchHeads(ctx context.Context, items []SearchResult, tracki
 				continue
 			}
 			q.repositoryID = item.ID
-			q.cachePrefix = prefix
-			if bound == unsetID {
-				q.cachePrefix = emptyString
-			}
+			q.cachePrefix = trackingPrefix
 			add(q, releaseNamespace(q), ReleasesPageSize, revoke)
 			if !preview {
 				continue

@@ -101,7 +101,7 @@ func TestSearchEmptyReleasesPersistUntilExpiry(t *testing.T) {
 	reopened := &Client{Store: db, HTTP: c.HTTP}
 	before := calls
 	hit, err := reopened.SelectRepository(ctx, strings.ToUpper(s.Owner), s.Repo, s.ID)
-	if err != nil || !hit.CachedEmpty || calls != before ||
+	if err != nil || !hit.CachedEmpty || !hit.StillEmpty(ctx) || calls != before ||
 		reopened.cachedEmptyReleases(ctx, s.Owner, s.Repo, sampleID2) ||
 		reopened.cachedEmptyReleases(ctx, s.Owner, testV1, s.ID) {
 		t.Fatal(err, calls, hit)
@@ -110,7 +110,7 @@ func TestSearchEmptyReleasesPersistUntilExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 	expired, err := reopened.SelectRepository(ctx, s.Owner, s.Repo, s.ID)
-	if err != nil || expired.CachedEmpty || calls != before+singleItem {
+	if err != nil || expired.CachedEmpty || hit.StillEmpty(ctx) || calls != before+singleItem {
 		t.Fatal(err, calls, expired)
 	}
 }
@@ -326,7 +326,7 @@ func TestSearchStaleReleaseRequiresTransientFailure(t *testing.T) {
 		}
 		return s.Release(ctx, emptyString, refresh)
 	}
-	if r, err := load(false); err != nil || !r.Cached || !r.FetchedAt.Equal(prior.FetchedAt) || parents != singleItem || requests != emptyCount {
+	if r, err := load(false); err != nil || !r.Cached || r.FreshForUse() || !r.FetchedAt.Equal(prior.FetchedAt) || parents != singleItem || requests != emptyCount {
 		t.Fatal(r, err, parents, requests)
 	}
 	status, detail = http.StatusOK, http.StatusBadGateway
@@ -367,7 +367,7 @@ func TestSearchCachedSelectionRechecksBeforeNetwork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if hit, err := s.Release(ctx, emptyString, false); err != nil || !hit.Cached || calls != emptyCount {
+	if hit, err := s.Release(ctx, emptyString, false); err != nil || !hit.Cached || !hit.FreshForUse() || calls != emptyCount {
 		t.Fatal(hit, err, calls)
 	}
 	canceled, cancel := context.WithCancel(ctx)

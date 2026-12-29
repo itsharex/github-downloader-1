@@ -40,6 +40,13 @@ func (s *Service) BackgroundAPIRetryAt(id int64) time.Time {
 	return RetryAt(s.budget.take(ctx, apiHost, time.Now()))
 }
 
+// BackgroundGraphRetryAt checks the current account's GraphQL allowance
+// and the same shared service cooldown as the actual release probe.
+func (s *Service) BackgroundGraphRetryAt(id int64) time.Time {
+	ctx := context.WithValue(Background(context.Background()), principalKey{}, id)
+	return RetryAt(s.budget.take(context.WithValue(ctx, graphRequest{}, true), apiHost, time.Now()))
+}
+
 func (s *Service) Quota(id int64) Quota {
 	return s.quota(id, coreResource)
 }
@@ -104,6 +111,20 @@ func (s *Service) Avatar(ctx context.Context, id int64) ([]byte, error) {
 		return nil, errors.New(errMsgAvatarSize)
 	}
 	return data, err
+}
+
+// RepositoryIDRequest allows a single fixed GitHub endpoint for an existing
+// library entry. Never use a redirect target as an authenticated endpoint.
+const RepositoryByIDBase = httpsPrefix + apiHost + "/repositories/"
+
+type repositoryIDRequest struct{}
+
+func RepositoryIDRequest(ctx context.Context, id int64) (context.Context, string) {
+	if id <= unsetID {
+		return ctx, emptyString
+	}
+	endpoint := RepositoryByIDBase + strconv.FormatInt(id, decimalBase)
+	return context.WithValue(FirstHop(ctx), repositoryIDRequest{}, endpoint), endpoint
 }
 
 type subscriptionRequest struct{}
@@ -244,6 +265,8 @@ func (p *AccountTransport) API(ctx context.Context, id int64, endpoint, token st
 			return nil, ErrAccountEndpoint
 		}
 		ctx = context.WithValue(ctx, searchRequest{}, true)
+	} else if !p.registryOnly && ctx.Value(repositoryIDRequest{}) == endpoint {
+		return p.readAPI(ctx, id, endpoint, token, accountJSON, MetadataResponseLimit)
 	} else if !allowedAccountURL(u) && !allowedSubscriptionURL(ctx, u) && (p.registryOnly || !allowedReadme(ctx, u)) {
 		return nil, ErrAccountEndpoint
 	}
@@ -261,6 +284,12 @@ func (p *AccountTransport) readAPI(ctx context.Context, id int64, endpoint, toke
 	data, status, err := p.send(ctx, endpoint, nil, token, accept, int64(limit), h)
 	if err != nil {
 		return nil, err
+	}
+	// GitHub may report throttling inside a successful GraphQL envelope.
+	// Apply the same host and per-account rules as a real 429 across checks.
+	if status == http.StatusOK && requestResource(ctx) == graphResource && graphLimitResponse(data) {
+		p.service.budget.observeResource(id, apiHost, graphResource, &http.Response{StatusCode: http.StatusTooManyRequests, Header: h}, time.Now())
+		return nil, GraphRateLimit(h)
 	}
 	return &http.Response{StatusCode: status, Header: h, Body: io.NopCloser(bytes.NewReader(data))}, nil
 }

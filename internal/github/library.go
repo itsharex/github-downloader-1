@@ -120,6 +120,11 @@ func (c *Client) requestRelease(ctx context.Context, q Query) (Release, error) {
 		if c.pending == nil {
 			c.pending = make(map[string]*releaseCall)
 		}
+		// All waiters need to see a move, including a tracker that joins
+		// a foreground request after the transport has started.
+		if q.Tag == emptyString {
+			ctx = network.FirstHop(ctx)
+		}
 		apiCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
 		call = &releaseCall{done: make(chan struct{}), cancel: cancel}
 		c.pending[key] = call
@@ -289,18 +294,53 @@ func (c *Client) Repository(ctx context.Context, owner, repo string) (Repository
 	return c.RepositoryIfChanged(ctx, owner, repo, Repository{})
 }
 
-func (c *Client) RepositoryIfChanged(ctx context.Context, owner, repo string, previous Repository) (result Repository, returnErr error) {
+func (c *Client) RepositoryIfChanged(ctx context.Context, owner, repo string, previous Repository) (Repository, error) {
+	return c.repositoryIfChanged(ctx, owner, repo, previous, c.account(), unsetID)
+}
+
+// MovedRepository resolves a known ID without following Location. The destination
+// must independently confirm the public ID in the same account generation.
+func (c *Client) MovedRepository(ctx context.Context, id int64) (Repository, error) {
+	if id <= unsetID {
+		return Repository{}, ErrSubscriptionIdentity
+	}
+	ctx, cancel := context.WithTimeout(network.Background(ctx), releaseTimeout)
+	defer cancel()
+	a := c.account()
+	ctx, endpoint := network.RepositoryIDRequest(ctx, id)
+	req, err := apiRequest(ctx, endpoint)
+	if err != nil {
+		return Repository{}, err
+	}
+	res, err := c.rest(req, a)
+	if err != nil {
+		return Repository{}, err
+	}
+	var parent publicRepository
+	if err = errors.Join(decodeAPI(res, &parent), res.Body.Close()); err != nil {
+		return Repository{}, err
+	}
+	owner, name, ok := strings.Cut(parent.FullName, slash)
+	if !parent.public() || parent.ID != id || !ok || !validRepo(owner, name) {
+		return Repository{}, ErrSubscriptionIdentity
+	}
+	if c.AccountGeneration() != a.Generation {
+		return Repository{}, auth.ErrChanged
+	}
+	return c.repositoryIfChanged(ctx, owner, name, Repository{}, a, id)
+}
+
+func (c *Client) repositoryIfChanged(ctx context.Context, owner, repo string, previous Repository, a auth.Snapshot, expectedID int64) (result Repository, returnErr error) {
 	if !validRepo(owner, repo) {
 		return Repository{}, errors.New(errMsgInvalidRepository)
 	}
 	ctx, cancel := context.WithTimeout(network.Background(ctx), releaseTimeout)
 	defer cancel()
 	full := owner + slash + repo
-	req, err := apiRequest(ctx, repositoryAPIBase+full)
+	req, err := apiRequest(network.FirstHop(ctx), repositoryAPIBase+full)
 	if err != nil {
 		return Repository{}, err
 	}
-	a := c.account()
 	conditional := !a.Active && previous.ID > unsetID && strings.EqualFold(full, previous.FullName) && (previous.ETag != emptyString || previous.LastModified != emptyString)
 	if conditional {
 		setValidators(req, previous.ETag, previous.LastModified)
@@ -323,6 +363,9 @@ func (c *Client) RepositoryIfChanged(ctx context.Context, owner, repo string, pr
 	if err := decodeAPI(res, &wire); err != nil {
 		return Repository{}, err
 	}
+	if expectedID != unsetID && (!wire.public() || wire.ID != expectedID || !strings.EqualFold(full, wire.FullName)) {
+		return Repository{}, ErrSubscriptionIdentity
+	}
 	if a.Active && (!wire.public() || c.account().Generation != a.Generation) {
 		c.discardPreview(owner, repo)
 		return Repository{}, errors.New(errMsgInvalidRepositoryMetadata)
@@ -332,7 +375,7 @@ func (c *Client) RepositoryIfChanged(ctx context.Context, owner, repo string, pr
 	if !found || !validRepo(o, n) || r.ID <= unsetID || (r.Stars != nil && *r.Stars < emptyCount) {
 		return Repository{}, errors.New(errMsgInvalidRepositoryMetadata)
 	}
-	if !strings.EqualFold(full, r.FullName) && previous.ID != r.ID {
+	if !strings.EqualFold(full, r.FullName) && (previous.ID != r.ID || !wire.public()) {
 		return Repository{}, errors.New(errMsgUnconfirmedRepositoryTransfer)
 	}
 	r.ETag = res.Header.Get(headerETag)
@@ -388,6 +431,32 @@ func (c *Client) CheckLatest(ctx context.Context, owner, repo string) (string, e
 	if !validRepo(owner, repo) {
 		return emptyString, errors.New(errMsgInvalidRepository)
 	}
+	if err := ctx.Err(); err != nil {
+		return emptyString, err
+	}
+	probes, _ := ctx.Value(releaseProbesKey{}).(*releaseProbes)
+	if probes == nil {
+		return c.probeLatest(ctx, owner, repo)
+	}
+	a := c.account()
+	key := tagProbeKey{client: c, path: previewPath(owner, repo), accountID: a.ID, generation: a.Generation, active: a.Active}
+	probes.mu.Lock()
+	saved, ok := probes.results[key]
+	probes.mu.Unlock()
+	if ok {
+		return saved.tag, saved.err
+	}
+	tag, err := c.probeLatest(ctx, owner, repo)
+	// A rejected web request must not be retried by the subscription pass.
+	if ctx.Err() == nil {
+		probes.mu.Lock()
+		probes.results[key] = tagProbe{tag: tag, err: err}
+		probes.mu.Unlock()
+	}
+	return tag, err
+}
+
+func (c *Client) probeLatest(ctx context.Context, owner, repo string) (string, error) {
 	ctx, cancel := context.WithTimeout(network.FirstHop(network.Background(ctx)), releaseTimeout)
 	defer cancel()
 	endpoint := githubBaseURL + owner + slash + repo + latestReleasePath
@@ -411,15 +480,12 @@ func (c *Client) CheckLatest(ctx context.Context, owner, repo string) (string, e
 					return emptyString, errors.New(errMsgUnexpectedLatestReleaseLocation)
 				}
 				p, same := repositoryPath(target.Path, owner, repo)
+				if !same && (res.StatusCode == http.StatusMovedPermanently || res.StatusCode == http.StatusPermanentRedirect) {
+					return emptyString, network.CheckStatus(res)
+				}
 				tag, ok := strings.CutPrefix(p, releaseTagPath)
 				if !same || !ok || tag == emptyString || strings.ContainsAny(tag, invalidLineChars) {
 					return emptyString, errors.New(errMsgUnexpectedLatestReleaseTag)
-				}
-				if check := currentCheck(ctx); check != nil {
-					p := c.previewFor(owner, repo, previewUnknownID, c.account())
-					c.mu.Lock()
-					p.tagCheck, p.tag = check, tag
-					c.mu.Unlock()
 				}
 				return tag, nil
 			}

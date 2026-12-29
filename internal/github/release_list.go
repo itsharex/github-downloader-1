@@ -64,7 +64,7 @@ func (c *Client) fetchListPage(ctx context.Context, q Query, a auth.Snapshot, pa
 	if !a.Active {
 		setValidators(req, etag, modified)
 	}
-	res, err := c.releaseREST(req, a, q.Owner, q.Repo)
+	res, err := c.releaseREST(req, a, q)
 	if err != nil {
 		return result, metadataFailure(a, err)
 	}

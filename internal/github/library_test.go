@@ -344,6 +344,31 @@ func waitForJoinedRelease(t *testing.T, c *Client, q Query) {
 	t.Fatal(msgForegroundDidNotJoin)
 }
 
+func TestFirstHopWhenForegroundStartsLatest(t *testing.T) {
+	started, finish := make(chan struct{}), make(chan struct{})
+	c := Client{HTTP: doerFunc(func(req *http.Request) (*http.Response, error) {
+		close(started)
+		<-finish
+		if network.IsFirstHop(req.Context()) {
+			return apiResult(http.StatusMovedPermanently, emptyString), nil
+		}
+		return apiResult(http.StatusOK, fixtureBackgroundWaiterCanCancelWithoutStoppingForeground), nil
+	})}
+	q := Query{Owner: anchorTag, Repo: testB}
+	front, bg := make(chan error, signalBuffer), make(chan error, signalBuffer)
+	go func() { _, err := c.Fetch(t.Context(), q); front <- err }()
+	<-started
+	go func() { _, err := c.Latest(t.Context(), q.Owner, q.Repo, false); bg <- err }()
+	waitForJoinedRelease(t, &c, q)
+	close(finish)
+	for _, err := range []error{<-bg, <-front} {
+		var status *network.StatusError
+		if !errors.As(err, &status) || status.Status != http.StatusMovedPermanently {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestJoinedForegroundOnlyRetriesLocalBackgroundLimit(t *testing.T) {
 	for _, tc := range []struct {
 		name      string

@@ -9,7 +9,7 @@
 
 用户可继续匿名查询、下载和管理公开仓库；账号连接为可选增强能力。通过系统浏览器完成 OAuth 授权，提高官方 REST API 额度，并选择性导入本人可见的公开 Star 仓库。也支持输入用户名导入其他用户公开收藏，无需授权。
 
-本期采用单个活动账号、一次性导入及手动再次导入；本地应用库独立于远端 Star 列表。退出、远端 Unstar 或账号变化均不删除本地应用、分类、下载记录或文件。只支持 GitHub.com 公开资源；不请求私有仓库访问、Star/Unstar 写权限、邮箱或组织管理权限。不引入自建服务、遥测、PAT 配置或双向同步。GraphQL 仅用于[应用查询的发行筛选](2026-12-22-project-search.md)。命令行保持现有匿名基线。账号功能未配置时软件仍可正常构建和使用。
+本期采用单个活动账号、一次性导入及手动再次导入；本地应用库独立于远端 Star 列表。退出、远端 Unstar 或账号变化均不删除本地应用、分类、下载记录或文件。只支持 GitHub.com 公开资源；不请求私有仓库访问、Star/Unstar 写权限、邮箱或组织管理权限。不引入自建服务、遥测、PAT 配置或双向同步。GraphQL 仅用于[应用查询的发行筛选](2026-12-22-project-search.md)和[应用库包含预发布版的轻量检查](2026-12-12-application-library.md)。命令行保持现有匿名基线。账号功能未配置时软件仍可正常构建和使用。
 
 ## 2. 选型与协议事实
 
@@ -222,13 +222,13 @@ OAuth 授权码交换、令牌刷新和账号 API 在开启 IP 优选时按域�
 | --- | --- | --- |
 | OAuth 交换/刷新 | POST，https://github.com/login/oauth/access_token | 仅表单凭据；拒绝任何重定向，无自动重试 |
 | 发行筛选 | 仅固定只读 POST，https://api.github.com/graphql | 专用构造器限制仓库、分页与字段，不开放任意查询。沿用账号代次、凭据刷新及作用域校验，独立记录 graphql 额度，拒绝重定向 |
-| 官方认证 REST | GET，https://api.github.com 的明确白名单 | 每请求注入 Bearer；不自动跟随重定向，需支持仓库改名时只允许同源 HTTPS 的明确路径、逐跳校验并共享预算 |
+| 官方认证 REST | GET，https://api.github.com 的明确白名单 | 每请求注入 Bearer；禁止自动跟随重定向。应用库核实迁移时，仅对此次绑定的数字 ID 放行 `/repositories/{id}`，再按规范路径核对公开仓库，沿用当前账号、代次和共享预算 |
 | 桌面应用查询 | 仅 GET，`https://api.github.com/search/repositories` | 匿名不携带凭据，已连接时由受限传输注入 Bearer。固定参数与[搜索网络约束](2026-12-11-network-optimization.md#桌面应用查询)一致，拒绝重定向 |
 | 匿名 REST | 现有公开 API + 用户公开收藏端点 | 永不携带令牌；保持现有缓存和限流策略 |
 | 官方网页、Raw 图标、下载及 CDN | 现有公开资源合同 | 永不携带 OAuth 凭据 |
 | 第三方通道 | 现有批准公开资源合同 | 禁止凭据、Cookie、账号专属 URL 和响应、私有数据 |
 
-认证 REST 白名单至少含 /user、/user/starred、/rate_limit、/search/repositories、现有公开仓库及 releases 查询路径。验证 HTTPS、精确主机（非后缀判断）、端口 443 或默认、无 userinfo/fragment/opaque、请求路径编码、Host 与 URL 一致、受控查询参数。认证路径和匿名/第三方采用独立 client/连接池。已核验账号的只读 REST GET 与固定的发行筛选 GraphQL 查询可在同一账号、同一代理出口内复用 HTTPS 连接。账号 ID 或出口变更、网络路由刷新及服务关闭时丢弃旧池。令牌交换、刷新和登录前身份探测仍使用单次连接。不直接接收 API 返回的任意 URL 为后续认证请求；分页 Link 需验证路径、参数、主体，优先根据已知页号构造后续 URL。禁止通过通用客户端的 cookie jar、自动重定向或用户提供的 header 传播凭据。
+认证 REST 白名单至少含 /user、/user/starred、/rate_limit、/search/repositories、现有公开仓库及 releases 查询路径。验证 HTTPS、精确主机（非后缀判断）、端口 443 或默认、无 userinfo/fragment/opaque、请求路径编码、Host 与 URL 一致、受控查询参数。认证路径和匿名/第三方采用独立 client/连接池。已核验账号的只读 REST GET 与固定的发行筛选和版本检查 GraphQL 查询可在同一账号、同一代理出口内复用 HTTPS 连接。账号 ID 或出口变更、网络路由刷新及服务关闭时丢弃旧池。令牌交换、刷新和登录前身份探测仍使用单次连接。不直接接收 API 返回的任意 URL 为后续认证请求；分页 Link 需验证路径、参数、主体，优先根据已知页号构造后续 URL。禁止通过通用客户端的 cookie jar、自动重定向或用户提供的 header 传播凭据。
 
 对普通 Do、DoIcon、第三方和下载入口增加凭据拒绝/剥离回归测试。日志、诊断、HTTP trace 只保留允许的域名、用途、状态、耗时、分类错误；不得记录认证路径中可能含个人信息的查询、响应正文、Authorization、表单或原始 url.Error。测试使用可注入 DNS/拨号与测试 CA；禁止生产 InsecureSkipVerify。
 

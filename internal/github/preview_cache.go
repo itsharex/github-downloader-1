@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	auth "github.com/lifei6671/github-downloader/internal/auth/github"
@@ -40,8 +41,6 @@ type previewRepository struct {
 	pages            map[int]previewPage
 	assets           map[int64]previewAssets
 	identityCheck    *ReleaseCheck
-	tagCheck         *ReleaseCheck
-	tag              string
 	latestCheck      *ReleaseCheck
 	latest           Release
 	mixedCheck       *ReleaseCheck
@@ -116,7 +115,30 @@ func (check *ReleaseCheck) Context(ctx context.Context) context.Context {
 // WithReleaseCheck scopes live facts to a single library + subscription pass.
 // Preview data from a previous pass can never authorize a download.
 func WithReleaseCheck(ctx context.Context) context.Context {
+	ctx = context.WithValue(ctx, releaseProbesKey{}, &releaseProbes{results: make(map[tagProbeKey]tagProbe), mixed: make(map[mixedProbeKey]Release)})
 	return NewReleaseCheck().Context(ctx)
+}
+
+// Keep lightweight probes only for this serial library + subscription pass. Unlike
+// picker previews they should neither evict details nor disappear after 16
+// repositories. A probe can skip work, never authorize a download.
+type releaseProbesKey struct{}
+type releaseProbes struct {
+	mu      sync.Mutex
+	results map[tagProbeKey]tagProbe
+	mixed   map[mixedProbeKey]Release
+}
+
+type tagProbeKey struct {
+	client     *Client
+	path       string
+	accountID  int64
+	generation uint64
+	active     bool
+}
+type tagProbe struct {
+	tag string
+	err error
 }
 
 // ForRepositoryCheck keeps a parent lookup and its release request in the
@@ -125,7 +147,7 @@ func ForRepositoryCheck(ctx context.Context) context.Context {
 	if check := currentCheck(ctx); check != nil && freshPreview(check.started, releaseCheckTTL-releaseTimeout) {
 		return ctx
 	}
-	return WithReleaseCheck(ctx)
+	return NewReleaseCheck().Context(ctx)
 }
 
 func currentCheck(ctx context.Context) *ReleaseCheck {
@@ -148,24 +170,24 @@ func (c *Client) verifiedParent(ctx context.Context, p *previewRepository) {
 func (c *Client) ProbeSubscriptionHead(ctx context.Context, owner, repo string, id int64, mixed bool) (Release, error) {
 	a := c.account()
 	if check := currentCheck(ctx); check != nil {
-		p := c.previewFor(owner, repo, id, a)
 		c.mu.Lock()
 		var head Release
-		switch {
-		case mixed && p.mixedCheck == check:
-			head = p.mixed
-		case !mixed && p.latestCheck == check:
-			head = p.latest
-		case !mixed && !a.Active && p.tagCheck == check:
-			head.Tag = p.tag
+		p := c.previews[previewPath(owner, repo)]
+		if p != nil && p.matches(id, a) {
+			switch {
+			case mixed && p.mixedCheck == check:
+				head = p.mixed
+			case !mixed && p.latestCheck == check:
+				head = p.latest
+			}
 		}
 		c.mu.Unlock()
 		if head.Tag != emptyString {
 			return head, ctx.Err()
 		}
 	}
-	if mixed || a.Active {
-		return Release{}, nil
+	if mixed {
+		return c.mixedObservation(ctx, owner, repo, id), ctx.Err()
 	}
 	tag, err := c.CheckLatest(ctx, owner, repo)
 	return Release{Tag: tag}, err
@@ -209,6 +231,16 @@ func freshPreview(at time.Time, ttl time.Duration) bool {
 	return age >= previewMinAge && age < ttl
 }
 
+func (p *previewRepository) matches(id int64, a auth.Snapshot) bool {
+	return p.accountID == a.ID && p.generation == a.Generation && p.active == a.Active &&
+		(id == previewUnknownID || p.repositoryID == previewUnknownID || id == p.repositoryID) && freshPreview(p.started, ReleasePreviewTTL)
+}
+
+func newPreview(id int64, a auth.Snapshot) *previewRepository {
+	return &previewRepository{repositoryID: id, accountID: a.ID, generation: a.Generation, active: a.Active, started: time.Now(),
+		pages: make(map[int]previewPage), assets: make(map[int64]previewAssets)}
+}
+
 func (c *Client) previewFor(owner, repo string, id int64, a auth.Snapshot) *previewRepository {
 	path := previewPath(owner, repo)
 	c.mu.Lock()
@@ -216,8 +248,7 @@ func (c *Client) previewFor(owner, repo string, id int64, a auth.Snapshot) *prev
 	if c.previews == nil {
 		c.previews = make(map[string]*previewRepository)
 	}
-	if p := c.previews[path]; p != nil && p.accountID == a.ID && p.generation == a.Generation && p.active == a.Active &&
-		(id == previewUnknownID || p.repositoryID == previewUnknownID || id == p.repositoryID) && freshPreview(p.started, ReleasePreviewTTL) {
+	if p := c.previews[path]; p != nil && p.matches(id, a) {
 		if id != previewUnknownID {
 			p.repositoryID = id
 		}
@@ -232,8 +263,7 @@ func (c *Client) previewFor(owner, repo string, id int64, a auth.Snapshot) *prev
 		}
 		delete(c.previews, oldest)
 	}
-	p := &previewRepository{repositoryID: id, accountID: a.ID, generation: a.Generation, active: a.Active, started: time.Now(),
-		pages: make(map[int]previewPage), assets: make(map[int64]previewAssets)}
+	p := newPreview(id, a)
 	c.previews[path] = p
 	return p
 }
@@ -261,6 +291,27 @@ func (c *Client) discardPreview(owner, repo string) {
 // results. Keep the validators and the last known tracked version for 304s.
 func (c *Client) InvalidateReleasePreview(ctx context.Context, owner, repo string) error {
 	c.discardPreview(owner, repo)
+	return c.expirePreview(ctx, owner, repo)
+}
+
+// RefreshTrackedPreview drops details before a full library lookup without
+// losing the public parent just verified in the same check. Revocations
+// always use InvalidateReleasePreview and discard the parent as well.
+func (c *Client) RefreshTrackedPreview(ctx context.Context, owner, repo string) error {
+	check, a, path := currentCheck(ctx), c.account(), previewPath(owner, repo)
+	c.mu.Lock()
+	p := c.previews[path]
+	delete(c.previews, path)
+	if check != nil && p != nil && p.identityCheck == check && p.matches(previewUnknownID, a) {
+		next := newPreview(p.repositoryID, a)
+		next.started, next.verified, next.identityCheck = p.started, p.verified, check
+		c.previews[path] = next
+	}
+	c.mu.Unlock()
+	return c.expirePreview(ctx, owner, repo)
+}
+
+func (c *Client) expirePreview(ctx context.Context, owner, repo string) error {
 	if c.Store == nil {
 		return nil
 	}

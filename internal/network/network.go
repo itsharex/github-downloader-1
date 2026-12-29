@@ -296,7 +296,7 @@ func (s *Service) connectProbe(ctx context.Context, network, address string, sec
 		ctx, finish = routeDialContext(ctx, request)
 		defer finish()
 	}
-	marketDial := secure && probe == nil && setup == nil && ctx.Value(marketConnectKey{}) != nil
+	marketDial := secure && probe == nil && setup == nil && IsMarketRequest(ctx)
 	var refresh *dnsQuery
 	try := func(ip, route string, more bool) (net.Conn, error) {
 		if request != nil && request.Err() != nil {
@@ -530,7 +530,7 @@ func (s *Service) Do(req *http.Request) (*http.Response, error) {
 	if err := validateRequest(req); err != nil {
 		return nil, err
 	}
-	if req.Context().Value(marketConnectKey{}) != nil && req.URL.Host == githubHost {
+	if IsMarketRequest(req.Context()) && req.URL.Host == githubHost {
 		return s.doMarketWeb(req)
 	}
 	if req.URL.Path == searchPath || strings.EqualFold(req.URL.Hostname(), apiHost) && strings.HasPrefix(req.URL.Path, searchRoot) {
@@ -565,7 +565,7 @@ func (s *Service) do(req *http.Request, probe *endpointProbe) (*http.Response, e
 		defer isolated.CloseIdleConnections()
 		direct = isolated
 	}
-	if req.Context().Value(firstHopKey{}) != nil {
+	if IsFirstHop(req.Context()) {
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	}
 	checkRedirect := client.CheckRedirect

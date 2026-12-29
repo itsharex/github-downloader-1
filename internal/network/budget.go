@@ -53,6 +53,11 @@ func FirstHop(ctx context.Context) context.Context {
 	return context.WithValue(ctx, firstHopKey{}, true)
 }
 
+// IsFirstHop reports whether the caller needs the original redirect response.
+func IsFirstHop(ctx context.Context) bool {
+	return ctx.Value(firstHopKey{}) != nil
+}
+
 var ErrBudget = errors.New(errMsgGitHubRequestDeferredByRateLimit)
 
 // ErrBackgroundBudget marks a local reservation, never a host cooldown.
@@ -67,6 +72,31 @@ type budgetError struct{ until time.Time }
 
 func (e *budgetError) Error() string { return ErrBudget.Error() }
 func (e *budgetError) Unwrap() error { return ErrBudget }
+
+const GraphRateLimited = "RATE_LIMITED"
+
+// Check the error type, since release tags and repository names are user data.
+func graphLimitResponse(data []byte) bool {
+	if !bytes.Contains(data, []byte(GraphRateLimited)) {
+		return false
+	}
+	var reply struct{ Errors []struct{ Type string } }
+	if json.Unmarshal(data, &reply) != nil {
+		return false
+	}
+	for _, issue := range reply.Errors {
+		if issue.Type == GraphRateLimited {
+			return true
+		}
+	}
+	return false
+}
+
+// GraphRateLimit handles GraphQL's HTTP 200 responses with RATE_LIMITED
+// errors using the same retry and reset headers as a transport-level 429.
+func GraphRateLimit(header http.Header) error {
+	return &budgetError{resourceLimitUntil(&http.Response{StatusCode: http.StatusTooManyRequests, Header: header}, time.Now(), graphResource)}
+}
 
 func RetryAt(err error) time.Time {
 	var e *budgetError
