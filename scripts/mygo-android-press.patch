@@ -83,8 +83,7 @@
  		states |= uint16(e.insp.forced(id))
 --- a/ui/touch_test.go
 +++ b/ui/touch_test.go
-@@ -144,4 +144,82 @@
- 	if r := top.Bounds(); r.Y != 30 || r.X != 10 || r.W != 190 {
+@@ -145,3 +145,81 @@
  		t.Errorf("under the insets: %+v", r)
 +	}
 +}
