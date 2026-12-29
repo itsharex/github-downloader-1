@@ -20,22 +20,25 @@ type Workspace struct {
 }
 
 type Preferences struct {
-	PauseSubscriptions         bool
-	Recommendations            bool
-	RestoreWorkspace           bool
-	Workspace                  Workspace
-	Theme, Language, Directory string
-	Mapping, CloseToTray       bool
-	DoHProviders               network.DoHSelection
-	RefreshMinutes, MaxActive  int
-	MaxBytesPerSecond          int64
-	Library                    library.Schedule
-	Relays                     []network.RelayChoice
-	AssetOrder                 network.AssetOrder
+	CompactLibrary, CompactMarket          bool
+	AutoTranslateIntro, AutoTranslateNotes bool
+	Translator                             network.Translator
+	PauseSubscriptions                     bool
+	Recommendations                        bool
+	RestoreWorkspace                       bool
+	Workspace                              Workspace
+	Theme, Language, Directory             string
+	Mapping, CloseToTray                   bool
+	DoHProviders                           network.DoHSelection
+	RefreshMinutes, MaxActive              int
+	MaxBytesPerSecond                      int64
+	Library                                library.Schedule
+	Relays                                 []network.RelayChoice
+	AssetOrder                             network.AssetOrder
 }
 
 func Defaults() Preferences {
-	return Preferences{Recommendations: true, Theme: themeSystem, Language: languageChinese, Mapping: true, RefreshMinutes: DefaultRefreshMinutes, MaxActive: DefaultMaxActive, Library: library.Schedule{Auto: true, CheckHours: DefaultCheckHours, MetadataDays: DefaultMetadataDays}, Relays: network.DefaultRelays(), AssetOrder: network.DefaultAssetOrder()}
+	return Preferences{Translator: network.Microsoft, Recommendations: true, Theme: themeSystem, Language: languageChinese, Mapping: true, RefreshMinutes: DefaultRefreshMinutes, MaxActive: DefaultMaxActive, Library: library.Schedule{Auto: true, CheckHours: DefaultCheckHours, MetadataDays: DefaultMetadataDays}, Relays: network.DefaultRelays(), AssetOrder: network.DefaultAssetOrder()}
 }
 func (p Preferences) valid(mobile bool) bool {
 	if mobile {
@@ -52,6 +55,7 @@ func (p Preferences) valid(mobile bool) bool {
 		return false
 	}
 	return slices.Contains([]string{themeSystem, themeLight, themeDark}, p.Theme) &&
+		(p.Translator == network.Microsoft || p.Translator == network.Google) &&
 		(p.Language == languageChinese || p.Language == languageEnglish) &&
 		(p.Directory == emptyString || filepath.IsAbs(p.Directory)) &&
 		slices.Contains([]int{ManualRefresh, DefaultRefreshMinutes, HourlyRefreshMinutes, SlowRefreshMinutes}, p.RefreshMinutes) &&
@@ -144,11 +148,7 @@ func (a *App) savePreferences(ctx context.Context, p Preferences, mobile *Mobile
 	a.prefs.mu.Lock()
 	p.Relays = slices.Clone(p.Relays)
 	stopMarket := a.prefs.value.Recommendations && !p.Recommendations
-	saved := storedPreferences{Preferences: p, PreviewEnabledAt: a.prefs.value.PreviewEnabledAt}
-	if p.Library.IncludePrereleases && !a.prefs.value.Library.IncludePrereleases {
-		saved.PreviewEnabledAt = time.Now().UTC()
-	}
-	reset := p.Library.IncludePrereleases != a.prefs.value.Library.IncludePrereleases
+	saved, reset := a.preparePreferences(p)
 	var err error
 	if reset || mobile != nil {
 		values := map[string]any{preferencesKey: saved}
@@ -169,11 +169,6 @@ func (a *App) savePreferences(ctx context.Context, p Preferences, mobile *Mobile
 		if mobile != nil && mobile.Fallback {
 			a.Network.SetFallbackEnabled(!a.prefs.baseline)
 		}
-		if stopMarket {
-			for _, cancel := range a.prefs.marketChecks {
-				cancel(ErrMarketDisabled)
-			}
-		}
 	}
 	a.prefs.mu.Unlock()
 	if err != nil {
@@ -185,8 +180,23 @@ func (a *App) savePreferences(ctx context.Context, p Preferences, mobile *Mobile
 	return nil
 }
 
+// Called under prefs.mu for both normal saves and transactional restores.
+func (a *App) preparePreferences(p Preferences) (storedPreferences, bool) {
+	saved := storedPreferences{Preferences: p, PreviewEnabledAt: a.prefs.value.PreviewEnabledAt}
+	reset := p.Library.IncludePrereleases != a.prefs.value.Library.IncludePrereleases
+	if reset && p.Library.IncludePrereleases {
+		saved.PreviewEnabledAt = time.Now().UTC()
+	}
+	return saved, reset
+}
+
 func (a *App) apply(p storedPreferences) {
 	old := a.prefs.value
+	if old.Recommendations && !p.Recommendations {
+		for _, cancel := range a.prefs.marketChecks {
+			cancel(ErrMarketDisabled)
+		}
+	}
 	if old.Library != p.Library || old.Recommendations != p.Recommendations {
 		a.prefs.mobileGeneration++
 	}
@@ -219,6 +229,7 @@ func (a *App) MappingDue() bool {
 func (a *App) RunMaintenance(ctx context.Context, report func(error), runner SubscriptionRunner) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
+	wg.Go(func() { a.runBackups(ctx) })
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	var retry time.Time

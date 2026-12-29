@@ -9,11 +9,15 @@ import (
 )
 
 const (
-	choiceLate  = "older"
-	choiceFail  = "changed"
-	choiceNext  = "next"
-	choiceBatch = "batch"
-	choiceAuto  = "automatic"
+	choiceLate        = "older"
+	choiceFail        = "changed"
+	choiceNext        = "next"
+	choiceBatch       = "batch"
+	choiceAuto        = "automatic"
+	choiceReopen      = "reopen"
+	choiceLegacyRules = `DROP TRIGGER mobile_forget; DROP TABLE mobile_choices;` + sqlMobileChoices
+	choiceSchemaV13   = choiceLegacyRules + `ALTER TABLE library_entries DROP COLUMN restore_pending; PRAGMA user_version=13;`
+	choiceSchemaV14   = choiceLegacyRules + `PRAGMA user_version=14;`
 )
 
 func TestMobileOwnershipAndAtomicGrant(t *testing.T) {
@@ -85,5 +89,57 @@ func TestMobileOwnershipAndAtomicGrant(t *testing.T) {
 	}
 	if !auto || !batch || rule().Learned != emptyString {
 		t.Fatal(tasks, rule())
+	}
+	requireOK(t, db.RemoveEntry(ctx, e.ID))
+	requireOK(t, enqueue(choiceNext, learn))
+	publish(choiceNext, mediaTestVariant)
+	if r := rule(); r.Learned != choiceNext || r.Scope != learn.Learn || r.Authorization != emptyString {
+		t.Fatal(r)
+	}
+	requireOK(t, db.SubscribeMobile(ctx, proofRepoID, rule(), true))
+	requireOK(t, db.RemoveEntry(ctx, e.ID))
+	if rule().Learned != emptyString {
+		t.Fatal(rule())
+	}
+}
+
+func TestMobileChoiceUpgradeKeepsNewerSelectionOnReactivation(t *testing.T) {
+	for _, schema := range []string{choiceSchemaV13, choiceSchemaV14} {
+		checkMobileChoiceUpgrade(t, schema)
+	}
+}
+
+func checkMobileChoiceUpgrade(t *testing.T, schema string) {
+	t.Helper()
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), databaseFilename)
+	db, err := Open(path)
+	requireOK(t, err)
+	id, err := db.AddRepository(ctx, mediaTestRepository, proofRepoID, unsetID, nil)
+	requireOK(t, err)
+	_, err = db.db.ExecContext(ctx, schema)
+	requireOK(t, err)
+	requireOK(t, db.RemoveEntry(ctx, id))
+	for _, task := range []string{choiceReopen, choiceNext} {
+		requireOK(t, db.EnqueueMobile(ctx, task, task, proofRepoID, proofRelease, proofAsset, MobileIntent{Learn: mediaTestAndroid}))
+	}
+	requireOK(t, db.Close())
+	db = openLibrary(t, path)
+	for _, task := range []string{choiceReopen, choiceNext} {
+		h := History{TaskID: task, CompletedAt: time.Now(), ReleaseID: proofRelease, AssetID: proofAsset,
+			TargetOS: mediaTestAndroid, TargetArch: mediaTestABI, TargetVariant: mediaTestVariant, ContentURI: mediaTestContent + task}
+		requireOK(t, db.CompleteMedia(ctx, mediaTestRepository, proofRepoID, h, task))
+	}
+	rules, err := db.MobileRules(ctx)
+	requireOK(t, err)
+	entry := entries(t, db, oneRow)[firstIndex]
+	if entry.ID != id || entry.RestorePending || rules[proofRepoID].Learned != choiceNext {
+		t.Fatal(schema, entry, rules)
+	}
+	requireOK(t, db.SetTracking(ctx, id, false))
+	rules, err = db.MobileRules(ctx)
+	requireOK(t, err)
+	if len(rules) != emptyCount {
+		t.Fatal(rules)
 	}
 }

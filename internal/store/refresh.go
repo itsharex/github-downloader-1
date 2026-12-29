@@ -7,6 +7,11 @@ import (
 	"time"
 )
 
+const TagRefresh = "tag"
+const MixedProbeRefresh = "mixed_release_probe"
+const MixedEditRefresh = "mixed_release_edit"
+const CheckLimited = "check_limited"
+
 // RefreshState belongs to one provider-specific resource, e.g. the latest
 // tag on the website, the latest REST release, or the REST repository.
 type RefreshState struct {

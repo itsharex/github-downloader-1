@@ -19,7 +19,8 @@ const (
 	mediaTestFirst      = "11"
 	mediaTestSecond     = "12"
 	mediaTestDigest     = "local-digest"
-	mediaTestV10        = `DROP TRIGGER mobile_forget; DROP TABLE mobile_choices; DROP TRIGGER mobile_entry;
+	mediaTestV10        = `ALTER TABLE library_entries DROP COLUMN restore_pending;
+ DROP TRIGGER mobile_forget; DROP TABLE mobile_choices; DROP TRIGGER mobile_entry;
  DROP TRIGGER mobile_download;
  DROP TRIGGER mobile_proof;
  DROP TABLE mobile_checks;

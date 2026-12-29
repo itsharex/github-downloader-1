@@ -18,6 +18,14 @@ func (s *Store) SubmissionEntry(ctx context.Context, id, repo int64) (name, cate
 	return
 }
 
+// A previously approved job survives removal from the library. Keep checking
+// both numeric identities and the original path, including on resume.
+func (s *Store) ApprovedHistoryRepository(ctx context.Context, id, repo int64) (string, error) {
+	var name string
+	err := s.db.QueryRowContext(ctx, sqlApprovedHistoryRepository, id, repo).Scan(&name)
+	return name, err
+}
+
 func (s *Store) HistoryRepository(ctx context.Context, id, repo int64) (string, error) {
 	var name string
 	err := s.db.QueryRowContext(ctx, sqlHistoryRepository, id, repo).Scan(&name)
@@ -89,7 +97,8 @@ const (
  AND (j.kind='historical' OR EXISTS(SELECT 1 FROM active_subscriptions s WHERE s.repository_id=j.repository_id AND s.revision=j.revision))`
 	sqlConflictingDestination = `SELECT EXISTS(` + sqlPendingAuthority + `
  AND a.repository_id=? AND a.release_id=? AND a.asset_id=? AND a.job_id<>? AND a.directory<>?)`
-	sqlDueHistoryJobs    = `SELECT job_id FROM subscription_scan_jobs WHERE kind='historical' AND status='waiting' AND retry_at<=? ORDER BY updated_at LIMIT 4`
-	sqlHistoryRepository = "SELECT repo FROM active_library_entries WHERE id=? AND repository_id=? AND repository_id>0"
-	sqlLatestHistoryJob  = sqlJobColumns + `WHERE kind='historical' AND repository_id=? ORDER BY updated_at DESC,rowid DESC LIMIT 1`
+	sqlDueHistoryJobs            = `SELECT job_id FROM subscription_scan_jobs WHERE kind='historical' AND status='waiting' AND retry_at<=? ORDER BY updated_at LIMIT 4`
+	sqlApprovedHistoryRepository = "SELECT repo FROM library_entries WHERE id=? AND repository_id=? AND repository_id>0"
+	sqlHistoryRepository         = "SELECT repo FROM active_library_entries WHERE id=? AND repository_id=? AND repository_id>0"
+	sqlLatestHistoryJob          = sqlJobColumns + `WHERE kind='historical' AND repository_id=? ORDER BY updated_at DESC,rowid DESC LIMIT 1`
 )

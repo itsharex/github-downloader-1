@@ -737,7 +737,7 @@ func TestMobileDetailCache(t *testing.T) {
 	e := MobileEntry{Entry: store.Entry{Repo: checkTestName, RepositoryID: checkTestID}}
 	e.Target = library.AndroidTarget{ABIs: []string{checkTestABI}, API: checkTestAPI}
 	e.ReleaseID, e.AssetID, e.Tag, e.Latest = actionRelease, actionAsset, checkTestTag, checkTestTag
-	for _, age := range []time.Duration{lifetime - time.Minute, lifetime + time.Minute} {
+	for _, age := range []time.Duration{time.Minute, lifetime - time.Minute, lifetime + time.Minute} {
 		a, _, c := openMarketCase(t, marketReader(t))
 		r := live.Release
 		r.FetchedAt = time.Now().Add(-age)
@@ -762,6 +762,9 @@ func TestMobileDetailCache(t *testing.T) {
 				v, err := open(force)
 				mustCatalog(t, err)
 				stale := force || age >= lifetime
+				if v.Release.FreshForUse() != (!stale && age < github.ReleaseCacheTTL) {
+					t.Error(i, age, force, v.Stale, v.Release.FreshForUse())
+				}
 				if !v.Complete || !v.Release.Cached || v.Stale != stale || (calls > before) != stale ||
 					!v.Release.FetchedAt.Equal(r.FetchedAt) || !sameMobileFiles(v.Release.Assets, r.Assets) {
 					t.Fatal(i, age, force, v, calls, before)

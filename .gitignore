@@ -29,6 +29,8 @@ go.work.sum
 # env file
 .env
 /.github-oauth.local.json
+/webdav.local.json
+*.gtbak
 
 # Editor/IDE
 .idea/
@@ -38,6 +40,7 @@ go.work.sum
 .openidea/
 
 # Local build output
+/data/
 /cmd/desktop/registry-snapshot.zip
 build/
 .mygo/

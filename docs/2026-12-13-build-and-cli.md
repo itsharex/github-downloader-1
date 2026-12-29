@@ -110,7 +110,15 @@ go build -o build/github-downloader-cli.exe ./cmd/cli
 
 在仓库根目录执行 `go run ./scripts/release -out build/preview`，使用 [MyGo 官方工具](https://github.com/egoist/mygo/tree/v1.0.0-beta.17/cmd/mygo) 生成 NSIS 安装器、桌面免安装 ZIP、独立 CLI ZIP 和 `SHA256SUMS`。请选择尚不存在的输出目录。该命令仅在本地打包，不上传文件。
 
-推荐使用安装器按当前用户安装。免安装版需将整个目录解压到可写位置，保留 `.mygo-files` 及资源文件。两个版本共用用户配置和下载记录。
+推荐使用安装器按当前用户安装。免安装版需将整个目录解压到可写位置，保留 `.mygo-files` 及资源文件。默认两个版本共用用户配置和下载记录。
+
+### Windows 便携模式
+
+完全退出应用后，在 EXE 同级新建 `data` 文件夹。下次启动时，桌面端和 CLI 分别检查各自的可执行文件目录，忽略快捷方式的起始位置和终端工作目录。CLI 显式指定的 `--data-dir` 优先。同一数据目录仍由一个进程独占。
+
+- 有 `data` 文件夹时使用 `data\state.db`。程序不会自动迁移普通配置。切换目录前先退出程序，迁移时复制整个目录，保留数据库及配套文件。
+- 没有该文件夹或只有同名普通文件时，继续使用 `%APPDATA%\GitHubDownloader`。已选择的便携目录无法打开时，启动报错，原用户配置保持不变。
+- 下载目录和已有任务的文件路径保持原值。系统保存的 GitHub 和代理凭据不随目录迁移。
 
 ## 软件更新
 

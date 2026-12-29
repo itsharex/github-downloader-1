@@ -124,7 +124,8 @@ func (a *App) cachedMobileUpdate(ctx context.Context, e MobileEntry, choice *Cat
 	if !ok || !r.AssetsScanned || !stale && !a.GitHub.MobilePreviewFresh(ctx, owner, repo, r.FetchedAt) || validatedMarketAssets(r) == nil {
 		return MobilePreview{}, false
 	}
-	v := MobilePreview{Release: r, Complete: true, Stale: stale, tag: e.Tag}
+	r.Fallback = stale
+	v := MobilePreview{Release: r, Complete: true, Stale: r.Fallback, tag: e.Tag}
 	if choice != nil {
 		a.catalog.mu.Lock()
 		selected, item, err := a.marketItem(ctx, *choice)
@@ -254,7 +255,6 @@ func (a *App) mobileMetadata(ctx context.Context, owner, repo string, id int64) 
 func (a *App) MobileMarketPreview(ctx context.Context, c CatalogChoice, refresh bool) (MobilePreview, error) {
 	var p CatalogPlan
 	var err error
-	var stale bool
 	if !refresh {
 		p, err = a.cachedMobileMarket(ctx, &c, false)
 		if err != nil {
@@ -269,7 +269,8 @@ func (a *App) MobileMarketPreview(ctx context.Context, c CatalogChoice, refresh 
 				return MobilePreview{}, readErr
 			}
 			if local.ReleaseID != unsetID {
-				p, err, stale = local, nil, true
+				p, err = local, nil
+				p.fallback = true
 			}
 		}
 	}
@@ -290,9 +291,7 @@ func (a *App) MobileMarketPreview(ctx context.Context, c CatalogChoice, refresh 
 			return MobilePreview{}, err
 		}
 	}
-	r := p.release()
-	r.Cached, r.FetchedAt = p.Cached, p.CheckedAt
-	r.RepositoryID, r.PublishedAt, r.Body = p.RepoID, p.PublishedAt, p.ReleaseNotes()
+	r := p.PreviewRelease()
 	if r.Body == emptyString {
 		if current, ok := a.GitHub.CachedRepositoryRelease(ctx, p.Owner, p.Repo, p.RepoID, p.Tag, false); ok && current.ID == p.ReleaseID {
 			r.Body = current.Body
@@ -304,7 +303,7 @@ func (a *App) MobileMarketPreview(ctx context.Context, c CatalogChoice, refresh 
 	for _, f := range p.Files {
 		r.Assets = append(r.Assets, f.Asset)
 	}
-	return MobilePreview{Repository: p.meta, Release: r, plan: &p, Complete: complete, Stale: stale}, err
+	return MobilePreview{Repository: p.meta, Release: r, plan: &p, Complete: complete, Stale: r.Fallback}, err
 }
 
 // Only transient transport failures permit an explicit, official-only URL.
@@ -353,7 +352,8 @@ func (a *App) MobileRepository(ctx context.Context, q github.Query, id int64, re
 			q.AssetURL != emptyString && !slices.ContainsFunc(r.Assets, func(f github.Asset) bool { return f.URL == q.AssetURL }) {
 			return MobilePreview{}, false
 		}
-		return MobilePreview{Repository: meta, Release: r, Complete: true, Stale: stale, tag: q.Tag}, true
+		r.Fallback = stale
+		return MobilePreview{Repository: meta, Release: r, Complete: true, Stale: r.Fallback, tag: q.Tag}, true
 	}
 	if !refresh {
 		if hit, ok := cached(false); ok {

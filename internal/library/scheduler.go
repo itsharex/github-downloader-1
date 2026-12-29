@@ -7,6 +7,7 @@ import (
 	"io"
 	"math/rand/v2"
 	"net"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -57,9 +58,10 @@ func (l *Library) Interrupt() {
 }
 
 type CheckRequest struct {
-	ID       int64
-	Manual   bool
-	AfterAdd *github.ReleaseCheck
+	ID           int64
+	Manual       bool
+	AfterAdd     *github.ReleaseCheck
+	RefreshNotes bool // Tag and GraphQL probes cannot refresh the release body.
 }
 
 // The batch gate owns retry state. Scheduled checks remain due in SQLite.
@@ -211,6 +213,7 @@ func (l *Library) CheckWithSubscriptions(ctx context.Context, policy Schedule, r
 		}
 		return a.Checked.Compare(b.Checked)
 	})
+	mixed := l.mixedChecks(policy)
 	remaining := initialReleaseBatch
 	p := Progress{Total: len(cards)}
 	for index, card := range cards {
@@ -256,7 +259,21 @@ func (l *Library) CheckWithSubscriptions(ctx context.Context, policy Schedule, r
 		if progress != nil {
 			progress(p)
 		}
-		issue, err := l.checkOne(ctx, card, state, current, policy, generation)
+		if mixed != nil && current.AfterAdd == nil && !current.RefreshNotes {
+			mixed.prepare(ctx, cards[index:], states, policy, manual, l.retry.manual, generation)
+		}
+		issue, err := l.checkOne(ctx, card, state, current, policy, generation, mixed)
+		if errors.Is(err, sql.ErrNoRows) {
+			// Identify or MoveRepository can lose an entry during a network
+			// lookup. Only skip a missing entry, not unrelated storage errors.
+			active, checkErr := l.db.HasEntry(ctx, card.ID)
+			if checkErr != nil {
+				return checkErr
+			}
+			if !active {
+				err = ctx.Err()
+			}
+		}
 		if err != nil {
 			switch {
 			case retryableAuthFailure(err):
@@ -294,7 +311,7 @@ func (l *Library) CheckWithSubscriptions(ctx context.Context, policy Schedule, r
 	return nil
 }
 
-// A saved REST limit describes the principal used at the time of the
+// A saved API limit describes the principal used at the time of the
 // failure. Re-evaluate it for the current session, including pre-login rows.
 // Keep LastError until the retry so even a recent manual failure is due.
 func (l *Library) refreshStates(ctx context.Context, id int64) (map[int64]map[string]store.RefreshState, error) {
@@ -303,13 +320,26 @@ func (l *Library) refreshStates(ctx context.Context, id int64) (map[int64]map[st
 		return states, err
 	}
 	retry, ok := l.client.BackgroundAPIRetryAt()
-	if ok {
+	var graphRetry time.Time
+	var graphOK bool
+	if client, supported := l.client.(interface{ BackgroundGraphRetryAt() (time.Time, bool) }); supported {
+		graphRetry, graphOK = client.BackgroundGraphRetryAt()
+	}
+	if ok || graphOK {
 		for _, row := range states {
 			for kind, state := range row {
-				if state.LastError == keyCheckLimited && (kind == repositoryKind || kind == releaseKind || kind == releaseListKind) {
-					state.CooldownUntil, state.NextDueAt = retry, retry
-					row[kind] = state
+				if state.LastError != keyCheckLimited {
+					continue
 				}
+				switch {
+				case graphOK && kind == store.MixedProbeRefresh:
+					state.CooldownUntil, state.NextDueAt = graphRetry, graphRetry
+				case ok && (kind == repositoryKind || kind == releaseKind || kind == releaseListKind):
+					state.CooldownUntil, state.NextDueAt = retry, retry
+				default:
+					continue
+				}
+				row[kind] = state
 			}
 		}
 	}
@@ -332,7 +362,13 @@ func due(now time.Time, state store.RefreshState, last time.Time, period time.Du
 	return last.IsZero() || !now.Before(last.Add(period))
 }
 
-func (l *Library) checkOne(ctx context.Context, c Card, states map[string]store.RefreshState, request CheckRequest, policy Schedule, generation uint64) (CheckIssue, error) {
+func permanentMove(err error) bool {
+	var status *network.StatusError
+	return !errors.Is(err, network.ErrBudget) && errors.As(err, &status) &&
+		(status.Status == http.StatusMovedPermanently || status.Status == http.StatusPermanentRedirect)
+}
+
+func (l *Library) checkOne(ctx context.Context, c Card, states map[string]store.RefreshState, request CheckRequest, policy Schedule, generation uint64, mixed *mixedChecks) (CheckIssue, error) {
 	manual := request.Manual
 	// Removing an application interrupts automatic work, but a manual batch
 	// keeps its original snapshot even when repository metadata is still fresh.
@@ -345,15 +381,6 @@ func (l *Library) checkOne(ctx context.Context, c Card, states map[string]store.
 	owner, name, _ := strings.Cut(c.Repo, slash)
 	// Add just confirmed this repository. Keep that proof for the first release.
 	afterAdd := request.AfterAdd != nil && request.ID == c.ID
-	if manual && !afterAdd {
-		if cache, ok := l.client.(interface {
-			InvalidateReleasePreview(context.Context, string, string) error
-		}); ok {
-			if err := cache.InvalidateReleasePreview(ctx, owner, name); err != nil {
-				return CheckIssue{}, err
-			}
-		}
-	}
 	now := time.Now()
 	result := CheckIssue{Repo: c.Repo}
 	deferred := func(kind string) CheckIssue {
@@ -428,8 +455,73 @@ func (l *Library) checkOne(ctx context.Context, c Card, states map[string]store.
 		l.Notify()
 		return nil
 	}
-	confirmed, merged := false, false
 	period := time.Duration(policy.CheckHours) * time.Hour
+	if request.RefreshNotes && !policy.IncludePrereleases && now.Before(states[tagKind].CooldownUntil) {
+		return deferred(tagKind), nil
+	}
+	var probe github.MixedProbe
+	var probed bool
+	recordMixedEdit := func() error {
+		return l.db.SaveRefresh(ctx, c.ID, store.MixedEditRefresh, store.RefreshState{LastSuccessAt: now})
+	}
+	if mixed != nil {
+		if now.Before(states[store.MixedProbeRefresh].CooldownUntil) {
+			if manual {
+				return deferred(store.MixedProbeRefresh), nil
+			}
+			return result, nil
+		}
+		probe, probed = mixed.results[c.ID]
+		// Persist an edit before REST can replace the comparison baseline.
+		// The subscription may be paused or outside this pass's scan batch.
+		if probe.Edited {
+			if err := recordMixedEdit(); err != nil {
+				return result, err
+			}
+		}
+		if probe.Err != nil {
+			err := run(store.MixedProbeRefresh, period, func() error {
+				if errors.Is(probe.Err, github.ErrSubscriptionIdentity) {
+					return identityChanged()
+				}
+				return probe.Err
+			})
+			return result, err
+		}
+	}
+	confirmed, merged, moved := false, false, false
+	var resolvingMove bool
+	move := func() error {
+		resolvingMove = true
+		ctx = github.ForRepositoryCheck(ctx)
+		r, err := l.client.MovedRepository(ctx, c.RepositoryID)
+		if errors.Is(err, github.ErrSubscriptionIdentity) {
+			return identityChanged()
+		}
+		if err != nil {
+			return err
+		}
+		if generation != l.client.AccountGeneration() {
+			return auth.ErrChanged
+		}
+		if r.ID != c.RepositoryID || strings.EqualFold(r.FullName, c.Repo) {
+			return identityChanged()
+		}
+		if cache != nil {
+			if writeErr = cache.InvalidateRepositoryRelease(ctx, owner, name, c.RepositoryID); writeErr != nil {
+				return writeErr
+			}
+		}
+		writeErr = l.db.MoveRepository(ctx, c.Entry, r.FullName, r)
+		if writeErr != nil {
+			return writeErr
+		}
+		c.Repo, c.Metadata = r.FullName, r
+		owner, name, _ = strings.Cut(r.FullName, slash)
+		result.Repo = c.Repo
+		confirmed, moved = true, true
+		return nil
+	}
 	metaPeriod := time.Duration(policy.MetadataDays) * hoursPerDay * time.Hour
 	metaState := states[repositoryKind]
 	// Imports can carry a recent timestamp without a complete repository.
@@ -440,16 +532,31 @@ func (l *Library) checkOne(ctx context.Context, c Card, states map[string]store.
 		// Keep the first release batch for imported stars within its budget.
 		repair = !c.Checked.IsZero() && due(now, states[policy.releaseKind()], c.Checked, period, false)
 	}
-	recheck := manual && request.ID != unsetID
-	if !afterAdd && due(now, metaState, c.Metadata.FetchedAt, metaPeriod, recheck || repair) {
+	// A tag can only confirm an existing stable result. A signed-in check
+	// must establish an identity-bound release before relying on a public tag.
+	signedIn := l.client.Authenticated()
+	direct := policy.IncludePrereleases || c.Latest.LegacyOrder || c.SharedPath ||
+		signedIn && (c.RepositoryID == unsetID || c.Latest.RepositoryID != c.RepositoryID || c.Latest.ID == unsetID)
+	full := fullReviewPeriod
+	pending := c.Candidate != emptyString
+	needFull := due(now, states[releaseKind], c.Latest.FetchedAt, full, request.RefreshNotes) || c.Latest.Tag == emptyString && !now.Before(states[releaseKind].CooldownUntil)
+	recheck := manual && request.ID != unsetID && !probed && (direct || needFull || pending) &&
+		!now.Before(states[policy.releaseKind()].CooldownUntil)
+	if !afterAdd && due(now, metaState, c.Metadata.FetchedAt, metaPeriod, recheck || repair || probe.Moved) {
 		ctx = github.ForRepositoryCheck(ctx)
 		err := run(repositoryKind, metaPeriod, func() error {
+			if probe.Moved {
+				return move()
+			}
 			previous := c.Metadata
 			if incomplete {
 				// A 304 cannot supply missing fields.
 				previous.ETag, previous.LastModified = emptyString, emptyString
 			}
 			r, err := l.client.RepositoryIfChanged(ctx, owner, name, previous)
+			if c.RepositoryID > unsetID && (permanentMove(err) || err == nil && r.ID == c.RepositoryID && !strings.EqualFold(c.Repo, r.FullName)) {
+				return move()
+			}
 			if err != nil {
 				return err
 			}
@@ -480,16 +587,12 @@ func (l *Library) checkOne(ctx context.Context, c Card, states map[string]store.
 			writeErr = l.db.Put(ctx, store.RepositoryMetadataKey(id), r)
 			return writeErr
 		})
-		if errors.Is(err, sql.ErrNoRows) {
-			// Identify no longer found an active entry from the batch snapshot.
-			return result, ctx.Err()
-		}
 		if err != nil {
 			return result, err
 		}
 	}
 
-	if merged {
+	if merged || resolvingMove && !moved {
 		return result, nil
 	}
 	if manual && result.Reason == emptyString && now.Before(states[repositoryKind].CooldownUntil) {
@@ -504,9 +607,21 @@ func (l *Library) checkOne(ctx context.Context, c Card, states map[string]store.
 		return result, nil
 	}
 	// Authenticated release reads would retry the same failed parent lookup.
-	signedIn := l.client.Authenticated()
 	if signedIn && (result.Reason == keyRefreshFailed || now.Before(metaState.CooldownUntil)) {
 		return result, nil
+	}
+	if moved {
+		direct = true
+	}
+	if probe.Unchanged && !moved && !merged && c.RepositoryID == c.Latest.RepositoryID && strings.EqualFold(owner+slash+name, c.Repo) && time.Now().Before(c.Latest.FetchedAt.Add(fullReviewPeriod)) {
+		err := run(store.MixedProbeRefresh, period, func() error {
+			e := mixed.client.ConfirmMixedProbe(ctx, generation, c.Latest)
+			if errors.Is(e, github.ErrSubscriptionIdentity) {
+				return identityChanged()
+			}
+			return e
+		})
+		return result, err
 	}
 	// Latest must still make a live request for the tracker and subscriptions.
 	// A previous card ID alone is not proof of the response's owner.
@@ -514,9 +629,29 @@ func (l *Library) checkOne(ctx context.Context, c Card, states map[string]store.
 		// Fresh metadata can skip the parent step in a long batch. Keep the
 		// authenticated lookup and its identity comparison in one live check.
 		ctx = github.ForRepositoryCheck(ctx)
+		// Leave details and picker pages alone for unchanged or failed probes.
+		if cache != nil && (manual && !afterAdd || pending || probed) {
+			if writeErr = cache.RefreshTrackedPreview(ctx, owner, name); writeErr != nil {
+				return github.Release{}, writeErr
+			}
+		}
 		r, err := l.client.Latest(ctx, owner, name, policy.IncludePrereleases)
+		if !moved && c.RepositoryID > unsetID && permanentMove(err) {
+			if err = move(); err != nil {
+				return github.Release{}, err
+			}
+			r, err = l.client.Latest(ctx, owner, name, policy.IncludePrereleases)
+		}
+		if err == nil && policy.IncludePrereleases && !probe.Edited && r.EditedSince(c.Latest) {
+			if writeErr = recordMixedEdit(); writeErr != nil {
+				return github.Release{}, writeErr
+			}
+		}
 		if cache == nil || c.RepositoryID == unsetID {
 			return r, err
+		}
+		if errors.Is(err, github.ErrSubscriptionIdentity) {
+			return github.Release{}, identityChanged()
 		}
 		id := cache.ConfirmedRepositoryID(ctx, owner, name)
 		if id != unsetID && id != c.RepositoryID {
@@ -531,12 +666,11 @@ func (l *Library) checkOne(ctx context.Context, c Card, states map[string]store.
 		writeErr = cache.SaveRepositoryRelease(ctx, id, r, emptyString, policy.IncludePrereleases)
 		return r, writeErr
 	}
-	// A signed-in check confirms the release directly through REST. Only
-	// anonymous stable checks need the lightweight webpage probe below.
-	if policy.IncludePrereleases || signedIn {
+	if direct {
 		kind := policy.releaseKind()
 		state := states[kind]
-		if due(now, state, c.Checked, period, manual) || (c.Latest.LegacyOrder || c.Latest.Tag == emptyString || c.Candidate != emptyString) && !now.Before(state.CooldownUntil) {
+		weekly := policy.IncludePrereleases && !c.Latest.FetchedAt.IsZero() && !now.Before(c.Latest.FetchedAt.Add(fullReviewPeriod))
+		if due(now, state, c.Checked, period, manual) || (moved || weekly || probed || policy.IncludePrereleases && mixedRetryDue(c, states, now) || c.Latest.LegacyOrder || c.Latest.Tag == emptyString || c.Candidate != emptyString) && !now.Before(state.CooldownUntil) {
 			err := run(kind, period, func() error {
 				_, err := latest()
 				return err
@@ -548,26 +682,37 @@ func (l *Library) checkOne(ctx context.Context, c Card, states map[string]store.
 		}
 		return result, nil
 	}
-	full := fullCheckDays * hoursPerDay * time.Hour
-	pending := c.Candidate != emptyString
-	needFull := due(now, states[releaseKind], c.Latest.FetchedAt, full, false) || c.Latest.Tag == emptyString && !now.Before(states[releaseKind].CooldownUntil)
 	checkTag := due(now, states[tagKind], c.Checked, period, manual)
 	if !needFull && checkTag && !pending && c.Latest.Tag != emptyString && !now.Before(states[releaseKind].CooldownUntil) {
-		err := run(tagKind, period, func() error {
-			tag, err := l.client.CheckLatest(ctx, owner, name)
-			// Only a failed connection permits one manual confirmation through
-			// the shared, conditional and budgeted official API client.
-			if err != nil {
-				if !manual || ctx.Err() != nil || !tagTransportFailure(err) {
+		tag, probeErr := l.client.CheckLatest(ctx, owner, name)
+		if c.RepositoryID > unsetID && permanentMove(probeErr) {
+			err := run(releaseKind, full, func() error {
+				if err := move(); err != nil {
 					return err
 				}
-				release, fetchErr := latest()
-				if fetchErr != nil {
-					return fetchErr
-				}
-				tag = release.Tag
-			} else {
-				pending = tag != c.Latest.Tag
+				_, err := latest()
+				return err
+			})
+			return result, err
+		}
+		if manual && ctx.Err() == nil && tagTransportFailure(probeErr) {
+			if generation != l.client.AccountGeneration() {
+				return result, auth.ErrChanged
+			}
+			// Only REST quota follows the account. Keep other failures on
+			// the tag check so subscriptions cannot repeat the failed lookup.
+			release, fetchErr := latest()
+			if errors.Is(fetchErr, network.ErrBudget) {
+				err := run(releaseKind, full, func() error { return fetchErr })
+				return result, err
+			}
+			tag, probeErr = release.Tag, fetchErr
+		} else if probeErr == nil {
+			pending = tag != c.Latest.Tag
+		}
+		err := run(tagKind, period, func() error {
+			if probeErr != nil {
+				return probeErr
 			}
 			writeErr = l.db.Put(ctx, key(candidateTagKey, c.ID), tag)
 			return writeErr
@@ -605,5 +750,6 @@ func tagTransportFailure(err error) bool {
 const (
 	firstFailure      = 1
 	fullCheckDays     = 7
+	fullReviewPeriod  = fullCheckDays * hoursPerDay * time.Hour
 	initialReleaseKey = "initial_release"
 )

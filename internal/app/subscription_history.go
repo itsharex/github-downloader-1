@@ -261,6 +261,21 @@ func (b *HistoryBatch) readAssets(ctx context.Context, src *github.SubscriptionS
 	return false, nil
 }
 
+// An approved history batch binds the paths shown in its preview. A
+// transfer requires a new preview even if the repository ID was preserved.
+func (a *App) verifyHistoryPath(ctx context.Context, b HistoryBatch) error {
+	lookup := a.Store.HistoryRepository
+	switch b.Status {
+	case HistoryWaiting, HistoryPaused, HistoryConflict:
+		lookup = a.Store.ApprovedHistoryRepository
+	}
+	repo, err := lookup(ctx, b.EntryID, b.RepositoryID)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && repo != b.Repo {
+		return github.ErrSubscriptionIdentity
+	}
+	return err
+}
+
 func (a *App) PreviewHistory(ctx context.Context, id string) (HistoryBatch, error) {
 	// The per-round deadline stops network reads. Local checkpoints still
 	// follow the caller's lifetime, including explicit cancellation.
@@ -272,6 +287,9 @@ func (a *App) PreviewHistory(ctx context.Context, id string) (HistoryBatch, erro
 	}
 	if b.Status != HistoryPreview {
 		return b, store.ErrStaleSubscription
+	}
+	if err := a.verifyHistoryPath(ctx, b); err != nil {
+		return b, err
 	}
 	owner, name, _ := strings.Cut(b.Repo, slash)
 	src, err := a.GitHub.HistoryPreviewSource(scanCtx, owner, name, b.RepositoryID)

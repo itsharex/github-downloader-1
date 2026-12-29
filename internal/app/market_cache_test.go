@@ -1000,8 +1000,17 @@ func TestMarketReleasePolicy(t *testing.T) {
 		if plan.ReleaseNotes() != r.Body || hit.ReleaseNotes() != r.Body {
 			t.Fatal(plan.ReleaseNotes(), hit.ReleaseNotes(), r.Body)
 		}
-		if !hit.Cached || hit.seal != plan.seal {
+		if !hit.Cached || hit.seal != plan.seal || !hit.PreviewRelease().FreshForUse() {
 			t.Fatal(hit)
+		}
+		a.GitHub.HTTP = fakeAPI(func(*http.Request) (*http.Response, error) {
+			return nil, context.DeadlineExceeded
+		})
+		retained, err := a.PreviewCatalogDownload(ctx, c)
+		notes := retained.PreviewRelease()
+		if !errors.Is(err, context.DeadlineExceeded) || !notes.Cached || notes.Body != r.Body ||
+			!notes.FetchedAt.Equal(hit.CheckedAt) || notes.FreshForUse() || retained.seal != plan.seal {
+			t.Fatal(notes, err)
 		}
 		a.GitHub.HTTP = fakeAPI(func(req *http.Request) (*http.Response, error) {
 			if strings.HasSuffix(req.URL.Path, catalogTestRepo) {

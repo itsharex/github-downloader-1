@@ -19,6 +19,16 @@ const (
  WHEN NEW.tracking<>OLD.tracking OR NEW.removed_at<>OLD.removed_at OR NEW.repository_id<>OLD.repository_id OR NEW.repo<>OLD.repo BEGIN
  DELETE FROM mobile_choices WHERE repo_id=OLD.repository_id;
  END;`
+	// Removal already revoked the old rule. Reopening the same repository
+	// must keep the explicit selection made after removal, including a newer
+	// pending selection when an earlier download finishes first.
+	sqlMobileReactivate = `DROP TRIGGER mobile_forget;
+ CREATE TRIGGER mobile_forget AFTER UPDATE OF tracking,removed_at,repository_id,repo ON library_entries
+ WHEN NEW.repository_id<>OLD.repository_id OR NEW.repo<>OLD.repo
+ OR ((NEW.tracking<>OLD.tracking OR NEW.removed_at<>OLD.removed_at)
+     AND NOT (OLD.removed_at<>-9223372036854775808 AND NEW.removed_at=-9223372036854775808)) BEGIN
+ DELETE FROM mobile_choices WHERE repo_id=OLD.repository_id;
+ END;`
 	sqlMobileLearn = `INSERT INTO mobile_choices(repo_id,pending,pending_scope) VALUES(?,?,?)
  ON CONFLICT(repo_id) DO UPDATE SET pending=excluded.pending,pending_scope=excluded.pending_scope`
 	sqlMobilePublish = `UPDATE mobile_choices SET learned=pending,scope=pending_scope,variant=?1,arch=?2,pending='',pending_scope='',

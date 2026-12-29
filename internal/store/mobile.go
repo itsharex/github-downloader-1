@@ -25,9 +25,11 @@ END;`
  SELECT id,? FROM active_library_entries WHERE id=? AND repository_id=? AND added_at=? AND repo=? AND tracking=1
  AND (SELECT count(*) FROM download_history WHERE entry_id=?)=?
  ON CONFLICT(entry_id) DO UPDATE SET ticket=excluded.ticket`
-	sqlMobileEnd  = `UPDATE mobile_checks SET result=?,ticket='' WHERE entry_id=? AND ticket=? AND ticket<>''`
-	sqlMobileList = `SELECT entry_id,result FROM mobile_checks WHERE length(result)>0`
-	sqlProveEntry = `UPDATE library_entries SET repository_id=?1 WHERE id=?2 AND added_at=?3 AND repo=?4 AND removed_at=?5 AND repository_id IN (0,?1)
+	sqlMobileEnd     = `UPDATE mobile_checks SET result=?,ticket='' WHERE entry_id=? AND ticket=? AND ticket<>''`
+	sqlMobileCancel  = `UPDATE mobile_checks SET ticket='' WHERE entry_id=? AND ticket=? AND ticket<>''`
+	sqlMobileRecover = `UPDATE mobile_checks SET ticket='' WHERE ticket<>''`
+	sqlMobileList    = `SELECT entry_id,result FROM mobile_checks WHERE length(result)>0`
+	sqlProveEntry    = `UPDATE library_entries SET repository_id=?1 WHERE id=?2 AND added_at=?3 AND repo=?4 AND removed_at=?5 AND repository_id IN (0,?1)
  AND NOT EXISTS(SELECT 1 FROM library_entries WHERE id<>?2 AND (repository_id=?1 OR repo=?4 AND repository_id>0))`
 	sqlProveFile = `UPDATE download_history SET release_id=?,asset_id=?,tag=?,prerelease=?,updated_at=?,target_os=?,target_arch=?,target_variant=?
  WHERE entry_id=? AND task_id=? AND asset_id=0 AND release_id=0 AND tag='' AND original_url=? AND size=? AND final_sha256=? AND content_uri=? AND original_name=?`
@@ -53,6 +55,20 @@ func (s *Store) BeginMobileCheck(ctx context.Context, e Entry) (string, error) {
 func (s *Store) FinishMobileCheck(ctx context.Context, id int64, ticket string, result []byte) error {
 	return mobileWrite(s.db.ExecContext(ctx, sqlMobileEnd, result, id, ticket))
 }
+
+// Cancellation preserves the last result. A newer owner or a removed entry
+// makes cleanup a no-op.
+func (s *Store) CancelMobileCheck(ctx context.Context, id int64, ticket string) error {
+	_, err := s.db.ExecContext(ctx, sqlMobileCancel, id, ticket)
+	return err
+}
+
+// RecoverMobileChecks runs only at mobile app startup, before any checks run.
+func (s *Store) RecoverMobileChecks(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, sqlMobileRecover)
+	return err
+}
+
 func (s *Store) MobileChecks(ctx context.Context) (map[int64][]byte, error) {
 	rows, err := s.db.QueryContext(ctx, sqlMobileList)
 	if err != nil {

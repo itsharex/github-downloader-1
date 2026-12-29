@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 
 	auth "github.com/lifei6671/github-downloader/internal/auth/github"
@@ -22,12 +23,14 @@ import (
 
 type App struct {
 	mobile        bool
+	backup        backupManager
 	proxy         proxyState
 	catalog       catalogSync
 	search        projectSearchCache
 	recentMu      sync.Mutex
 	Account       *auth.Service
 	dataDir       string
+	portable      bool
 	scanSession   string
 	logMu         sync.Mutex
 	Library       *library.Library
@@ -53,6 +56,36 @@ func Open(ctx context.Context, dataDir string, systemDNS bool) (*App, error) {
 	return openApp(ctx, dataDir, databaseFilename, systemDNS, false)
 }
 
+// PortableDirectory is also used for desktop framework state. Explicit CLI
+// directories are independent of the Windows portable mode.
+func (a *App) PortableDirectory() string {
+	if a.portable {
+		return a.dataDir
+	}
+	return emptyString
+}
+
+// Only an existing directory beside the executable opts in. Never create it
+// on a normal launch or silently switch profiles after an access failure.
+func windowsPortableDirectory() (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return emptyString, err
+	}
+	dir := filepath.Join(filepath.Dir(exe), portableDirName)
+	info, err := os.Stat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return emptyString, nil
+	}
+	if err != nil {
+		return emptyString, err
+	}
+	if !info.IsDir() {
+		return emptyString, nil
+	}
+	return dir, nil
+}
+
 // OpenMobile shares the prototype database with the job controller. Android
 // commits history together with publication and must not run desktop path reconciliation.
 func OpenMobile(ctx context.Context, dataDir, filename string) (*App, error) {
@@ -60,6 +93,14 @@ func OpenMobile(ctx context.Context, dataDir, filename string) (*App, error) {
 }
 
 func openApp(ctx context.Context, dataDir, filename string, systemDNS, mobile bool) (*App, error) {
+	var portable bool
+	if dataDir == emptyString && !mobile && runtime.GOOS == systemWindows {
+		dir, err := windowsPortableDirectory()
+		if err != nil {
+			return nil, err
+		}
+		dataDir, portable = dir, dir != emptyString
+	}
 	if dataDir == emptyString {
 		dir, err := os.UserConfigDir()
 		if err != nil {
@@ -93,7 +134,7 @@ func openApp(ctx context.Context, dataDir, filename string, systemDNS, mobile bo
 		return nil, errors.Join(err, db.Close())
 	}
 	client := &github.Client{HTTP: net, Store: db}
-	a := &App{mobile: mobile, dataDir: dataDir, scanSession: rand.Text(), Store: db, Hosts: hosts, Network: net, GitHub: client, Downloads: engine,
+	a := &App{mobile: mobile, dataDir: dataDir, portable: portable, scanSession: rand.Text(), Store: db, Hosts: hosts, Network: net, GitHub: client, Downloads: engine,
 		Library: library.New(db, client, library.NewIcons(db, net, dataDir)), wake: make(chan struct{}, signalBuffer)}
 	a.Introductions = readme.New(dataDir, client, net)
 	engine.RouteLog = a.recordRoute
@@ -112,7 +153,13 @@ func openApp(ctx context.Context, dataDir, filename string, systemDNS, mobile bo
 		return nil, errors.Join(err, a.Close())
 	}
 	if mobile {
+		if err := db.RecoverMobileChecks(ctx); err != nil {
+			return nil, errors.Join(err, a.Close())
+		}
 		return a, nil
+	}
+	if err := a.loadBackup(ctx); err != nil {
+		return nil, errors.Join(err, a.Close())
 	}
 	if err := a.loadProxy(ctx); err != nil {
 		return nil, errors.Join(err, a.Close())

@@ -10,14 +10,32 @@ import (
 	"unicode"
 )
 
+// These values are stored in the subscription's JSON configuration.
+type SubscriptionChannel string
+
+const (
+	ChannelAll    SubscriptionChannel = "all"
+	ChannelGlobal SubscriptionChannel = "global"
+	ChannelStable SubscriptionChannel = "stable"
+)
+
 type SubscriptionEntry struct {
-	ID, RepositoryID int64
-	Repo             string
+	IncludePrereleases bool
+	ID, RepositoryID   int64
+	Repo               string
 }
 
-func (s *Store) SubscriptionEntries(ctx context.Context, id int64, manual bool, now time.Time) ([]SubscriptionEntry, error) {
+func (s *Store) SubscriptionEntries(ctx context.Context, id int64, manual bool, now time.Time, globalMixed bool, graphRetry *time.Time) ([]SubscriptionEntry, error) {
 	query := sqlSubscriptionEntries
-	args := []any{manual, now.UnixNano()}
+	var retry any
+	if graphRetry != nil {
+		retry = timestamp(*graphRetry)
+	}
+	globalProbe := TagRefresh
+	if globalMixed {
+		globalProbe = MixedProbeRefresh
+	}
+	args := []any{manual, now.UnixNano(), retry, globalProbe}
 	if id != unsetID {
 		query = sqlSubscriptionEntry
 		args = append(args, id)
@@ -33,7 +51,7 @@ func (s *Store) SubscriptionEntries(ctx context.Context, id int64, manual bool, 
 	var list []SubscriptionEntry
 	for rows.Next() {
 		var item SubscriptionEntry
-		if err = rows.Scan(&item.ID, &item.RepositoryID, &item.Repo); err != nil {
+		if err = rows.Scan(&item.ID, &item.RepositoryID, &item.Repo, &item.IncludePrereleases); err != nil {
 			return nil, err
 		}
 		list = append(list, item)
@@ -274,10 +292,26 @@ const (
 	sqlScanJob           = sqlJobColumns + `WHERE job_id=?`
 	sqlSubscriptionAsset = `SELECT state,task_id,accepted_fingerprint,resource FROM subscription_assets
 	WHERE repository_id=? AND release_id=? AND asset_id=?`
-	sqlDueSubscriptions = `SELECT s.id,s.repository_id,s.repo
-	FROM active_subscriptions s
+	// Manual scans bypass the recurring schedule, not service cooldowns.
+	// For saved GraphQL quota failures prefer the current principal's budget,
+	// even if the previous principal's limit has already expired.
+	sqlDueSubscriptions = `WITH candidates AS (
+		SELECT s.id,s.repository_id,s.repo,s.revision,
+			CASE json_extract(CAST(cfg.config AS TEXT),'$.Channel')
+				WHEN '` + string(ChannelStable) + `' THEN '` + TagRefresh + `'
+				WHEN '` + string(ChannelAll) + `' THEN '` + MixedProbeRefresh + `'
+				ELSE ?4 END AS probe
+		FROM active_subscriptions s
+		JOIN release_subscriptions cfg ON cfg.entry_id=s.id AND cfg.repository_id=s.repository_id
+	)
+	SELECT s.id,s.repository_id,s.repo,s.probe='` + MixedProbeRefresh + `'
+	FROM candidates s
 	LEFT JOIN subscription_scan_jobs j ON j.repository_id=s.repository_id AND j.kind='recurring'
-	WHERE (? OR j.job_id IS NULL OR j.retry_at<=? OR j.revision<>s.revision) `
+	WHERE (?1 OR j.job_id IS NULL OR j.retry_at<=?2 OR j.revision<>s.revision)
+	AND NOT EXISTS (SELECT 1 FROM refresh_state r
+		WHERE r.entry_id=s.id AND r.kind=s.probe
+		AND CASE WHEN r.kind='` + MixedProbeRefresh + `' AND r.last_error='` + CheckLimited + `'
+			THEN COALESCE(?3,r.cooldown_until) ELSE r.cooldown_until END > ?2) `
 	sqlSubscriptionEntries = sqlDueSubscriptions + `ORDER BY COALESCE(j.updated_at,0),s.id`
 	sqlSubscriptionBatch   = sqlSubscriptionEntries + ` LIMIT ?`
 	sqlSubscriptionEntry   = sqlDueSubscriptions + `AND s.id=?`

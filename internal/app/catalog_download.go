@@ -72,6 +72,7 @@ type CatalogPlan struct {
 	// Display-only. Rechecking the same files does not change the plan seal.
 	CheckedAt    time.Time `json:"-"`
 	Cached       bool      `json:"-"`
+	fallback     bool
 	seal         string
 	market       bool
 	meta         github.Repository
@@ -221,6 +222,14 @@ func (p CatalogPlan) Repository() github.Repository { return p.meta }
 // ReleaseNotes returns the available public changelog without fetching history.
 func (p CatalogPlan) ReleaseNotes() string { return p.releaseNotes }
 
+// PreviewRelease keeps the changelog and its freshness together for both clients.
+func (p CatalogPlan) PreviewRelease() github.Release {
+	r := p.release()
+	r.RepositoryID, r.PublishedAt, r.Body = p.RepoID, p.PublishedAt, p.releaseNotes
+	r.Cached, r.FetchedAt, r.Fallback = p.Cached, p.CheckedAt, p.fallback
+	return r
+}
+
 func (p CatalogPlan) fingerprint() string {
 	raw, _ := json.Marshal(p)
 	return catalog.Digest(raw)
@@ -249,6 +258,7 @@ func (a *App) previewCatalogDownload(ctx context.Context, c CatalogChoice, cache
 			// Returning the error alongside the plan keeps the failure visible.
 			plan, readErr := a.localMarketDownload(ctx, c, true)
 			if readErr == nil {
+				plan.fallback = true
 				return plan, err
 			}
 			return CatalogPlan{}, &CatalogRefreshError{Cause: err, local: readErr}

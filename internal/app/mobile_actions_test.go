@@ -1,9 +1,11 @@
 package app
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"testing"
 	"time"
 
@@ -93,7 +95,7 @@ func learnMobileSubscription(t *testing.T, a *App, target library.AndroidTarget)
 	features := assetmatch.ParseFeatures(checkTestAPK, actionPrior)
 	h := store.History{ReleaseID: singleItem, AssetID: singleItem, TaskID: actionTask, Tag: actionPrior, TargetOS: features.OS, TargetArch: features.Arch, TargetVariant: features.Template, OriginalName: checkTestAPK, ContentURI: actionURI, CompletedAt: time.Now()}
 	mustCatalog(t, a.Store.EnqueueMobile(ctx, actionTask, h, checkTestID, h.ReleaseID, h.AssetID, store.MobileIntent{Learn: MobileScope(target)}))
-	mustCatalog(t, a.Store.CompleteMedia(ctx, checkTestName, checkTestID, h, h))
+	mustCatalog(t, a.Store.CompleteMedia(ctx, checkTestName, checkTestID, h, downloader.Task{ID: actionTask, State: downloader.StateCompleted}))
 }
 
 func TestMobileSubscriptionRefreshAndQueue(t *testing.T) {
@@ -172,6 +174,61 @@ func TestMobileSubscriptionRefreshAndQueue(t *testing.T) {
 			t.Fatal(tasks)
 		}
 	}
+}
+
+func TestMobileCanceledCheckKeepsBatchEligible(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	a, err := OpenMobile(ctx, dir, mobileDB)
+	mustCatalog(t, err)
+	defer func() {
+		if a != nil {
+			a.Close()
+		}
+	}()
+	target := library.AndroidTarget{API: checkTestAPI, ABIs: []string{checkTestABI}}
+	learnMobileSubscription(t, a, target)
+	a.GitHub.HTTP = &mobileFixture{versions: singleItem}
+	rows, err := a.MobileLibrary(ctx, target)
+	mustCatalog(t, err)
+	row := rows[firstIndex]
+	mustCatalog(t, a.CheckMobile(ctx, target, row.ID, true))
+	checks, err := a.Store.MobileChecks(ctx)
+	mustCatalog(t, err)
+	intent := store.MobileIntent{Rule: row.Rule, Check: checks[row.ID]}
+	enqueue := func() error {
+		task := downloader.Task{ID: newerTag, State: downloader.StateQueued}
+		return a.Store.EnqueueMobile(ctx, task.ID, task, row.RepositoryID, actionRelease, actionAsset, intent)
+	}
+	for _, cancelRequest := range []bool{true, false} {
+		work, cancel := context.WithCancel(ctx)
+		a.GitHub.HTTP = fakeAPI(func(*http.Request) (*http.Response, error) {
+			if cancelRequest {
+				cancel()
+			} else {
+				a.catalog.changes.Add(singleItem)
+			}
+			return nil, context.Canceled
+		})
+		err = a.CheckMobile(work, target, row.ID, true)
+		cancel()
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		if err = enqueue(); err != nil {
+			t.Error(cancelRequest, err)
+		}
+	}
+	// The previous process stopped after claiming an attempt.
+	_, err = a.Store.BeginMobileCheck(ctx, row.Entry)
+	mustCatalog(t, err)
+	if err = enqueue(); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal(err)
+	}
+	mustCatalog(t, a.Close())
+	a, err = OpenMobile(ctx, dir, mobileDB)
+	mustCatalog(t, err)
+	mustCatalog(t, enqueue())
 }
 
 func TestMobileBatchRequiresSameCheckAndNoPriorTask(t *testing.T) {

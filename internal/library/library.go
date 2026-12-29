@@ -26,6 +26,7 @@ type Client interface {
 	AccountGeneration() uint64
 	BackgroundAPIRetryAt() (time.Time, bool)
 	RepositoryIfChanged(context.Context, string, string, github.Repository) (github.Repository, error)
+	MovedRepository(context.Context, int64) (github.Repository, error)
 	CheckLatest(context.Context, string, string) (string, error)
 	Latest(context.Context, string, string, bool) (github.Release, error)
 	CachedTrackedLatest(context.Context, string, string, int64, bool) (github.Release, bool)
@@ -38,6 +39,7 @@ type repositoryReleaseCache interface {
 	CachedRepositoryRelease(context.Context, string, string, int64, string, bool) (github.Release, bool)
 	SaveRepositoryRelease(context.Context, int64, github.Release, string, bool) error
 	InvalidateRepositoryRelease(context.Context, string, string, int64) error
+	RefreshTrackedPreview(context.Context, string, string) error
 	PreviewFresh(context.Context, string, string, time.Time) bool
 }
 
@@ -141,6 +143,8 @@ type Card struct {
 	DisplayName, CategoryHint string
 	Snapshot                  *github.Release
 	targets                   []Target
+	recommendationLanguage    string
+	RecommendedBytes          int64 // Display only, for the device recommendation in DisplayRelease.
 }
 
 func (c Card) Name() string {
@@ -166,6 +170,16 @@ func (c Card) Last() store.History {
 }
 
 func (s Schedule) Version(latest github.Release, history []store.History) string {
+	return s.version(latest, history, latest.Assets != nil)
+}
+
+// VersionFromSubset checks known attachments for edits without treating
+// absence from a filtered list as evidence that a file was removed.
+func (s Schedule) VersionFromSubset(latest github.Release, history []store.History) string {
+	return s.version(latest, history, false)
+}
+
+func (s Schedule) version(latest github.Release, history []store.History, complete bool) string {
 	if latest.LegacyOrder || latest.Tag == emptyString || latest.Draft || latest.Prerelease && !s.IncludePrereleases || len(history) == emptyCount {
 		return keyUnknownVersion
 	}
@@ -199,7 +213,7 @@ func (s Schedule) Version(latest github.Release, history []store.History) string
 				}
 				break
 			}
-			if !found && latest.ID > unsetID && latest.Assets != nil {
+			if !found && latest.ID > unsetID && complete {
 				return keyAssetChanged
 			}
 		}
@@ -236,7 +250,16 @@ func (s Schedule) Version(latest github.Release, history []store.History) string
 	return keyDifferentVersion
 }
 
-const appOrderKey = "library_app_order"
+const appOrderKey = store.BackupOrderKey
+const OrderByAdded = "by_added"
+
+func ValidAppOrder(order string) bool {
+	switch order {
+	case OrderByAdded, keyByCustom, keyByRelease, keyByStars, keyByName:
+		return true
+	}
+	return false
+}
 
 func (l *Library) AppOrder(ctx context.Context) ([]int64, error) {
 	var ids []int64
@@ -496,10 +519,14 @@ func (l *Library) buildCards(ctx context.Context, policy Schedule, entries []sto
 			}
 			c.Checked = at
 		}
-		for _, k := range []string{repositoryKind, tagKind, kind} {
-			if k == tagKind && policy.IncludePrereleases {
-				continue
+		probeKind := tagKind
+		if policy.IncludePrereleases {
+			probeKind = store.MixedProbeRefresh
+			if at := status[probeKind].LastSuccessAt; !c.Checked.IsZero() && at.After(c.Checked) {
+				c.Checked = at
 			}
+		}
+		for _, k := range []string{repositoryKind, probeKind, kind} {
 			state := status[k]
 			if k != repositoryKind && !state.LastAttemptAt.After(c.Latest.FetchedAt) {
 				continue

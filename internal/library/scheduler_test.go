@@ -202,7 +202,7 @@ func (f *testCatalog) Latest(_ context.Context, _, _ string, include bool) (gith
 		return f.preview, f.err
 	}
 	if f.err == nil {
-		f.release = github.Release{Tag: f.tag, FetchedAt: time.Now()}
+		f.release = github.Release{ID: sampleID1, RepositoryID: f.id, Tag: f.tag, FetchedAt: time.Now()}
 	}
 	return f.release, f.err
 }
@@ -236,6 +236,9 @@ func testLib(t *testing.T) (*Library, *testCatalog) {
 var schedule = Schedule{Auto: true, CheckHours: sampleCount12, MetadataDays: sampleCount7}
 
 const (
+	checkLatestWeb   = "https://github.com/o/r/releases/latest"
+	checkTagURL      = "https://github.com/o/r/releases/tag/"
+	checkLocation    = "Location"
 	checkRepoURL     = "https://api.github.com/repos/o/r"
 	checkLatestURL   = checkRepoURL + "/releases/latest"
 	checkMixedURL    = checkRepoURL + "/releases?per_page=20&page=1"
@@ -246,9 +249,9 @@ const (
 )
 
 type checkAccount struct {
-	repos, releases int
-	err             error
-	repoBody        string
+	repos, releases, probes int
+	err                     error
+	repoBody                string
 }
 
 func (*checkAccount) Snapshot() auth.Snapshot {
@@ -284,6 +287,10 @@ func (a *checkAccount) Get(_ context.Context, _ uint64, endpoint string) (*http.
 }
 
 func (a *checkAccount) Do(req *http.Request) (*http.Response, error) {
+	if req.Method == http.MethodHead && req.URL.String() == checkLatestWeb && len(req.Header) == emptyCount {
+		a.probes++
+		return &http.Response{StatusCode: http.StatusFound, Header: http.Header{checkLocation: {checkTagURL + testV100}}, Body: http.NoBody}, nil
+	}
 	return a.Get(req.Context(), unsetID, req.URL.String())
 }
 
@@ -447,7 +454,8 @@ func TestFirstReleaseSharesAddedRepository(t *testing.T) {
 	}
 	defer db.Close()
 	account := &checkAccount{}
-	l := New(db, &github.Client{Account: account, Store: db}, nil)
+	client := &github.Client{Account: account, HTTP: account, Store: db}
+	l := New(db, client, nil)
 	q, err := github.Parse(testOR)
 	if err != nil {
 		t.Fatal(err)
@@ -468,8 +476,21 @@ func TestFirstReleaseSharesAddedRepository(t *testing.T) {
 		account.repos != wantCount1 || account.releases != wantCount1 {
 		t.Fatal(cards, account, err)
 	}
-	if err := l.Check(ctx, schedule, true, id, nil); err != nil || account.repos != wantCount2 || account.releases != wantCount2 {
+	before := time.Now()
+	if err := l.CheckWithSubscriptions(ctx, schedule, CheckRequest{ID: id, Manual: true}, nil, func(ctx context.Context) error {
+		head, err := client.ProbeSubscriptionHead(ctx, q.Owner, q.Repo, sampleID42, false)
+		if err != nil || head.Tag != testV100 || head.ID != unsetID {
+			t.Fatal(head, err)
+		}
+		return nil
+	}); err != nil || account.repos != wantCount1 || account.releases != wantCount1 || account.probes != singleItem {
 		t.Fatal(account, err)
+	}
+	updated, err := l.Cards(ctx, schedule)
+	if err != nil || len(updated) != singleItem || updated[firstIndex].Checked.Before(before) ||
+		!updated[firstIndex].Latest.FetchedAt.Equal(cards[firstIndex].Latest.FetchedAt) ||
+		!client.PreviewFresh(ctx, q.Owner, q.Repo, before) {
+		t.Fatal(updated, err)
 	}
 }
 
@@ -511,9 +532,18 @@ func TestRecheckSharesRepositoryWithRelease(t *testing.T) {
 		if !found || shared.Tag != c.Latest.Tag || !shared.FetchedAt.Equal(c.Latest.FetchedAt) || c.Latest.RepositoryID != sampleID42 {
 			t.Fatal(shared, c.Latest)
 		}
+		// A due metadata lookup must still surface the failure and keep the old release.
+		meta = c.Metadata
+		meta.FetchedAt = time.Now().Add(-time.Duration(policy.MetadataDays) * hoursPerDay * time.Hour)
+		if err := l.db.Put(ctx, store.RepositoryMetadataKey(c.ID), meta); err != nil {
+			t.Fatal(err)
+		}
+		if err := l.db.SaveRefresh(ctx, c.ID, repositoryKind, store.RefreshState{}); err != nil {
+			t.Fatal(err)
+		}
 		a.err = io.ErrUnexpectedEOF
 		failed := check()
-		if result.Failed != wantCount1 || failed.Metadata.Language != textRust || !failed.Metadata.FetchedAt.Equal(c.Metadata.FetchedAt) {
+		if result.Failed != wantCount1 || failed.Metadata.Language != textRust || !failed.Metadata.FetchedAt.Equal(meta.FetchedAt) {
 			t.Fatal(result, failed)
 		}
 		if !failed.Latest.Cached || failed.Latest.RepositoryID != sampleID42 || failed.Latest.Tag != shared.Tag ||
@@ -524,6 +554,80 @@ func TestRecheckSharesRepositoryWithRelease(t *testing.T) {
 		if a.repos != wantCount2 || a.releases != wantCount1 {
 			t.Fatal(a)
 		}
+	}
+}
+
+func TestBackupFirstRefreshKeepsActiveAppSettings(t *testing.T) {
+	l, client := testLib(t)
+	ctx := t.Context()
+	if err := l.db.SetTracking(ctx, sampleID1, false); err != nil {
+		t.Fatal(err)
+	}
+	before, err := l.db.BackupLibrary(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := before.Entries[firstIndex]
+	in := store.BackupLibrary{
+		Categories: []store.Category{{ID: sampleID1, Name: testNew}},
+		Entries: []store.BackupEntry{{
+			ID: sampleID1, Repo: testOR, AddedAt: local.AddedAt.Add(-time.Hour),
+			Tracking: true, Pinned: true, CategoryID: sampleID1,
+		}},
+	}
+	if _, err := l.db.RestoreLibrary(ctx, in, false, nil, false, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Check(ctx, schedule, false, unsetID, nil); err != nil {
+		t.Fatal(err)
+	}
+	after, err := l.db.BackupLibrary(ctx)
+	if err != nil || client.repo != wantCount1 || len(after.Entries) != wantCount1 || after.Entries[firstIndex] != local {
+		t.Fatal(local, after, client.repo, err)
+	}
+}
+
+func TestBackupFirstRefreshKeepsRestoredApp(t *testing.T) {
+	checkRestoredApp(t, true, time.Now().UTC().Add(time.Second))
+}
+
+func TestBackupFirstRefreshAfterReplacingWithOlderSnapshot(t *testing.T) {
+	// The replacement itself removes the local repository after the backup
+	// was taken. Only the local repository has actual download history.
+	checkRestoredApp(t, false, time.Now().UTC().Add(-time.Hour))
+}
+
+func checkRestoredApp(t *testing.T, alreadyRemoved bool, added time.Time) {
+	t.Helper()
+	l, client := testLib(t)
+	ctx := t.Context()
+	if alreadyRemoved {
+		if err := l.db.RemoveEntry(ctx, sampleID1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	in := store.BackupLibrary{
+		Entries: []store.BackupEntry{{ID: sampleID1, Repo: testOR, AddedAt: added, Tracking: true, Pinned: true}},
+		Order:   []int64{sampleID1},
+	}
+	if _, err := l.db.RestoreLibrary(ctx, in, true, nil, false, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Check(ctx, schedule, false, unsetID, nil); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := l.db.BackupLibrary(ctx)
+	if err != nil || client.repo != wantCount1 || len(snapshot.Entries) != wantCount1 || len(snapshot.Order) != wantCount1 {
+		t.Fatal(snapshot, client.repo, err)
+	}
+	e := snapshot.Entries[firstIndex]
+	if e.ID != sampleID1 || e.RepositoryID != client.id || !e.Pinned || !e.Tracking || e.ID != snapshot.Order[firstIndex] || !e.AddedAt.Equal(added) {
+		t.Fatal(snapshot)
+	}
+	rows, err := l.db.Library(ctx)
+	if err != nil || len(rows) != wantCount1 || rows[firstIndex].RestorePending || len(rows[firstIndex].History) != wantCount1 ||
+		rows[firstIndex].History[firstIndex].TaskID != oneText {
+		t.Fatal(rows, err)
 	}
 }
 
@@ -714,28 +818,57 @@ func TestSignedInStableRefresh(t *testing.T) {
 		return last
 	}
 	f.authenticated = true
+	f.release.ID, f.release.RepositoryID = sampleID1, f.id
 	f.release.FetchedAt = time.Now().Add(-testHours13 * time.Hour)
 	check(false)
 	check(false)
-	if f.full != wantCount1 || f.head != wantCount0 {
-		t.Fatal(msgExpectedOneScheduledRESTConfirmation, f)
+	if f.full != emptyCount || f.head != singleItem {
+		t.Fatal(f)
 	}
 	f.tag = testV200
 	check(true)
-	if f.full != wantCount2 || f.head != wantCount0 || f.release.Tag != f.tag {
-		t.Fatal(msgManualRefreshShouldConfirmEvenACached, f)
+	if f.full != singleItem || f.head != wantCount2 || f.release.Tag != f.tag {
+		t.Fatal(f)
 	}
 	f.authenticated = false
 	check(true)
-	if f.full != wantCount2 || f.head != wantCount1 {
-		t.Fatal(msgDisconnectShouldRestoreTheAnonymousTagProbe, f)
+	if f.full != singleItem || f.head != wantCount3 {
+		t.Fatal(f)
 	}
 	f.authenticated = true
-	f.err = network.ErrBudget
+	f.err, f.tag = network.ErrBudget, testV300
 	for range sampleCount2 {
-		if p := check(true); p.Waiting != wantCount1 || f.full != wantCount3 || f.head != wantCount1 {
+		if p := check(true); p.Waiting != wantCount1 || f.full != wantCount2 || f.head != wantCount4 {
 			t.Fatal(msgLimitedRESTChecksShouldRespectCooldownWithout, p, f)
 		}
+	}
+}
+
+func TestSignedInSingleCheckRespectsPendingCooldown(t *testing.T) {
+	l, f := testLib(t)
+	f.authenticated = true
+	f.release.ID, f.release.RepositoryID = sampleID1, f.id
+	f.tag, f.err = testV200, network.ErrBudget
+	for range sampleCount2 {
+		var last Progress
+		if err := l.Check(t.Context(), schedule, true, sampleID1, func(p Progress) { last = p }); err != nil || last.Waiting != singleItem ||
+			f.repo != singleItem || f.head != singleItem || f.full != singleItem {
+			t.Fatal(f, last, err)
+		}
+	}
+}
+
+func TestSignedInWeeklyReviewDoesNotSlide(t *testing.T) {
+	l, f := testLib(t)
+	f.authenticated = true
+	f.release.ID, f.release.RepositoryID = sampleID1, f.id
+	f.release.FetchedAt = time.Now().Add(-testHours13 * time.Hour)
+	if err := l.Check(t.Context(), schedule, true, unsetID, nil); err != nil || f.head != singleItem || f.full != emptyCount {
+		t.Fatal(f, err)
+	}
+	f.release.FetchedAt = time.Now().Add(-fullCheckDays * hoursPerDay * time.Hour)
+	if err := l.Check(t.Context(), schedule, false, unsetID, nil); err != nil || f.full != singleItem || f.head != singleItem {
+		t.Fatal(f, err)
 	}
 }
 
@@ -1111,6 +1244,12 @@ func TestManualTagFailureAndCooldown(t *testing.T) {
 			if next := check(); next.Issue == nil || next.Issue.Cause != nil || !next.Issue.RetryAt.Equal(p.Issue.RetryAt) {
 				t.Fatal(next.Issue)
 			}
+			var notes Progress
+			request := CheckRequest{Manual: true, ID: cards[firstIndex].ID, RefreshNotes: true}
+			err = l.CheckWithSubscriptions(t.Context(), schedule, request, func(p Progress) { notes = p }, nil)
+			if err != nil || notes.Issue == nil || !notes.Issue.RetryAt.Equal(p.Issue.RetryAt) || f.full != tc.full || f.head != wantCount1 {
+				t.Fatal(err, notes.Issue, f)
+			}
 		})
 	}
 }
@@ -1119,12 +1258,9 @@ const (
 	msgAutoDisabled                                  = "auto disabled"
 	msgAutomaticSortsStillPinFavorites               = "automatic sorts still pin favorites"
 	msgDidNotRespectCurrentCooldown                  = "did not respect current cooldown"
-	msgDisconnectShouldRestoreTheAnonymousTagProbe   = "disconnect should restore the anonymous tag probe"
-	msgExpectedOneScheduledRESTConfirmation          = "expected one scheduled REST confirmation"
 	msgFailedRefreshDiscardedConfirmedRelease        = "failed refresh discarded confirmed release"
 	msgLimitedRESTChecksShouldRespectCooldownWithout = "limited REST checks should respect cooldown without a webpage fallback"
 	msgLoginDidNotUnblockRESTRefresh                 = "login did not unblock REST refresh"
-	msgManualRefreshShouldConfirmEvenACached         = "manual refresh should confirm even a cached release"
 	msgOrderVPositionDGotDWant                       = "order %v, position %d: got %d, want %d"
 	msgPreviewCheckChangedStableResult               = "preview check changed stable result"
 	msgSGotSWantS                                    = "%s: got %s, want %s"
@@ -1147,3 +1283,35 @@ const (
 	sampleV200Beta2                                  = "v2.0.0-beta.2"
 	sampleV200Rc1                                    = "v2.0.0-rc.1"
 )
+
+func TestManualTagFallbackBudgetFollowsAccount(t *testing.T) {
+	l, f := testLib(t)
+	ctx := t.Context()
+	f.authenticated = true
+	f.release.ID, f.release.RepositoryID = sampleID1, f.id
+	retry := time.Now().Add(time.Hour)
+	f.retryAt = &retry
+	f.tagErr, f.err = context.DeadlineExceeded, network.ErrBudget
+	var result Progress
+	check := func() {
+		if err := l.Check(ctx, schedule, true, unsetID, func(p Progress) { result = p }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check()
+	if result.Issue == nil || result.Issue.Kind != releaseKind || result.Waiting != singleItem || f.head != singleItem || f.full != singleItem {
+		t.Fatal(result.Issue, f)
+	}
+	check()
+	if result.Waiting != singleItem || f.head != singleItem || f.full != singleItem {
+		t.Fatal(result.Issue, f)
+	}
+	f.generation++
+	retry = time.Time{}
+	f.err = nil
+	f.tag = testV200
+	check()
+	if result.Issue != nil || f.full != wantCount2 || f.release.Tag != testV200 {
+		t.Fatal(result.Issue, f)
+	}
+}

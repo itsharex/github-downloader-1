@@ -358,6 +358,14 @@ func (a *App) checkMobile(ctx context.Context, target library.AndroidTarget, id 
 		if err != nil {
 			return err
 		}
+		abort := func(cause error) error {
+			cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			defer stop()
+			if err := a.Store.CancelMobileCheck(cleanup, row.ID, ticket); err != nil {
+				return errors.Join(cause, err)
+			}
+			return cause
+		}
 		started := time.Now().UTC()
 		req, cancel := context.WithTimeout(ctx, mobileDeadline)
 		var src *github.SubscriptionSource
@@ -385,7 +393,7 @@ func (a *App) checkMobile(ctx context.Context, target library.AndroidTarget, id 
 		}
 		cancel()
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return abort(ctx.Err())
 		}
 		if scanErr == nil && (light || src.HeadMatched()) {
 			// A concurrent withdrawal must also invalidate the fast path.
@@ -395,7 +403,7 @@ func (a *App) checkMobile(ctx context.Context, target library.AndroidTarget, id 
 		row.record(time.Now().UTC(), time.Duration(policy.CheckHours)*time.Hour, v, scanErr, partial)
 		data, err := json.Marshal(row.MobileCheck)
 		if err != nil {
-			return err
+			return abort(err)
 		}
 		a.catalog.mu.Lock()
 		a.prefs.mu.RLock()
@@ -444,7 +452,7 @@ func (a *App) checkMobile(ctx context.Context, target library.AndroidTarget, id 
 		a.prefs.mu.RUnlock()
 		a.catalog.mu.Unlock()
 		if err != nil {
-			return err
+			return abort(err)
 		}
 		if scanErr != nil {
 			problem = scanErr

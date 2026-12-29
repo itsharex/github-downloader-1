@@ -522,6 +522,26 @@ func marketSnapshotRelease(item CatalogItem) (github.Release, error) {
 	return p.Policy.Restrict(r)
 }
 
+// SnapshotComparison preserves the release identity without treating a
+// partial display sample as the complete list of downloadable files.
+func (i *CatalogItem) SnapshotComparison() (github.Release, error) {
+	if i.identityConflict {
+		return github.Release{}, github.ErrSubscriptionIdentity
+	}
+	r, err := marketSnapshotRelease(*i)
+	if err != nil {
+		return github.Release{}, err
+	}
+	return i.comparisonRelease(r), nil
+}
+
+func (i *CatalogItem) comparisonRelease(r github.Release) github.Release {
+	if len(i.MarketAssets()) == emptyCount {
+		r.Assets = nil
+	}
+	return r
+}
+
 func marketSnapshotPlan(s store.CatalogSource, item CatalogItem, c CatalogChoice) (CatalogPlan, error) {
 	p := item.Package
 	r, err := marketSnapshotRelease(item)
@@ -633,13 +653,8 @@ func (a *App) ShareMarketSnapshots(ctx context.Context, view *CatalogView, cards
 		}
 		c.Snapshot = &r
 		if sameScope && len(c.History) != emptyCount {
-			comparison := r
-			if len(i.MarketAssets()) == emptyCount {
-				// A sample cannot prove that a previously downloaded asset was removed.
-				comparison.Assets = nil
-			}
 			policy := library.Schedule{IncludePrereleases: mixed}
-			c.State = policy.Version(comparison, c.History)
+			c.State = policy.Version(i.comparisonRelease(r), c.History)
 		}
 	}
 	return nil

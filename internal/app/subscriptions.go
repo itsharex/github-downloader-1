@@ -163,12 +163,12 @@ func (a *App) saveSubscription(ctx context.Context, s Subscription, rules []asse
 	return s, err
 }
 
-type SubscriptionChannel string
+type SubscriptionChannel = store.SubscriptionChannel
 
 const (
-	ChannelAll    SubscriptionChannel = "all"
-	ChannelGlobal SubscriptionChannel = "global"
-	ChannelStable SubscriptionChannel = "stable"
+	ChannelAll    = store.ChannelAll
+	ChannelGlobal = store.ChannelGlobal
+	ChannelStable = store.ChannelStable
 )
 
 type SubscriptionMode string

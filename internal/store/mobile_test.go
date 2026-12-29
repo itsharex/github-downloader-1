@@ -48,6 +48,7 @@ func TestMobileProofAndAttemptOwnership(t *testing.T) {
 	requireOK(t, err)
 	after, err := db.BeginMobileCheck(ctx, e)
 	requireOK(t, err)
+	requireOK(t, db.CancelMobileCheck(ctx, e.ID, before))
 	requireOK(t, db.FinishMobileCheck(ctx, e.ID, after, []byte(proofData)))
 	if err = db.FinishMobileCheck(ctx, e.ID, before, []byte(proofOld)); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatal(err)
@@ -79,7 +80,8 @@ func TestMobileProofAndAttemptOwnership(t *testing.T) {
 
 const (
 	mobileSchemaPrior       = 11
-	mobileSchemaInterrupted = `DROP TRIGGER mobile_forget; DROP TABLE mobile_choices; DROP TRIGGER mobile_entry; DROP TRIGGER mobile_download; DROP TABLE mobile_checks;
+	mobileSchemaInterrupted = `ALTER TABLE library_entries DROP COLUMN restore_pending;
+ DROP TRIGGER mobile_forget; DROP TABLE mobile_choices; DROP TRIGGER mobile_entry; DROP TRIGGER mobile_download; DROP TABLE mobile_checks;
  PRAGMA user_version=11;`
 	mobileSchemaResume = `DROP TRIGGER mobile_proof;`
 	mobileSchemaAbsent = `SELECT COUNT(*) FROM sqlite_schema WHERE name IN ('mobile_checks','mobile_entry','mobile_download')`

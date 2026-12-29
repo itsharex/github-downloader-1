@@ -252,6 +252,32 @@ func TestIdentifyMergesHistoryAndPreservesTrackingAndRateLimit(t *testing.T) {
 	}
 }
 
+func TestMoveRepositoryOldPathBindings(t *testing.T) {
+	for _, bound := range []int64{unsetID, sampleID1, sampleID2} {
+		db := openLibrary(t, filepath.Join(t.TempDir(), databaseFilename))
+		ctx := t.Context()
+		requireOK(t, db.RecordDownload(ctx, testBeforeRepo, sampleID1, History{TaskID: testA}))
+		entry := entries(t, db, singleItem)[firstIndex]
+		if bound != unsetID {
+			requireOK(t, db.BindReleaseCache(ctx, testBeforeRepo, bound))
+		}
+		requireOK(t, db.MoveRepository(ctx, entry, testAfterRepo, nil))
+		current, err := db.ReleaseCacheID(ctx, testBeforeRepo)
+		requireOK(t, err)
+		if bound == sampleID2 && current != sampleID2 || bound != sampleID2 && current != unsetID {
+			t.Fatal(bound, current)
+		}
+		requireOK(t, db.RecordDownload(ctx, testBeforeRepo, unsetID, History{TaskID: testB}))
+		pending := entries(t, db, wantCount2)[secondIndex]
+		_, err = db.Identify(ctx, pending.ID, sampleID2, testBeforeRepo)
+		requireOK(t, err)
+		current, err = db.ReleaseCacheID(ctx, testBeforeRepo)
+		if err != nil || current != sampleID2 {
+			t.Fatal(bound, current, err)
+		}
+	}
+}
+
 func TestReusedPathAndCanceledHistory(t *testing.T) {
 	db := openLibrary(t, filepath.Join(t.TempDir(), databaseFilename))
 	ctx := t.Context()

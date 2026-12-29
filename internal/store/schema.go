@@ -20,6 +20,8 @@ var migrations = [...]string{
 	sqlMediaHistory,
 	sqlMediaTarget,
 	sqlMobileChecks, sqlMobileChoices,
+	sqlRestorePending,
+	sqlMobileReactivate,
 }
 
 func initialize(db *sql.DB) (returnErr error) {
@@ -71,7 +73,8 @@ func initialize(db *sql.DB) (returnErr error) {
 }
 
 const (
-	sqlMediaTarget = `ALTER TABLE download_history ADD COLUMN target_os TEXT NOT NULL DEFAULT '';
+	sqlRestorePending = `ALTER TABLE library_entries ADD COLUMN restore_pending INTEGER NOT NULL DEFAULT 0;`
+	sqlMediaTarget    = `ALTER TABLE download_history ADD COLUMN target_os TEXT NOT NULL DEFAULT '';
  ALTER TABLE download_history ADD COLUMN target_arch TEXT NOT NULL DEFAULT '';
  ALTER TABLE download_history ADD COLUMN target_variant TEXT NOT NULL DEFAULT '';`
 	sqlMediaHistory = `ALTER TABLE download_history ADD COLUMN original_name TEXT NOT NULL DEFAULT '';
