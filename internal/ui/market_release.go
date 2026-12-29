@@ -356,7 +356,7 @@ func (d *catalogUI) marketRelease(ctx context.Context, i *app.CatalogItem, choic
 	if samples {
 		return r, nil
 	}
-	release := github.Release{ID: plan.ReleaseID, Tag: plan.Tag, Prerelease: plan.Prerelease, Owner: plan.Owner, Repo: plan.Repo, Body: plan.ReleaseNotes()}
+	release := plan.PreviewRelease()
 	for _, file := range plan.Files {
 		release.Assets = append(release.Assets, file.Asset)
 	}
@@ -387,11 +387,9 @@ func (r *marketRelease) matchFiles(ctx context.Context, p catalog.Package, relea
 		}
 		results[n], matches[n] = result, ids
 	}
-	// Tracked cards only need target labels. Detail and quick download must
-	// recommend and record the same profile for the selected release.
-	var device string
+	// Tiles and the picker must identify the same recommended file.
+	device := releaseDeviceProfile(p, release.Tag, results)
 	if r.plan != nil {
-		device = releaseDeviceProfile(p, release.Tag, results)
 		if device != r.plan.Choice.Profile {
 			plan, err := r.plan.WithMarketProfile(p, device)
 			if err != nil {
@@ -518,12 +516,7 @@ func marketFilterTabs[T ~string](v *desktopShell, field *ui.Signal[T], title, al
 		}
 		return name
 	}
-	group := ui.Row().Role(ui.RoleTabList).FocusGroup(ui.Horizontal).Label(v.tr(title)).Style(
-		s.MaxWidth(s.Fill), s.Wrap(true), s.Shrink(dip0), s.Gap(size.gap), s.Padding(size.gap),
-		s.Radius(size.radius+size.gap), recessed)
-	bounds := group.Size()
-	size.wrapped = func() bool { return bounds.Get().Height > size.height+dip2*size.gap+dip1 }
-	group.Children(func() { v.tabStrip(keys, selected, size) })
+	v.platformFilterTabs(selected, size, keys, true).Label(v.tr(title))
 }
 
 func (f marketFilters) controls(v *desktopShell, files []marketFile) {

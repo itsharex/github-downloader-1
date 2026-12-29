@@ -38,10 +38,11 @@ const (
 func (p *projectSearch) startWait(centered bool, phase *ui.Signal[searchPhase], cancel context.CancelFunc) context.CancelFunc {
 	var reveal func()
 	var focused int64
+	var action projectAction
 	if centered {
 		reveal = p.v.window.After(searchDelay, func() {
 			// Hiding the list for the loading panel releases keyboard focus.
-			focused = p.list.focused
+			focused, action = p.list.focused, p.list.focusedAction
 			phase.Set(searchVisible)
 		})
 	}
@@ -55,7 +56,7 @@ func (p *projectSearch) startWait(centered bool, phase *ui.Signal[searchPhase], 
 			reveal()
 		}
 		if focused != unsetID && p.v.page.Peek() == pageRelease && !p.field.Focused() {
-			p.list.restore(focused)
+			p.list.restoreAction(focused, action)
 		}
 		slow()
 	}

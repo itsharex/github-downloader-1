@@ -13,6 +13,30 @@ import (
 	"github.com/lifei6671/github-downloader/internal/network"
 )
 
+func TestTranslationPreferences(t *testing.T) {
+	tt, v := shellFixture(t)
+	tt.Resize(testDIP1180, testDIP1080)
+	tt.SetReduceMotion(true)
+	v.openSettings(keyAppearance)
+	tt.Frame()
+	menuPreview(t, tt, keyTranslationSettings)
+	p := v.prefs.Peek()
+	if p.AutoTranslateIntro || p.AutoTranslateNotes || p.Translator != network.Microsoft || !tt.HasText(v.tr(keyTranslationHint)()) {
+		t.Fatal(p, tt.Texts())
+	}
+	click(t, tt, v.tr(keyIntroMicrosoft)())
+	click(t, tt, v.tr(keyIntroGoogle)())
+	click(t, tt, v.tr(keyIntroAuto)())
+	if p = v.prefs.Peek(); !p.AutoTranslateIntro || p.AutoTranslateNotes || p.Translator != network.Google {
+		t.Fatal(p)
+	}
+	click(t, tt, v.tr(keyNotesAuto)())
+	click(t, tt, v.tr(keyIntroAuto)())
+	if p = v.prefs.Peek(); p.AutoTranslateIntro || !p.AutoTranslateNotes {
+		t.Fatal(p)
+	}
+}
+
 func TestDownloadPreferences(t *testing.T) {
 	tt, v := shellFixture(t)
 	tt.SetReduceMotion(true)
@@ -123,6 +147,16 @@ func TestParseSpeed(t *testing.T) {
 	}
 }
 
+func scrollToDataActions(t testing.TB, tt *ui.Tester, v *desktopShell) {
+	t.Helper()
+	title, found := tt.Find(v.tr(keyLocalData)())
+	if !found {
+		t.Fatal(tt.Texts())
+	}
+	tt.Scroll(title.Center(), dip0, v.viewport.Peek().Height)
+	tt.Advance(time.Second)
+}
+
 func TestDataSettingsConfirmation(t *testing.T) {
 	tt, v := shellFixture(t)
 	v.openSettings(keyData)
@@ -135,6 +169,7 @@ func TestDataSettingsConfirmation(t *testing.T) {
 		tt.Frame()
 	}
 	advance()
+	scrollToDataActions(t, tt, v)
 	for _, key := range []string{keyClearMapping, keyClearCompleted, keyRestoreDefaults} {
 		trigger := v.tr(key + suffixAction)()
 		confirm := v.tr(key + suffixConfirm)()
@@ -318,6 +353,7 @@ func TestCleanupFeedbackAfterConfirmation(t *testing.T) {
 	v.openSettings(keyData)
 	advance := func(d time.Duration) { tt.Frame(); tt.Advance(d); tt.Frame() }
 	advance(time.Second)
+	scrollToDataActions(t, tt, v)
 	for _, key := range []string{keyClearMapping, keyClearCompleted} {
 		click(t, tt, v.tr(key+suffixAction)())
 		advance(testMilliseconds250 * time.Millisecond)

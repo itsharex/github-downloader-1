@@ -104,7 +104,6 @@ func (d *catalogUI) browse() {
 	var terms map[string][]string
 	filtered := ui.NewMemoFunc(func() []*app.CatalogItem {
 		var out []*app.CatalogItem
-		filter := d.filter.Get()
 		if view := d.view.Get(); view != nil {
 			if cachedView != view {
 				cells = d.marketCells(cells, cachedView, view)
@@ -118,9 +117,6 @@ func (d *catalogUI) browse() {
 			}
 			for j := range view.Items {
 				i := cells[view.Items[j].Package.ID]
-				if filter != anyCatalogApp && (filter == collectedApp) != (owned.Get()[i.Package.Repository.NumericID()] != nil) {
-					continue
-				}
 				if !i.MatchesMarket(d.query.Get(), terms) {
 					continue
 				}
@@ -235,15 +231,11 @@ func (d *catalogUI) marketFilters(counts func() map[string]int) {
 			}
 			ui.OnCleanup(func() { delete(v.find, pageMarket) })
 		})
-		ui.Row().Style(hairline, s.Background(panelColor), s.Height(dip36), s.Radius(dip8), s.Padding(dip3), s.Align(s.Center), s.Shrink(dip0)).Children(func() {
-			for _, f := range []catalogFilter{anyCatalogApp, missingApp, collectedApp} {
-				key := string(f)
-				if f == anyCatalogApp {
-					key = keyAll
-				}
-				marketTab(v.tr(key), func() bool { return d.filter.Get() == f }, func() { d.filter.Set(f) })
-			}
+		choiceSelect(v, d.order, []marketOrder{marketByListing, marketByStars, marketByRelease, marketByName}, keySortOrder, func(order marketOrder) string {
+			return v.tr(string(order))()
 		})
+		v.densityButton(pageMarket)
+
 	})
 }
 

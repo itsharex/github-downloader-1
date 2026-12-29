@@ -116,13 +116,13 @@ func (v *desktopShell) historyForm(ctx context.Context, e *subEditor, release fu
 			choices = nil
 		}
 		button := func(key string, click func()) {
-			ui.Button(v.tr(key)).Style(controlStyle).Disabled(e.busy.Get).OnClick(click)
+			ui.Button(v.tr(key)).Style(detailHeaderAction).Disabled(e.busy.Get).OnClick(click)
 		}
 		if b == nil {
 			ui.Row().Style(rowStyle).Children(func() {
-				choiceSelect(v, kind, []app.HistoryScopeKind{app.HistoryRecent, app.HistorySince, app.HistoryDates, app.HistoryEverything}, historyScopeKey, func(k app.HistoryScopeKind) string { return v.tr(historyKeyPrefix + string(k))() }).Disabled(e.busy.Get)
+				choiceSelect(v, kind, []app.HistoryScopeKind{app.HistoryRecent, app.HistorySince, app.HistoryDates, app.HistoryEverything}, historyScopeKey, func(k app.HistoryScopeKind) string { return v.tr(historyKeyPrefix + string(k))() }, detailPopup).Style(detailSoftControl).Disabled(e.busy.Get)
 				ui.Show(func() bool { return kind.Get() == app.HistoryRecent }, func() {
-					ui.TextInput(count).Label(v.tr(keySubCount)).Style(s.Width(dip70), s.Height(dip32), bodyStyle).Disabled(e.busy.Get)
+					ui.TextInput(count).Label(v.tr(keySubCount)).Style(s.Width(dip70), detailSoftControl, bodyStyle).Disabled(e.busy.Get)
 				})
 				ui.Show(func() bool { return kind.Get() == app.HistorySince }, func() {
 					ui.Text(func() string { return release().Tag }).Style(flexible, bodyStyle, s.SingleLine(true)).TooltipTruncated()
@@ -135,7 +135,7 @@ func (v *desktopShell) historyForm(ctx context.Context, e *subEditor, release fu
 					for i, field := range []*ui.Signal[string]{start, end} {
 						label := v.tr([]string{keySubFromDate, keySubEndDate}[i])
 						ui.Text(label).Style(captionStyle)
-						ui.TextInput(field).Placeholder(v.tr(keySubDateFormat)).Label(label).Disabled(e.busy.Get).Style(flexible, s.Height(dip32), bodyStyle)
+						ui.TextInput(field).Placeholder(v.tr(keySubDateFormat)).Label(label).Disabled(e.busy.Get).Style(flexible, detailSoftControl, bodyStyle)
 					}
 				})
 			})
@@ -145,7 +145,7 @@ func (v *desktopShell) historyForm(ctx context.Context, e *subEditor, release fu
 			run(func() (app.HistoryBatch, error) { return v.app.UpdateHistory(ctx, *b, action, ids) })
 		}
 		ui.Row().Style(rowStyle).Children(func() {
-			ui.Text(v.tr(historyStatusPrefix + string(b.Status))).Style(badgeStyle(accentText, navSelectionColor))
+			ui.Text(v.tr(historyStatusPrefix + string(b.Status))).Style(detailBadgeStyle(accentText, navSelectionColor))
 			ui.Text(func() string {
 				var names []string
 				for _, rule := range b.Config.Rules() {
@@ -160,7 +160,7 @@ func (v *desktopShell) historyForm(ctx context.Context, e *subEditor, release fu
 			} else {
 				switch b.Status {
 				case app.HistoryPreview:
-					ui.Button(v.tr(historyNextKey)).Style(controlStyle).Disabled(func() bool { return e.busy.Get() || waiting() }).OnClick(func() {
+					ui.Button(v.tr(historyNextKey)).Style(detailHeaderAction).Disabled(func() bool { return e.busy.Get() || waiting() }).OnClick(func() {
 						run(func() (app.HistoryBatch, error) { return v.app.PreviewHistory(ctx, b.ID) })
 					})
 				case app.HistoryWaiting:
@@ -228,7 +228,7 @@ func (v *desktopShell) historyForm(ctx context.Context, e *subEditor, release fu
 		}
 
 		if selecting && len(b.Items) > emptyCount {
-			ui.Row().Style(rowStyle, subDivider).Children(func() {
+			ui.Row().Style(rowStyle, subToolbar).Children(func() {
 				ui.Text(v.tr(keySubBatchSelect)).Style(labelStyle, flexible)
 				ui.Button(v.tr(keySubAllSafe)).Style(subLink).Disabled(e.busy.Get).OnClick(func() {
 					for i, item := range b.Items {
@@ -247,7 +247,7 @@ func (v *desktopShell) historyForm(ctx context.Context, e *subEditor, release fu
 		// Both slices follow approval order. Reverse the groups for display only,
 		// keeping each checkbox bound to the original approval index.
 		scrollView().Style(flexible, insetScrollStyle).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), hairline, s.Radius(dip10)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Background(detailBarFill), s.Radius(dip10)).Children(func() {
 				end := len(b.Items)
 				covered := len(b.Releases)
 				if selecting {
@@ -295,7 +295,7 @@ func (v *desktopShell) historyForm(ctx context.Context, e *subEditor, release fu
 				ui.Text(v.tr(keySubSavePath)).Style(captionStyle)
 				ui.Text(dir).Style(captionStyle, flexible).Tooltip(dir)
 			})
-			ui.Row().Style(rowStyle, subDivider).Children(func() {
+			ui.Row().Style(rowStyle, subToolbar).Children(func() {
 				space()
 				button(keyCancel, func() { e.showHistory.Set(false) })
 				key := keySubApprove
@@ -313,7 +313,7 @@ func (v *desktopShell) historyForm(ctx context.Context, e *subEditor, release fu
 						}
 					}
 					return fmt.Sprintf(v.tr(keySubBatchStart)(), count)
-				}).Label(v.tr(key)).Style(primaryStyle).Disabled(func() bool {
+				}).Label(v.tr(key)).Style(detailPrimaryButton).Disabled(func() bool {
 					if e.busy.Get() {
 						return true
 					}

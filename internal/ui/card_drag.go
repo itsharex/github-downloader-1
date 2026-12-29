@@ -36,7 +36,7 @@ func (a *categoryUI) previewCardDrag(c library.Card, panel ui.Rect, press mygo.P
 	cursor := mygo.Screen.CursorScreenPoint()
 	box := cardDragBounds(client, panel, zoom, press, cursor)
 	showPins := a.showPins()
-	m := movingCard{card: c}
+	m := movingCard{card: c, selected: a.selected.PeekHas(c.ID)}
 	if lease := v.artUsers[c.ID]; lease != nil {
 		m.icon = lease.image.Peek()
 	}
@@ -88,8 +88,7 @@ func (v *desktopShell) drawDragCard(m movingCard, showPins bool, zoom float32) {
 	// Let the card alone define the outline. MyGo otherwise paints the theme
 	// background behind its rounded corners, even in a transparent window.
 	ctx.Root().Style(s.Background(s.Transparent))
-	ui.Box().IgnoreInput(true).AccessHidden(true).Style(panelStyle, s.Height(s.Fill), s.Shadow(s.BoxShadow{}),
-		s.Background(navSelectionColor), s.BorderColor(accentText)).Children(func() {
-		v.cardContent(m.card, func() bool { return showPins }, s.Of(), &m)
+	ui.Box().IgnoreInput(true).AccessHidden(true).Style(s.Width(s.Fill), s.Height(s.Fill), m.gridStyle(), s.Shadow(s.BoxShadow{})).Children(func() {
+		v.cardContent(m.card, func() bool { return showPins }, nil, s.Of(), &m)
 	})
 }

@@ -79,7 +79,6 @@ const (
 	catFailed              = "catalog_failed"
 	catNoFiles             = "catalog_no_files"
 	catPickNone            = "catalog_pickNone"
-	catSeenApps            = "catalog_seenApps"
 	catLibraryApps         = "catalog_libraryApps"
 	catPendingApps         = "catalog_pendingApps"
 )

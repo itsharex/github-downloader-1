@@ -2,6 +2,7 @@ package ui
 
 import (
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lifei6671/github-downloader/internal/github"
@@ -23,7 +24,7 @@ func mobileReaderFixture(t *testing.T, body string) (*ui.Tester, *MobileReader, 
 	tt := ui.NewTester(func() {
 		ui.Column().Style(pageFill).Children(func() {
 			ui.Show(notes.Get, func() {
-				reader.ReleaseNotes(github.Release{Tag: testV1, Body: notesTestBody}, v.app.GitHub.AccountGeneration, capture)
+				reader.ReleaseNotes(github.Release{Tag: testV1, Body: notesTestBody, FetchedAt: time.Now()}, v.app.GitHub.AccountGeneration, capture)
 			}, func() { reader.Introduction(capture) })
 		})
 	}, testDIP340, testDIP720)

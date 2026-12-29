@@ -115,10 +115,12 @@ const (
 type introMock struct {
 	calls, raw int
 	err        error
+	engine     network.Translator
 }
 
 func (f *introMock) Translate(_ context.Context, engine network.Translator, data []byte) ([]byte, time.Time, error) {
 	f.calls++
+	f.engine = engine
 	if f.err != nil {
 		return nil, time.Time{}, f.err
 	}
@@ -195,13 +197,40 @@ const (
 	introLogo           = "Logo"
 )
 
+func TestReadmeAutoTranslate(t *testing.T) {
+	for _, body := range []string{introSampleEnglish, introSampleMain, introSampleChinese} {
+		mock := &introMock{}
+		tt, v := introBeforeOpen(t, body, mock)
+		p := v.prefs.Peek()
+		p.AutoTranslateIntro = true
+		p.Translator = network.Google
+		v.prefs.Set(p)
+		v.inspecting.Set(appInspection{id: v.cards.Peek()[firstIndex].ID})
+		tt.Frame()
+		tt.Advance(time.Second)
+		if body != introSampleEnglish {
+			if mock.calls != emptyCount || !tt.HasText(introSampleTitle) {
+				t.Fatal(mock.calls, tt.Texts())
+			}
+			continue
+		}
+		if mock.calls != singleItem || mock.engine != network.Google || !tt.HasText(introTranslated) {
+			t.Fatal(mock.calls, mock.engine, tt.Texts())
+		}
+		click(t, tt, v.tr(keyIntroSource)())
+		if !tt.HasText(introSampleEnglish) || mock.calls != singleItem {
+			t.Fatal(tt.Texts())
+		}
+	}
+}
+
 func TestReadmeLoadingAndRefresh(t *testing.T) {
 	tt, v := introBeforeOpen(t, introSampleEnglish+introParagraph+introCompareTable, &introMock{})
 	var pending func()
 	v.background = func(job func()) { pending = job }
 	v.inspecting.Set(appInspection{id: v.cards.Peek()[firstIndex].ID})
 	tt.Frame()
-	loading, refresh := v.tr(keyIntroLoading)(), v.tr(keyRefreshPage)()
+	loading, refresh := v.tr(keyIntroLoading)(), v.tr(keyIntroRefresh)()
 	if tt.HasExactText(loading) {
 		t.Fatal(loading)
 	}
@@ -516,7 +545,7 @@ func TestReadmeScrollTextAndReturn(t *testing.T) {
 	if scrolled.Y >= before.Y {
 		t.Fatal(before, scrolled)
 	}
-	click(t, tt, v.tr(keyRefreshPage)())
+	click(t, tt, v.tr(keyIntroRefresh)())
 	tt.Frame()
 	tt.Advance(time.Second)
 	if refreshed := paragraph(); refreshed != scrolled {
@@ -620,7 +649,7 @@ func TestReadmeRemovedLanguageFallsBackToCachedDefault(t *testing.T) {
 		}
 		return transport.Do(r)
 	})
-	click(t, tt, v.tr(keyRefreshPage)())
+	click(t, tt, v.tr(keyIntroRefresh)())
 	tt.Advance(time.Second)
 	if tt.HasExactText(introSampleTitle) || !tt.HasExactText(introSampleEnglish) || mock.raw != sampleCount2 {
 		t.Fatal(mock.raw, tt.Texts())
@@ -734,9 +763,10 @@ const (
 | --- | :---: | :---: | :---: |
 | **First** | ✅ | ✅ Qt | ✅ |
 | [Second](doc.md) | ❌ Gecko | <kbd>X</kbd> | ❌ |`
-	introBrowser         = "Browser"
-	introEngineLabel     = "Engine"
-	introExpectedMeasure = 838
+	introBrowser           = "Browser"
+	introEngineLabel       = "Engine"
+	introExpectedMeasure   = 838
+	introExpectedDialogMax = 1270
 )
 
 func TestReadmeStandaloneBreakAfterHeading(t *testing.T) {
@@ -769,12 +799,17 @@ func TestReadmeReadingWidth(t *testing.T) {
 		tt.Advance(time.Second)
 		dialog, _ := tt.AccessByRole(ui.RoleDialog, emptyString)
 		row, ok := tt.Find(introSampleEnglish)
-		available := dialog.Bounds.W - dip40 - dip36 - dip2
+		wantWidth := min(readingWidth(ui.Size{Width: width}), float32(introExpectedDialogMax))
+		if math.Abs(float64(dialog.Bounds.W-wantWidth)) > testDIP0p5 {
+			t.Error(width, dialog.Bounds, wantWidth)
+		}
+		available := dialog.Bounds.W - dip40 - dip36
 		center := dialog.Bounds.Center().X
 		if dialog.Bounds.W >= dip860 {
 			available -= detailSidebarWidth + dip16
 			center -= (detailSidebarWidth + dip16) * ratio0p5
 		}
+		menuPreview(t, tt, t.Name()+hyphen+fmt.Sprintf(detailShot, width))
 		want := min(float32(introExpectedMeasure), available)
 		if !ok || math.Abs(float64(row.W-want)) > dip2 || math.Abs(float64(row.Center().X-center)) > dip2 {
 			t.Error(width, dialog.Bounds, row, want)
@@ -787,7 +822,7 @@ func TestReadmeReadingWidth(t *testing.T) {
 
 func TestReadmeLinkedEnglish(t *testing.T) {
 	tt, v := introFixture(t, introLinkedHeader+introParagraph+introSampleEnglish, &introMock{})
-	if tt.HasExactText(v.tr(keyIntroMicrosoft)()) || tt.HasExactText(v.tr(keyIntroTranslate)()) || !tt.HasExactText(v.tr(keyRefreshPage)()) {
+	if tt.HasExactText(v.tr(keyIntroMicrosoft)()) || tt.HasExactText(v.tr(keyIntroTranslate)()) || !tt.HasExactText(v.tr(keyIntroRefresh)()) {
 		t.Fatal(tt.Texts())
 	}
 	for _, key := range []string{keyIntroCN, keyIntroEN} {
@@ -825,7 +860,7 @@ func TestReadmeTranslationRefresh(t *testing.T) {
 	click(t, tt, v.tr(keyIntroTranslate)())
 	tt.Advance(time.Second)
 	menuPreview(t, tt, keyIntroTranslation)
-	click(t, tt, v.tr(keyRefreshPage)())
+	click(t, tt, v.tr(keyIntroRefresh)())
 	tt.Advance(time.Second)
 	if !tt.HasExactText(introTranslated) {
 		t.Fatal(tt.Texts())

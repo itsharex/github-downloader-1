@@ -554,7 +554,8 @@ func TestAppReleasePickerWithdrawnTag(t *testing.T) {
 					card.Latest = github.Release{}
 				}
 				v.artUsers[card.ID] = &artLease{users: singleItem, image: ui.NewSignal[*ui.Bitmap](nil)}
-				v.app.Introductions = nil
+				mock := &introMock{}
+				v.app.Introductions = readme.New(t.TempDir(), v.app.GitHub, mock)
 				v.cards.Set(cards)
 				v.page.Set(pageLibrary)
 				tt.Frame()
@@ -565,7 +566,9 @@ func TestAppReleasePickerWithdrawnTag(t *testing.T) {
 				v.app.GitHub.HTTP = releaseHTTPFunc(func(req *http.Request) (*http.Response, error) {
 					switch req.URL.Path {
 					case pathReposOR:
-						return projectResponse(http.StatusOK, jsonSubscriptionSuggestionId42Full), nil
+						return projectResponse(http.StatusOK, fmt.Sprintf(introMarketParent, sampleID42, testOR)), nil
+					case introRestartPath:
+						return projectResponse(http.StatusOK, introSampleEnglish), nil
 					case testReposORReleases:
 						return projectResponse(http.StatusOK, fixtureReleasePickerFetchesOnlyOnDemand), nil
 					case pathReposORReleasesTagsOlder:
@@ -592,6 +595,15 @@ func TestAppReleasePickerWithdrawnTag(t *testing.T) {
 				if reported == nil || errors.Is(reported, github.ErrReleaseWithdrawn) || !tt.HasText(sampleFixedExport) || fragmentRequested != (repoID == unsetID) {
 					t.Fatal(reported, fragmentRequested, tt.Texts())
 				}
+				if repoID != unsetID {
+					checkNotesTranslationAfterRefresh(t, tt, v, mock, emptyCount)
+					status, reported = http.StatusOK, nil
+					click(t, tt, v.tr(keyRefreshPage)())
+					if reported != nil {
+						t.Fatal(reported)
+					}
+					checkNotesTranslationAfterRefresh(t, tt, v, mock, singleItem)
+				}
 				status = http.StatusNotFound
 				click(t, tt, v.tr(keyRefreshPage)())
 				if !errors.Is(reported, github.ErrReleaseWithdrawn) || tt.HasText(sampleFixedExport) || v.inspecting.Peek().id != unsetID {
@@ -603,6 +615,7 @@ func TestAppReleasePickerWithdrawnTag(t *testing.T) {
 }
 
 func TestAppReleasePicker(t *testing.T) {
+	const nextPage = `<https://api.github.com/repos/o/r/releases?page=2>; rel="next"`
 	for _, lang := range []string{languageChinese, languageEnglish} {
 		t.Run(lang, func(t *testing.T) {
 			tt, v := shellWithTheme(t, lang == languageEnglish)
@@ -635,7 +648,11 @@ func TestAppReleasePicker(t *testing.T) {
 				default:
 					return &http.Response{StatusCode: http.StatusNotFound, Header: make(http.Header), Body: http.NoBody}, nil
 				}
-				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
+				response := projectResponse(http.StatusOK, body)
+				if req.URL.Path == testReposORReleases {
+					response.Header.Set(sampleLink, nextPage)
+				}
+				return response, nil
 			})}
 			v.post = func(f func()) { f() }
 			var reported error
@@ -678,6 +695,10 @@ func TestAppReleasePicker(t *testing.T) {
 			open := func() {
 				t.Helper()
 				clickKey(keyReleaseVersions)
+				if !tt.HasText(v.tr(keyWorking)()) {
+					t.Fatal(tt.Texts())
+				}
+				menuPreview(t, tt, sampleAppVersions+lang+hyphen+keyWorking)
 				run()
 			}
 			open()
@@ -685,6 +706,11 @@ func TestAppReleasePicker(t *testing.T) {
 				t.Fatal(calls)
 			}
 			trailingCheck(t, tt, ui.RoleButton, testV1)
+			prev, hasPrev := tt.AccessByRole(ui.RoleButton, v.tr(keyReleasePrevious)())
+			next, hasNext := tt.AccessByRole(ui.RoleButton, v.tr(keyReleaseNext)())
+			if !hasPrev || !hasNext || !prev.Disabled || next.Disabled || prev.Bounds.Y != next.Bounds.Y {
+				t.Fatal(prev, next)
+			}
 			menuPreview(t, tt, sampleAppVersions+lang)
 			// The first page can refresh the tracked tag while the picker is open.
 			refreshed := append([]library.Card(nil), cards...)

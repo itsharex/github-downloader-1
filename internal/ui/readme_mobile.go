@@ -232,7 +232,7 @@ func (m *MobileReader) ReleaseNotes(r github.Release, generation func() uint64, 
 		state.notice.Set(emptyString)
 		state.working.Set(true)
 		p.host.background(func() {
-			out, err := translateNotes(ctx, p.host.service, target, engine, r.Body)
+			out, err := translateNotes(ctx, p.host.service, target, r, engine, notesProse(r.Body))
 			p.host.post(func() {
 				if ctx.Err() != nil {
 					return

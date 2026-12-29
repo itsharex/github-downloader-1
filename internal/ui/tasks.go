@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,6 +18,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/lifei6671/github-downloader/internal/app"
 	"github.com/lifei6671/github-downloader/internal/downloader"
+	"github.com/lifei6671/github-downloader/internal/github"
 	"github.com/lifei6671/github-downloader/internal/network"
 	"github.com/lifei6671/github-downloader/internal/ui/icons"
 	"github.com/lifei6671/github-downloader/locales"
@@ -802,6 +805,28 @@ func (v *desktopShell) taskRow(item *ui.Store[downloader.Task], expanded *ui.Sig
 	})
 }
 
+const (
+	keyTaskCopyRelease = "task_copy_release"
+	keyTaskCopyLink    = "task_copy_link"
+)
+
+// Only expose stable, public GitHub entry points. Source records the actual
+// transport and must never be used to construct a URL for the clipboard.
+func taskDownloadLink(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.ForceQuery || strings.ContainsAny(u.Path, invalidPathChars) || path.Clean(u.Path) != u.Path {
+		return emptyString
+	}
+	if repo, _, _ := network.SourceArchive(u); repo != emptyString {
+		return u.String()
+	}
+	q, err := github.Parse(raw)
+	if err != nil {
+		return emptyString
+	}
+	return q.AssetURL
+}
+
 func (v *desktopShell) taskDetails(item *ui.Store[downloader.Task]) {
 	t := item.Peek()
 	ui.Column().Style(s.Width(s.Fill), s.Padding(dip10, dip14), s.Gap(dip7), s.Radius(dip14), s.Background(insetColor)).Children(func() {
@@ -840,7 +865,15 @@ func (v *desktopShell) taskDetails(item *ui.Store[downloader.Task]) {
 				if t.Resource.Repo != emptyString {
 					ui.Text(t.Resource.Owner+pathSlash+t.Resource.Repo).Style(bodyStyle, s.SingleLine(true), s.MinWidth(dip0), s.Shrink(flexUnit)).TooltipTruncated()
 				}
+				release := github.Release{Owner: t.Resource.Owner, Repo: t.Resource.Repo, Tag: t.Resource.Tag}
+				page := releaseURL(release)
+				if page != emptyString {
+					taskIconButton(iconGitHub, v.tr(keyReleaseGithub), func() { v.openPolicy(page) }).Style(s.Width(dip26), s.Height(dip26), s.Padding(dip5))
+				}
 				space()
+				if page != emptyString {
+					copyValue(keyTaskCopyRelease, func() string { return release.Owner + pathSlash + release.Repo + singleSpace + release.Tag })
+				}
 				if t.Resource.Tag != emptyString {
 					copyValue(keyCopyVersion, func() string { return item.Peek().Resource.Tag })
 				}
@@ -848,6 +881,10 @@ func (v *desktopShell) taskDetails(item *ui.Store[downloader.Task]) {
 		}
 		field(keyTaskOrigin, func() {
 			v.taskSourceBadge(item, true)
+			if link := taskDownloadLink(t.Resource.URL); link != emptyString {
+				space()
+				copyValue(keyTaskCopyLink, func() string { return link })
+			}
 		})
 		ui.Show(func() bool { return item.Get().FinalSHA256 != emptyString }, func() {
 			field(keyTaskSha, func() {

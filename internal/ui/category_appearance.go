@@ -130,6 +130,9 @@ func (a *categoryUI) appearanceButton(open *ui.Signal[bool], current func() stor
 	})
 	ui.Popover(anchor, open, func(panel ui.Element) {
 		panel.Style(s.Width(dip309), s.Padding(dip10, dip12), s.Gap(dip4), hairline, s.Radius(dip14), s.Background(s.Palette.Surface))
+		if v.inspecting.Peek().id != unsetID {
+			panel.Style(detailPopup)
+		}
 		apply := func(c store.Category) {
 			if draft != nil {
 				draft.Set(c)
@@ -207,6 +210,9 @@ func (a *categoryUI) customColor(current func() store.Category, apply func(store
 	})
 	ui.Popover(trigger, open, func(panel ui.Element) {
 		panel.Style(s.Width(dip265), s.Padding(dip12), s.Gap(dip10), hairline, s.Radius(dip14), s.Background(s.Palette.Surface))
+		if v.inspecting.Peek().id != unsetID {
+			panel.Style(detailPopup)
+		}
 		color := ui.NewSignal(v.window.Theme().Resolve(categoryInk(current().Color)))
 		line(func() {
 			ui.Icon(icons.Must(categorySymbol(current().Icon))).Style(s.Width(dip20), s.Height(dip20), s.Radius(dip4), s.Dynamic(func() s.Attr { return a.iconInk(color.Get()) }))

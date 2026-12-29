@@ -11,17 +11,19 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/lifei6671/github-downloader/internal/github"
 	"github.com/lifei6671/github-downloader/internal/network"
 )
 
 const (
-	sentenceStops    = ".!?。！？"
-	batchCount       = 16
-	batchSize        = 4000
-	maxBatches       = 32
-	translateTimeout = 90 * time.Second
-	queryField       = "q"
-	targetCode       = "zh-Hans"
+	sentenceStops         = ".!?。！？"
+	batchCount            = 16
+	batchSize             = 4000
+	maxBatches            = 32
+	translateTimeout      = 90 * time.Second
+	queryField            = "q"
+	targetCode            = "zh-Hans"
+	releaseTranslationKey = "release-translation"
 )
 
 var ErrTranslation = errors.New("invalid translation")
@@ -123,6 +125,19 @@ func (s *Service) translationFile(b Book, engine network.Translator) string {
 	return s.file(b.ID, translationKey, b.Repo, b.Ref, b.Path, b.Digest, targetCode, string(engine))
 }
 
+func cachedTranslation(file string, text []string) Translation {
+	var result Translation
+	if !readCache(file, &result) || len(result) == first {
+		return nil
+	}
+	for _, t := range text {
+		if result[t] == empty {
+			return nil
+		}
+	}
+	return result
+}
+
 func (s *Service) Translate(ctx context.Context, b Book, engine network.Translator, text []string, progress Progress) (Translation, error) {
 	gate := s.gates[engine]
 	if gate == nil || len(text) == first {
@@ -136,18 +151,8 @@ func (s *Service) Translate(ctx context.Context, b Book, engine network.Translat
 		return nil, e
 	}
 	file := s.translationFile(b, engine)
-	result := make(Translation)
-	if readCache(file, &result) && len(result) > first {
-		valid := true
-		for _, t := range text {
-			if result[t] == empty {
-				valid = false
-				break
-			}
-		}
-		if valid && s.Valid(b) {
-			return result, nil
-		}
+	if result := cachedTranslation(file, text); result != nil && s.Valid(b) {
+		return result, nil
 	}
 	if b.Stale || time.Since(b.Checked) >= fresh {
 		return nil, ErrStale
@@ -157,7 +162,12 @@ func (s *Service) Translate(ctx context.Context, b Book, engine network.Translat
 	if err := s.check(ctx, b); err != nil {
 		return nil, err
 	}
-	result, e = s.translateGroups(ctx, engine, groups, progress, func() bool { return s.Valid(b) })
+	result, e := s.translateGroups(ctx, engine, groups, progress, func() error {
+		if !s.Valid(b) {
+			return ErrRevoked
+		}
+		return nil
+	})
 	if e != nil {
 		return nil, e
 	}
@@ -165,10 +175,10 @@ func (s *Service) Translate(ctx context.Context, b Book, engine network.Translat
 	return result, nil
 }
 
-// TranslateRelease sends only user-requested prose from a public repository.
-// Release notes have no README file identity and never enter its disk cache.
-func (s *Service) TranslateRelease(ctx context.Context, target Target, engine network.Translator, text []string) (Translation, error) {
-	if s.gates[engine] == nil || len(text) == first || target.ID <= first {
+// TranslateRelease verifies the public repository even for an exact URL without
+// a known ID. Its cache holds only the requested prose, not the rendered Markdown.
+func (s *Service) TranslateRelease(ctx context.Context, target Target, release github.Release, engine network.Translator, text []string) (Translation, error) {
+	if s.gates[engine] == nil || len(text) == first || target.ID < first {
 		return nil, ErrTranslation
 	}
 	groups, err := batches(text)
@@ -178,13 +188,49 @@ func (s *Service) TranslateRelease(ctx context.Context, target Target, engine ne
 	ctx, cancel := context.WithTimeout(ctx, translateTimeout)
 	defer cancel()
 	stamp := s.start(target.ID)
-	if _, err = s.parent(ctx, target, stamp); err != nil {
+	parent, err := s.parent(ctx, target, stamp)
+	if err != nil {
 		return nil, err
 	}
-	return s.translateGroups(ctx, engine, groups, nil, func() bool { return s.valid(target.ID, stamp) })
+	if target.ID == first {
+		target.ID = parent.ID
+		stamp.Repo = s.start(target.ID).Repo
+	}
+	valid := func() bool { return s.valid(target.ID, stamp) }
+	if !valid() {
+		return nil, ErrRevoked
+	}
+	file := s.file(target.ID, releaseTranslationKey, target.Repo, key(text...), targetCode, string(engine))
+	if result := cachedTranslation(file, text); result != nil && valid() {
+		return result, nil
+	}
+	// A public parent does not establish that an old release body is current.
+	// Check again after waiting for the engine and before each outgoing batch.
+	owner, repo, _ := strings.Cut(target.Repo, slash)
+	release.RepositoryID, release.Owner, release.Repo = target.ID, owner, repo
+	result, err := s.translateGroups(ctx, engine, groups, nil, func() error {
+		if !valid() {
+			return ErrRevoked
+		}
+		if err := s.git.CheckRepositoryRelease(ctx, release, release.Tag, false); err != nil {
+			if errors.Is(err, github.ErrReleaseWithdrawn) || errors.Is(err, github.ErrSubscriptionIdentity) {
+				return ErrStale
+			}
+			return err
+		}
+		if !release.FreshForUse() || !s.git.PreviewFresh(ctx, owner, repo, release.FetchedAt) {
+			return ErrStale
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.put(ctx, target.ID, stamp, file, result)
+	return result, nil
 }
 
-func (s *Service) translateGroups(ctx context.Context, engine network.Translator, groups [][]string, progress Progress, valid func() bool) (Translation, error) {
+func (s *Service) translateGroups(ctx context.Context, engine network.Translator, groups [][]string, progress Progress, validate func() error) (Translation, error) {
 	gate := s.gates[engine]
 	result := make(Translation)
 	select {
@@ -210,8 +256,8 @@ func (s *Service) translateGroups(ctx context.Context, engine network.Translator
 		if err = ctx.Err(); err != nil {
 			return nil, err
 		}
-		if !valid() {
-			return nil, ErrRevoked
+		if err := validate(); err != nil {
+			return nil, err
 		}
 		data, until, err := s.net.Translate(ctx, engine, body)
 		if err != nil {
@@ -231,8 +277,8 @@ func (s *Service) translateGroups(ctx context.Context, engine network.Translator
 			result[v] = output[j]
 		}
 	}
-	if !valid() {
-		return nil, ErrRevoked
+	if err := validate(); err != nil {
+		return nil, err
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()

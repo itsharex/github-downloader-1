@@ -37,7 +37,7 @@ func (p *cardOrderPreview) motion(id int64) s.Attr {
 
 // Rebase each mounted card onto its new slot, including any unfinished
 // motion. The grid handles virtualization and the pointer owns the copy.
-func (p *cardOrderPreview) show(d appDrag, next []library.Card, cols int, step float32) {
+func (p *cardOrderPreview) show(d appDrag, next []library.Card, cols int, step, pitch float32) {
 	before := p.items.Peek()
 	if before == nil && next == nil {
 		return
@@ -64,7 +64,7 @@ func (p *cardOrderPreview) show(d appDrag, next []library.Card, cols int, step f
 		}
 		o := p.offsets[id]
 		o.X.Jump(o.X.Peek() + float32(i%cols-j%cols)*step)
-		o.Y.Jump(o.Y.Peek() + float32(i/cols-j/cols)*(appCellHeight+appCellGap))
+		o.Y.Jump(o.Y.Peek() + float32(i/cols-j/cols)*pitch)
 		o.X.Set(dip0)
 		o.Y.Set(dip0)
 	}
@@ -73,8 +73,8 @@ func (p *cardOrderPreview) show(d appDrag, next []library.Card, cols int, step f
 
 // Hit-test the original slots, never the moving cards. An item crossing
 // the pointer must not send the preview back the other way.
-func (d appDrag) insertion(at ui.Point, cols int, step float32) int {
-	row := max(firstIndex, int((at.Y+appCellGap/centerDivisor)/appCellPitch))
+func (d appDrag) insertion(at ui.Point, cols int, step, pitch float32) int {
+	row := max(firstIndex, int((at.Y+appCellGap/centerDivisor)/pitch))
 	col := max(firstIndex, min(cols-lastIndexOffset, int((at.X+appCellGap/centerDivisor)/step)))
 	cell := row*cols + col
 	to := min(cell, len(d.visible))
@@ -84,7 +84,7 @@ func (d appDrag) insertion(at ui.Point, cols int, step float32) int {
 		}
 		after := at.X >= float32(col)*step+(step-appCellGap)/centerDivisor
 		if cols == singleColumn {
-			after = at.Y >= float32(row*appCellPitch)+appCellHeight/centerDivisor
+			after = at.Y >= float32(row)*pitch+(pitch-appCellGap)/centerDivisor
 		}
 		if after {
 			to++
@@ -106,10 +106,11 @@ func (a *categoryUI) bindCardOrder(p *cardOrderPreview, scroll *ui.ScrollState, 
 	update := func(d appDrag, at ui.Point, over bool) {
 		box := grid.LayoutBounds()
 		cols := columns()
+		pitch := appGridCell(a.v.compactLibrary()).pitch()
 		step := (box.W - a.v.layout.Peek().margin + appCellGap) / float32(cols)
 		to := missingIndex
 		if over {
-			to = d.insertion(ui.Point{X: at.X - box.X, Y: at.Y - box.Y + scroll.Y()}, cols, step)
+			to = d.insertion(ui.Point{X: at.X - box.X, Y: at.Y - box.Y + scroll.Y()}, cols, step, pitch)
 		}
 		if last == to {
 			return
@@ -119,7 +120,7 @@ func (a *categoryUI) bindCardOrder(p *cardOrderPreview, scroll *ui.ScrollState, 
 		if to >= firstIndex {
 			next = ui.MoveItems(d.visible, d.rows, to)
 		}
-		p.show(d, next, cols, step)
+		p.show(d, next, cols, step, pitch)
 	}
 	ui.Watch(scroll.Y, func(_, _ float32) {
 		if drag.sourceID != unsetID {

@@ -616,10 +616,10 @@ func TestSearchCategory(t *testing.T) {
 	}
 }
 
-func TestFindOnlyVisibleAssets(t *testing.T) {
+func TestLibraryAssetsWithoutSearch(t *testing.T) {
 	tt, v := categoryFixture(t, false)
 	cards := sampleCards(cardCount1)
-	cards[firstIndex].Latest = github.Release{Owner: testO, Repo: testR, Tag: testV2, Body: sampleTestNotes, Assets: []github.Asset{{ID: sampleID1, Name: testWinX64Zip, Size: sampleBytes20}, {ID: sampleID2, Name: testWindowsX64Exe, Size: sampleBytes20}}}
+	cards[firstIndex].Latest = github.Release{Owner: testO, Repo: testR, Tag: testV2, Body: sampleTestNotes, Assets: []github.Asset{{ID: sampleID1, Name: testWinX64Zip, Size: sampleBytes20}, {ID: sampleID2, Name: testWinArm64Zip, Size: sampleBytes20}}}
 	v.cards.Set(cards)
 	v.inspecting.Set(appInspection{id: sampleID1, tab: keyReleaseNotes})
 	tt.Frame()
@@ -630,15 +630,21 @@ func TestFindOnlyVisibleAssets(t *testing.T) {
 	if tt.HasText(v.tr(keyCloseSearch)()) {
 		t.Fatal(msgHiddenSearchActivated)
 	}
+	pickDetailFilter(t, tt, v, keyRuleArch, keyReleaseAmd64)
 	tt.Key(ui.Cmd, ui.KeyF)
 	tt.Frame()
-	if !tt.Focused(v.tr(keyFindAsset)()) {
-		t.Fatal(msgNoAttachmentSearch)
+	if _, found := tt.AccessNamed(v.tr(keyFindAsset)()); found || !tt.HasExactText(testWinX64Zip) || tt.HasExactText(testWinArm64Zip) {
+		t.Fatal(tt.Texts())
+	}
+	pickDetailFilter(t, tt, v, keyRuleArch, keyReleaseArm64)
+	if !tt.HasExactText(testWinArm64Zip) || tt.HasExactText(testWinX64Zip) {
+		t.Fatal(tt.Texts())
 	}
 	tt.Key(noModifiers, ui.KeyEscape)
 	tt.Frame()
-	if v.inspecting.Peek().id == unsetID {
-		t.Fatal(msgClosedInspectorWhileSearching)
+	tt.Advance(time.Second)
+	if v.inspecting.Peek().id != unsetID {
+		t.Fatal(tt.Texts())
 	}
 }
 
@@ -777,7 +783,6 @@ const (
 	msgCancelFollowedPointerOutside             = "cancel followed pointer outside"
 	msgCategoryDraftLost                        = "category draft lost"
 	msgCategorySearch                           = "category search"
-	msgClosedInspectorWhileSearching            = "closed inspector while searching"
 	msgEquivalentRepositoryNotRestored          = "equivalent repository not restored"
 	msgEscapeDidNotDismiss                      = "escape did not dismiss"
 	msgEscapeDidNotRestoreAssets                = "escape did not restore assets"
@@ -794,7 +799,6 @@ const (
 	msgMissingCancel                            = "missing cancel"
 	msgMissingCount                             = "missing count"
 	msgMovedDuringRefresh                       = "moved during refresh"
-	msgNoAttachmentSearch                       = "no attachment search"
 	msgNoConfirmation                           = "no confirmation"
 	msgNoRange                                  = "no range"
 	msgNotAllSelected                           = "not all selected"

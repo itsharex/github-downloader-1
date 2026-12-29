@@ -26,6 +26,11 @@ func (v *desktopShell) releaseResource(r github.Release, asset github.Asset) dow
 	return app.ReleaseResource(releaseRepositoryID(r, v.cards.Peek()), r, asset)
 }
 
+func matchesReleasePath(c *library.Card, path string, repositoryID int64) bool {
+	return c.Problem != keyIdentityChanged && strings.EqualFold(c.Repo, path) &&
+		(!c.RestorePending || repositoryID != unsetID && c.RepositoryID == repositoryID)
+}
+
 func releaseRepositoryID(r github.Release, cards []library.Card) int64 {
 	if r.RepositoryID != unsetID {
 		return r.RepositoryID
@@ -35,7 +40,7 @@ func releaseRepositoryID(r github.Release, cards []library.Card) int64 {
 	path := r.Owner + pathSlash + r.Repo
 	for i := range cards {
 		card := &cards[i]
-		if card.Problem == keyIdentityChanged || !strings.EqualFold(card.Repo, path) {
+		if !matchesReleasePath(card, path, r.RepositoryID) {
 			continue
 		}
 		if matched && id != card.RepositoryID {
@@ -286,7 +291,11 @@ func renderMarkdownNotes(body func() string, open func(string), code func(*markd
 }
 
 func (v *desktopShell) notesCode(block *markdown.CodeBlockView) {
-	ui.Column().Style(s.Width(s.Fill), hairline, s.Radius(dip12), s.Background(insetColor)).Children(func() {
+	v.renderNotesCode(block, hairline)
+}
+
+func (v *desktopShell) renderNotesCode(block *markdown.CodeBlockView, edge s.Attr) {
+	ui.Column().Style(s.Width(s.Fill), edge, s.Radius(dip12), s.Background(insetColor)).Children(func() {
 		ui.Row().Style(rowStyle, s.Padding(dip6, dip8, dip0, dip12)).Children(func() {
 			ui.Text(block.Language).Style(captionStyle, flexible, s.SingleLine(true)).Unselectable()
 			v.feedbackButton(v.tr(keyReleaseCopyCode), func(done func(string)) {
@@ -313,7 +322,7 @@ func (v *desktopShell) releaseMenu(trigger ui.Element, current func() github.Rel
 		return v.page.Get() + singleSpace + r.Owner + pathSlash + r.Repo
 	}, func(_, _ string) { open.Set(false) })
 	ui.Popover(trigger, open, func(panel ui.Element) {
-		glassMenuPanel(panel).Style(s.Width(dip300))
+		panel.Style(menuPanel, detailPopup, s.Width(dip300), s.Gap(dip6))
 		r := current()
 		page := ui.NewSignal(firstMenuPage)
 		shown := ui.NewSignalFunc(github.ReleaseListPage{Size: github.ReleasesPageSize}, nil)
@@ -357,12 +366,14 @@ func (v *desktopShell) releaseMenu(trigger ui.Element, current func() github.Rel
 			})
 		})
 		ui.Show(loading, func() {
-			line(func() {
-				ui.Spinner().Label(v.tr(keyWaitingIo))
-				ui.Text(v.tr(keyWorking)).Style(captionStyle, s.Padding(dip12))
+			ui.Row().Style(rowStyle, s.Justify(s.Center), s.Height(dip72)).Children(func() {
+				ui.Spinner().Style(s.Width(dip16), s.Height(dip16), s.TextColor(accentText)).Label(v.tr(keyWaitingIo))
+				ui.Text(v.tr(keyWorking)).Style(captionStyle)
 			})
 		}, func() {
-			ui.Show(func() bool { return len(items.Get()) == emptyCount }, func() { ui.Text(v.tr(keyReleaseNoVersions)).Style(captionStyle, s.Padding(dip12)) }, func() {
+			ui.Show(func() bool { return len(items.Get()) == emptyCount }, func() {
+				ui.Text(v.tr(keyReleaseNoVersions)).Style(captionStyle, s.Padding(dip16), s.Width(s.Fill), s.TextAlign(s.Center))
+			}, func() {
 				count := len(items.Peek())
 				scroll := menuScroll(ui.ScrollView()).Style(s.Width(s.Fill), s.Height(float32(min(count, visibleReleaseRows)*dip34)))
 				scroll.Children(func() {
@@ -370,7 +381,7 @@ func (v *desktopShell) releaseMenu(trigger ui.Element, current func() github.Rel
 						ui.For(items, func(item github.Release) string { return item.Tag }, func(item github.Release) {
 							selected := func() bool { return item.Tag == current().Tag }
 							ui.Button(emptyString).Label(item.Tag).AccessSelected(selected).
-								Style(menuItemStyle, s.Width(s.Fill), s.Height(dip34), s.Background(s.Transparent), s.BorderWidth(dip0), s.Hover(menuHighlight)).
+								Style(quietButtonStyle, menuItemStyle, s.Width(s.Fill), s.Height(dip34), s.When(selected, s.Background(navSelectionColor)), s.Hover(menuHighlight)).
 								Disabled(func() bool { return disabled() || releaseURL(item) == emptyString }).OnClick(func() {
 								open.Set(false)
 								if !selected() {
@@ -379,7 +390,7 @@ func (v *desktopShell) releaseMenu(trigger ui.Element, current func() github.Rel
 							}).Children(func() {
 								ui.Text(item.Tag).Style(versionStyle, s.MinWidth(dip0), s.Grow(flexUnit)).TooltipTruncated()
 								if assetmatch.IsPreview(item) {
-									ui.Text(v.tr(keyReleasePreview)).Style(captionStyle, s.Shrink(dip0))
+									ui.Text(v.tr(keyReleasePreview)).Style(detailBadgeStyle(compactPreviewInk, pair(compactViolet3, compactVioletDark3)))
 								}
 								ui.Show(selected, menuCheck)
 							})
@@ -388,10 +399,10 @@ func (v *desktopShell) releaseMenu(trigger ui.Element, current func() github.Rel
 				})
 			})
 			ui.Show(func() bool { return shown.Get().Number > firstMenuPage || shown.Get().More }, func() {
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-					ui.Button(v.tr(keyReleasePrevious)).Style(controlStyle).Disabled(func() bool { return shown.Get().Number == firstMenuPage }).OnClick(func() { page.Set(shown.Peek().Number - menuPageStep) })
+				ui.Row().Style(rowStyle, s.Justify(s.SpaceBetween), s.Background(detailBarFill), s.Radius(dip10), s.Padding(dip4)).Children(func() {
+					ui.Button(v.tr(keyReleasePrevious)).Style(detailHeaderAction).Disabled(func() bool { return shown.Get().Number == firstMenuPage }).OnClick(func() { page.Set(shown.Peek().Number - menuPageStep) })
 					ui.Text(func() string { return fmt.Sprint(shown.Get().Number) }).Style(captionStyle)
-					ui.Button(v.tr(keyReleaseNext)).Style(controlStyle).Disabled(func() bool { return !shown.Get().More || shown.Get().Number >= github.MaxPickerPage }).OnClick(func() { page.Set(shown.Peek().Number + menuPageStep) })
+					ui.Button(v.tr(keyReleaseNext)).Style(detailHeaderAction).Disabled(func() bool { return !shown.Get().More || shown.Get().Number >= github.MaxPickerPage }).OnClick(func() { page.Set(shown.Peek().Number + menuPageStep) })
 				})
 			})
 		})

@@ -71,7 +71,7 @@ func (v *desktopShell) ruleValidation(parent context.Context, e *subEditor, curr
 			})
 		})
 	}
-	ui.Column().Style(s.Width(s.Fill), hairline, s.Radius(dip10), s.Padding(dip2, dip10)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Background(detailBarFill), s.Radius(dip10), s.Padding(dip2, dip10)).Children(func() {
 		ui.Row().Style(rowStyle).Children(func() {
 			ui.Button(emptyString).Label(v.tr(keyHistoryDetails)).Expanded(expanded.Get).Style(quietButtonStyle, flexible, rowStyle, s.Height(ruleRowHeight), s.Padding(ruleZeroInset, ruleFieldGap)).OnClick(func() {
 				if total.Peek() > ruleFirstIndex {
@@ -147,13 +147,13 @@ func (v *desktopShell) ruleValidation(parent context.Context, e *subEditor, curr
 						space()
 						ui.Text(func() string { return fmt.Sprintf(v.tr(keySubResult)(), p.Count, size(p.Bytes)) }).Style(captionStyle)
 						if len(p.Added) > ruleFirstIndex {
-							ui.Text(fmt.Sprintf(v.tr(keyExtraCount)(), len(p.Added))).Style(badgeStyle(accentText, navSelectionColor))
+							ui.Text(fmt.Sprintf(v.tr(keyExtraCount)(), len(p.Added))).Style(detailBadgeStyle(accentText, navSelectionColor))
 						}
 						if len(p.Missing) > ruleFirstIndex {
 							ui.Text(fmt.Sprintf(v.tr(keyMissingCount)(), len(p.Missing))).Style(subWarn)
 						}
 						if len(p.Unavailable) > ruleFirstIndex {
-							ui.Text(fmt.Sprintf(v.tr(keyUnavailableCount)(), len(p.Unavailable))).Style(badgeStyle(s.Palette.TextMuted, insetColor))
+							ui.Text(fmt.Sprintf(v.tr(keyUnavailableCount)(), len(p.Unavailable))).Style(detailBadgeStyle(s.Palette.TextMuted, insetColor))
 						}
 						if !p.Changed() {
 							ui.Text(v.tr(keySameCount)).Style(subSuccess)
@@ -222,9 +222,9 @@ func (v *desktopShell) historyFile(a github.Asset, state historyFileStatus) {
 	style := s.Of(rowStyle, listRowStyle, s.Height(ruleFileHeight), s.Padding(ruleZeroInset, ruleFieldGap))
 	if state == historyExtra {
 		ink = accentText
-		badge = badgeStyle(accentText, navSelectionColor)
+		badge = detailBadgeStyle(accentText, navSelectionColor)
 	} else if state == historyUnavailable || state == historyRenamed {
-		badge = badgeStyle(ink, insetColor)
+		badge = detailBadgeStyle(ink, insetColor)
 	} else if state != historyMatched {
 		ink = s.Palette.Warning
 	}
@@ -292,9 +292,9 @@ func (v *desktopShell) adjustment(r github.Release, selected []github.Asset, row
 			})
 			if p := trial.Get(); p != nil {
 				ui.Button(v.tr(keySubAdjustCancel)).Style(subLink).OnClick(func() { trial.Set(nil) })
-				ui.Button(v.tr(keySubAdjustApply)).Style(controlStyle).OnClick(func() { apply(*p) })
+				ui.Button(v.tr(keySubAdjustApply)).Style(detailHeaderAction).OnClick(func() { apply(*p) })
 			} else {
-				ui.Button(v.tr(keySubAdjustPreview)).Style(controlStyle).OnClick(func() { trial.Set(&opt) })
+				ui.Button(v.tr(keySubAdjustPreview)).Style(detailHeaderAction).OnClick(func() { trial.Set(&opt) })
 			}
 		})
 	})

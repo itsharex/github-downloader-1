@@ -71,19 +71,85 @@ func TestKeyboardMoveAndEmpty(t *testing.T) {
 	}
 }
 
+const (
+	testTaskOriginalAsset  = "https://github.com/o/r/releases/download/older%2Frelease/tool.zip"
+	testTaskReleasePreview = "task-release-"
+	testTaskSignedQuery    = "?signature=temporary"
+	testTaskRedirectURL    = "https://release-assets.githubusercontent.com/file"
+	testTaskCredentialURL  = "https://user@github.com/o/r/releases/download/v1/app.zip"
+	testTaskTraversalURL   = "https://github.com/o/r/releases/download/v1/%2e%2e/app.zip"
+)
+
 func TestTaskDetailCopySafeFields(t *testing.T) {
 	tt, v := shellFixture(t)
 	tt.SetReduceMotion(true)
 	v.page.Set(pageDownloads)
-	task := downloader.Task{ID: testA, State: downloader.StateFailed, Path: testDownloadsToolZip, Error: sampleHTTP503, Resource: downloader.Resource{Tag: sampleV123, Owner: testO, Repo: testR}}
+	task := downloader.Task{ID: testA, State: downloader.StateFailed, Path: testDownloadsToolZip, Error: sampleHTTP503, Source: testGhProxy, Resource: downloader.Resource{Tag: testOlderRelease, Owner: testO, Repo: testR, URL: testTaskOriginalAsset}}
+	var opened string
+	v.openPolicy = func(link string) { opened = link }
 	v.tasks.Set([]downloader.Task{task})
 	tt.Frame()
 	tt.Frame()
 	click(t, tt, v.tr(keyTaskDetails)())
-	for key, want := range map[string]string{keyCopyVersion: task.Resource.Tag, keyCopyReason: v.taskError(task.Error), keyTaskCopyPath: task.Path} {
+	menuPreview(t, tt, testTaskReleasePreview+languageChinese)
+	tt.Resize(testDIP820, testDIP600)
+	v.language.Set(languageEnglish)
+	tt.Frame()
+	tt.Advance(time.Second)
+	menuPreview(t, tt, testTaskReleasePreview+languageEnglish)
+	for key, want := range map[string]string{
+		keyCopyVersion:     task.Resource.Tag,
+		keyCopyReason:      v.taskError(task.Error),
+		keyTaskCopyPath:    task.Path,
+		keyTaskCopyRelease: testO + pathSlash + testR + singleSpace + testOlderRelease,
+		keyTaskCopyLink:    testTaskOriginalAsset,
+	} {
 		click(t, tt, v.tr(key)())
 		if tt.Clipboard() != want {
 			t.Fatal(key, tt.Clipboard())
+		}
+	}
+	click(t, tt, v.tr(keyReleaseGithub)())
+	if opened != urlGithubComORReleasesTagOlderRelease {
+		t.Fatal(opened)
+	}
+}
+
+func TestTaskDirectLinkActions(t *testing.T) {
+	tt, v := shellFixture(t)
+	tt.Resize(testDIP820, testDIP600)
+	tt.SetReduceMotion(true)
+	v.language.Set(languageEnglish)
+	v.page.Set(pageDownloads)
+	task := downloader.Task{ID: testA, State: downloader.StateCompleted, Path: testDownloadsToolZip, Resource: downloader.Resource{URL: urlGithubComORReleasesDownloadV1AppZip}}
+	v.tasks.Set([]downloader.Task{task})
+	tt.Frame()
+	tt.Frame()
+	click(t, tt, v.tr(keyTaskDetails)())
+	for _, key := range []string{keyTaskCopyRelease, keyCopyVersion, keyReleaseGithub} {
+		if _, ok := tt.Find(v.tr(key)()); ok {
+			t.Fatal(key, tt.Texts())
+		}
+	}
+	click(t, tt, v.tr(keyTaskCopyLink)())
+	if tt.Clipboard() != task.Resource.URL {
+		t.Fatal(tt.Clipboard())
+	}
+}
+
+func TestTaskDownloadLink(t *testing.T) {
+	for _, raw := range []string{urlGithubComORArchiveRefsTagsV1Zip, urlGithubComORReleasesDownloadV1AppZip} {
+		if link := taskDownloadLink(raw); link != raw {
+			t.Fatal(link)
+		}
+	}
+	for _, raw := range []string{
+		emptyString, urlGithubComORReleasesTagV2, testTaskRedirectURL + testTaskSignedQuery, testTaskCredentialURL, testTaskTraversalURL,
+		urlExampleOrg + pathSlash + urlGithubComORReleasesDownloadV1AppZip,
+		urlGithubComORArchiveRefsTagsV1Zip + testTaskSignedQuery, urlGithubComORReleasesDownloadV1AppZip + testTaskSignedQuery,
+	} {
+		if link := taskDownloadLink(raw); link != emptyString {
+			t.Fatal(link)
 		}
 	}
 }

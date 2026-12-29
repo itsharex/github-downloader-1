@@ -151,18 +151,14 @@ func (a *categoryUI) cardCategoryInfo(id int64) store.Category {
 	return store.Category{Name: a.v.tr(keyUncategorized)(), Icon: iconBox3}
 }
 
-func (a *categoryUI) cardCategory(c library.Card, compact func() bool) {
-	category := ui.NewMemo(func() store.Category { return a.cardCategoryInfo(c.CategoryID) })
-	ui.Row().Style(s.Align(s.Center), s.Gap(dip3), s.Margin(dip0, dip0, dip0, dip5), s.Shrink(dip0)).Children(func() {
+func (a *categoryUI) cardCategory(c library.Card, style s.Attr) {
+	ui.Dynamic(func() {
 		if i := a.v.market.published()[c.RepositoryID]; c.CategoryHint != emptyString && i != nil {
-			mark := a.v.market.itemSymbol(i.Package.Category)
-			ui.Icon(icons.Must(mark.icon)).Style(s.Width(dip14), s.Height(dip14), s.Shrink(dip0), s.TextColor(mark.ink))
-			ui.Text(c.CategoryHint).Style(captionStyle, s.SingleLine(true), s.MaxWidth(dip88)).TooltipTruncated()
+			gridCategoryBadge(a.v.market.itemSymbol(i.Package.Category).icon, c.CategoryHint, style)
 			return
 		}
-		ui.Icon(func() *ui.SVG { return icons.Must(categorySymbol(category.Get().Icon)) }).Style(
-			s.Width(dip14), s.Height(dip14), s.Shrink(dip0), s.Dynamic(func() s.Attr { return a.iconInk(categoryInk(category.Get().Color)) }))
-		ui.Text(func() string { return category.Get().Name }).Style(captionStyle, s.SingleLine(true), s.MaxWidth(dip88), s.When(compact, s.MaxWidth(dip52))).TooltipTruncated()
+		cat := a.cardCategoryInfo(c.CategoryID)
+		gridCategoryBadge(categorySymbol(cat.Icon), cat.Name, style)
 	})
 }
 
@@ -248,20 +244,24 @@ func (a *categoryUI) moveMenu(m *ui.MenuParts, current int64, cards []library.Ca
 func (a *categoryUI) picker(current func() int64, choose func(int64), width float32, disabled func() bool, edit *ui.Signal[*categoryEdit], style ...s.Attr) {
 	ui.Column().Style(s.Width(width), s.MinWidth(dip0), s.Shrink(flexUnit)).Children(func() {
 		ui.Show(func() bool { return edit.Get() != nil }, func() { a.editor(edit) }, func() {
+			var popup []s.Attr
+			if a.v.inspecting.Peek().id != unsetID {
+				popup = []s.Attr{detailPopup}
+			}
 			a.menuButton(func() string { return a.name(current()) }, ui.NewSignal(false), func(m *ui.MenuParts) {
 				a.menu(m, current(), choose, func() { edit.Set(newCategoryEdit(store.Category{}, choose)) })
-			}).Style(s.Width(s.Fill)).Style(style...).Disabled(disabled)
+			}, popup...).Style(s.Width(s.Fill)).Style(style...).Disabled(disabled)
 		})
 	})
 }
 
-func (a *categoryUI) menuButton(label func() string, open *ui.Signal[bool], menu func(*ui.MenuParts)) ui.Element {
+func (a *categoryUI) menuButton(label func() string, open *ui.Signal[bool], menu func(*ui.MenuParts), popup ...s.Attr) ui.Element {
 	b := ui.Button(emptyString).Label(label).Style(controlStyle, hairline, s.Background(panelColor), s.Height(dip36), s.Radius(dip10), s.Padding(dip0, dip12), s.Gap(dip8), s.Shrink(dip0)).Children(func() {
 		ui.Text(label).Style(s.SingleLine(true), s.FontSize(fontSize12), s.MinWidth(dip0), s.Shrink(flexUnit)).TooltipTruncated()
 		space()
 		ui.Icon(icons.Must(iconArrowDownS)).Style(s.Width(dip14), s.Height(dip14), s.TextColor(s.Palette.TextMuted), s.Shrink(dip0))
 	})
-	libraryMenu(b.MenuBase(open), menu, ui.Placement{Side: ui.SideBottom, Offset: dip5})
+	styledMenu(b.MenuBase(open), popup, menu, ui.Placement{Side: ui.SideBottom, Offset: dip5})
 	return b
 }
 
@@ -412,6 +412,9 @@ func (a *categoryUI) editor(state *ui.Signal[*categoryEdit]) {
 				if e.message.Get() != emptyString {
 					return s.BorderColor(s.Palette.Danger)
 				}
+				if state != a.edit && v.inspecting.Get().id != unsetID {
+					return s.Of(detailSoftField, s.FocusWithin(s.Shadow(s.BoxShadow{Inset: true, Spread: dip1, Color: s.Palette.Focus})))
+				}
 				return s.FocusWithin(s.BorderColor(inverse), s.Shadow(s.BoxShadow{Spread: dip2, Color: menuEdge}))
 			}))
 		field.Children(func() {
@@ -467,9 +470,13 @@ func (a *categoryUI) editActions(bar ui.Element, e *categoryEdit, submit, cancel
 	if e.item.Peek().ID != unsetID {
 		action = keySaveCategory
 	}
+	edge := s.Of(hairline, s.BorderColor(menuEdge))
+	if v.inspecting.Peek().id != unsetID {
+		edge = s.BorderWidth(float32(dip0))
+	}
 	shortcut := strings.Replace(ui.ShortcutText(ui.Cmd, ui.KeyEnter), addSymbol+ui.ShortcutText(noModifiers, ui.KeyEnter), enterSymbol, primaryAction)
 	bar.Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Height(dip36), s.Shrink(dip0), s.Padding(dip3, dip3, dip3, dip6), s.Gap(dip3),
-		hairline, s.BorderColor(menuEdge), s.Radius(dip10),
+		edge, s.Radius(dip10),
 		s.Shadow(s.BoxShadow{Y: dip3, Blur: dip10, Spread: -dip2, Color: pair(hex0B173118, hex00000050)})).
 		Material(menuGlass{}).Children(func() {
 		ui.Text(func() string { return fmt.Sprintf(v.tr(keyCategoryEditKeys)(), shortcut) }).
@@ -478,7 +485,7 @@ func (a *categoryUI) editActions(bar ui.Element, e *categoryEdit, submit, cancel
 		iconButton(iconCheck, v.tr(action), submit).Style(button, s.Background(inverse), s.TextColor(onInverse),
 			s.Hover(s.Background(pair(hex424655, hexC3C6D7))), s.Pressed(s.Background(pair(hex191B23, hexCBDCFF)))).
 			KeyShortcuts(ui.Cmd, ui.KeyEnter).Disabled(a.busy)
-		iconButton(iconClose, v.tr(keyCancel), cancel).Style(button, s.Background(insetColor), hairline, s.BorderColor(menuEdge)).
+		iconButton(iconClose, v.tr(keyCancel), cancel).Style(button, s.Background(insetColor), edge).
 			KeyShortcuts(noModifiers, ui.KeyEscape).Disabled(a.busy)
 	})
 }
@@ -780,12 +787,7 @@ func (a *categoryUI) cardSelection(c library.Card, preview bool) {
 func (a *categoryUI) cardSelectionTarget(c library.Card) {
 	chosen := func() bool { return a.selected.Has(c.ID) }
 	label := func() string { return fmt.Sprintf(a.v.tr(keySelectApp)(), c.Name()) }
-	ui.Button(emptyString).Label(label).Style(titleButtonStyle, s.Position(s.Absolute), s.Left(dip0), s.Top(dip0), s.Width(s.Fill), s.Height(s.Fill), s.Radius(dip20), s.Dynamic(func() s.Attr {
-		if chosen() {
-			return s.Of(hairline, s.BorderColor(accentText))
-		}
-		return s.Of()
-	}), s.FocusVisible(hairline, s.BorderColor(s.Palette.Focus)), s.Pressed(s.Background(accentText.Alpha(ratio0p12))), s.Hover(s.Background(s.Palette.SurfaceHover.Alpha(ratio0p15)))).AccessSelected(chosen).OnClick(func() { a.selectCard(c.ID, a.v.window.Modifiers()) })
+	ui.Button(emptyString).Label(label).Style(titleButtonStyle, s.Position(s.Absolute), s.Left(dip0), s.Top(dip0), s.Width(s.Fill), s.Height(s.Fill), s.Radius(gridCardRadius), s.FocusVisible(s.Background(accentText.Alpha(ratio0p18))), s.Pressed(s.Background(accentText.Alpha(ratio0p12)))).AccessSelected(chosen).OnClick(func() { a.selectCard(c.ID, a.v.window.Modifiers()) })
 }
 
 const (

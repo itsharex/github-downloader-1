@@ -25,6 +25,7 @@ const (
 	keyIntroGoogle      = "intro_google"
 	keyIntroMicrosoft   = "intro_microsoft"
 	keyIntroEngine      = "intro_engine"
+	keyIntroRefresh     = "intro_refresh"
 	keyIntroMachine     = "intro_machine"
 	keyIntroLanguage    = "intro_language"
 	keyIntroDefault     = "intro_default"
@@ -114,12 +115,17 @@ func (v *desktopShell) introduction(tab *ui.Signal[string], id int64, repo strin
 	if v.app == nil || v.app.Introductions == nil || repo == emptyString {
 		return
 	}
+	code := v.notesCode
+	if embedded {
+		code = func(block *markdown.CodeBlockView) { v.renderNotesCode(block, s.Of()) }
+	}
 	p := newIntroPage(introHost{
 		service: v.app.Introductions, background: func(fn func()) { v.background(fn) }, post: func(fn func()) { v.post(fn) }, open: func(href string) { v.openPolicy(href) },
-		text: func(key string) string { return v.tr(key)() }, code: v.notesCode,
+		text: func(key string) string { return v.tr(key)() }, code: code,
 	}, readme.Target{ID: id, Repo: repo})
 	p.v, p.embedded, p.description = v, embedded, description
 	p.scroll, p.offsets = ui.NewScrollState(), map[string]float32{}
+	p.engine.Set(v.prefs.Peek().Translator)
 	activeTab := keyIntro
 	if embedded {
 		activeTab = keyAppDetails
@@ -138,7 +144,7 @@ func (v *desktopShell) introduction(tab *ui.Signal[string], id int64, repo strin
 			p.load(p.request.Path, false)
 			box := ui.Column().Style(pageFill, s.Gap(dip8))
 			if embedded {
-				box.Style(s.Padding(dip0, dip18, dip14), s.Gap(dip14))
+				box.Style(s.Padding(dip0, detailReadmeInset, dip14), s.Gap(dip14))
 			}
 			box.Children(p.view)
 		})
@@ -242,6 +248,11 @@ func (p *introPage) load(file string, refresh bool) {
 				}
 				if final {
 					p.busy.Set(false)
+					// Wait for language discovery and revalidation. A cached preview may
+					// still be replaced by the project's own Chinese README.
+					if p.v != nil && p.v.prefs.Peek().AutoTranslateIntro && len(d.text) > emptyCount && !introBilingual(b.Options) {
+						p.translate()
+					}
 				}
 			})
 		}
@@ -379,13 +390,23 @@ func (p *introPage) translate() {
 	})
 }
 
-func (v *desktopShell) translationEngine(engine *ui.Signal[network.Translator]) ui.Element {
-	return choiceSelect(v, engine, []network.Translator{defaultTranslator, network.Google}, keyIntroEngine, func(e network.Translator) string {
-		if e == network.Google {
-			return v.tr(keyIntroGoogle)()
-		}
-		return v.tr(keyIntroMicrosoft)()
-	})
+func translationServices() []network.Translator {
+	return []network.Translator{defaultTranslator, network.Google}
+}
+
+func (v *desktopShell) translationName(e network.Translator) string {
+	if e == network.Google {
+		return v.tr(keyIntroGoogle)()
+	}
+	return v.tr(keyIntroMicrosoft)()
+}
+
+func (v *desktopShell) translationEngine(engine *ui.Signal[network.Translator], detail bool) ui.Element {
+	var popup []s.Attr
+	if detail {
+		popup = []s.Attr{detailPopup}
+	}
+	return choiceSelect(v, engine, translationServices(), keyIntroEngine, v.translationName, popup...)
 }
 
 // Match languageTabs: an unmarked README alongside a Chinese variant
@@ -408,8 +429,8 @@ func (p *introPage) controls(d *introDocument) {
 	style := s.Height(dip28)
 	translateStyle := s.Of(controlStyle, style, s.FontSize(fontSize12), s.TextColor(accentText))
 	if p.embedded {
-		style = detailAction
-		translateStyle = s.Of(detailAction, s.TextColor(accentText), s.BorderColor(accentText.Alpha(ratio0p5)), s.Background(insetColor))
+		style = detailHeaderAction
+		translateStyle = s.Of(style, s.TextColor(accentText), s.Background(insetColor))
 	}
 	if d == nil {
 		return
@@ -418,7 +439,7 @@ func (p *introPage) controls(d *introDocument) {
 		options := p.options.Get()
 		canTranslate := len(d.text) > emptyCount && !introBilingual(options)
 		if canTranslate {
-			v.translationEngine(p.engine).Style(style).Disabled(p.working.Get)
+			v.translationEngine(p.engine, p.embedded).Style(style).Disabled(p.working.Get)
 		}
 		hasTranslation := p.translated.Get() != nil
 		if len(options) > singleItem || hasTranslation {
@@ -488,14 +509,22 @@ func (p *introPage) languageTabs(d *introDocument, options []readme.Option, tran
 	}
 	size.disabled = func(string) bool { return p.busy.Get() || p.working.Get() }
 	if duplicate || len(keys) > introMaxTabs {
+		action := detailAction
+		var popup []s.Attr
+		if p.embedded {
+			action, popup = detailHeaderAction, []s.Attr{detailPopup}
+		}
 		choiceSelect(v, selection, keys, keyIntroLanguage, func(k string) string {
 			if counts[labels[k]] > singleItem {
 				return k
 			}
 			return size.label(k)
-		}).Style(detailAction, s.MaxWidth(dip168)).Disabled(func() bool { return p.busy.Get() || p.working.Get() })
+		}, popup...).Style(action, s.MaxWidth(dip168)).Disabled(func() bool { return p.busy.Get() || p.working.Get() })
 	} else {
-		v.filterTabs(selection, size, keys...).Label(v.tr(keyIntroLanguage))
+		tabs := v.filterTabs(selection, size, keys...).Label(v.tr(keyIntroLanguage))
+		if p.embedded {
+			tabs.Style(detailSoftField)
+		}
 	}
 	ui.Watch(selection.Get, func(next, prev string) {
 		if prev == emptyString || p.busy.Peek() {
@@ -578,11 +607,11 @@ func (p *introPage) reader() {
 			p.translated.Set(nil)
 		}
 	})
-	refreshStyle := projectActionStyle
+	refreshStyle, noticeEdge := projectActionStyle, hairline
 	toolbar := ui.Row().Style(s.Wrap(true), s.Align(s.Center), s.Gap(dip6), s.Shrink(dip0))
 	if p.embedded {
-		refreshStyle = detailAction
-		toolbar.Style(s.Margin(dip0, -dip18), s.Padding(dip14, dip18), s.Background(detailBase), s.BorderColor(detailEdge), s.BorderWidth(float32(dip0), dip0, hairlineWidth, dip0))
+		refreshStyle, noticeEdge = detailLinkAction, s.Of()
+		toolbar.Style(s.Margin(dip0, -detailReadmeInset), s.Padding(dip14, detailReadmeInset, dip4, detailReadmeInset))
 	} else {
 		toolbar.Style(s.Width(s.Fill))
 	}
@@ -601,10 +630,10 @@ func (p *introPage) reader() {
 		if !p.embedded {
 			space()
 		}
-		v.progressButton(iconRestart, v.tr(keyRefreshPage), p.busy.Get, nil).Style(refreshStyle).Disabled(p.busy.Get).OnClick(func() { p.load(p.request.Path, true) })
+		v.progressButton(iconRestart, v.tr(keyIntroRefresh), p.busy.Get, nil).Style(refreshStyle).Disabled(p.busy.Get).OnClick(func() { p.load(p.request.Path, true) })
 	})
 	ui.Show(func() bool { return p.notice.Get() != emptyString }, func() {
-		ui.Row().Style(rowStyle, s.Gap(dip8), s.When(func() bool { return p.notice.Get() == keyIntroFailed }, hairline, s.Background(insetColor), s.Padding(dip8), s.Radius(dip10))).Children(func() {
+		ui.Row().Style(rowStyle, s.Gap(dip8), s.When(func() bool { return p.notice.Get() == keyIntroFailed }, noticeEdge, s.Background(insetColor), s.Padding(dip8), s.Radius(dip10))).Children(func() {
 			ui.Text(func() string {
 				if p.notice.Get() == emptyString {
 					return emptyString

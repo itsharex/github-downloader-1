@@ -47,9 +47,9 @@ func (v *desktopShell) prepareRules(ctx context.Context, e *subEditor, source fu
 func (v *desktopShell) ruleDialogHeader(title, tag string, closeDialog func()) {
 	line(func() {
 		ui.Text(v.tr(title)).Style(dialogTitleStyle, s.SingleLine(true)).TooltipTruncated()
-		ui.Text(tag).Style(badgeStyle(accentText, navSelectionColor), s.SingleLine(true), s.MaxWidth(dip200)).TooltipTruncated()
+		ui.Text(tag).Style(detailBadgeStyle(accentText, navSelectionColor), s.SingleLine(true), s.MaxWidth(dip200)).TooltipTruncated()
 		space()
-		iconButton(iconClose, v.tr(keyDismiss), closeDialog)
+		iconButton(iconClose, v.tr(keyDismiss), closeDialog).Style(detailClose)
 	})
 }
 
@@ -90,7 +90,7 @@ func (v *desktopShell) ruleGenerator(ctx context.Context, panel ui.Element, e *s
 		}
 		return list
 	}
-	panel.Style(v.readingDialog(detailMotion), s.Dynamic(func() s.Attr {
+	panel.Style(v.readingDialog(detailMotion), subDialog, s.Dynamic(func() s.Attr {
 		size := v.viewport.Get()
 		w, h := float32(dip820), float32(dip630)
 		if len(options.Get()) == emptyCount {
@@ -129,8 +129,8 @@ func (v *desktopShell) ruleGenerator(ctx context.Context, panel ui.Element, e *s
 		visible := func(m assetRow) bool {
 			return (!only.Get() || chosen[m.Asset].Get()) && (ext.Get() == emptyString || m.format == ext.Get()) && (arch.Get() == emptyString || arch.Get() == m.arch) && strings.Contains(strings.ToLower(m.Name), strings.ToLower(strings.TrimSpace(search.Get())))
 		}
-		ui.Row().Style(rowStyle, s.Gap(dip5), s.Wrap(true), subDivider).Children(func() {
-			ui.TextInput(search).Placeholder(v.tr(keySubSearch)).Label(v.tr(keySubSearch)).Style(flexible, searchStyle, rulePlaceholder, s.MinWidth(dip90))
+		ui.Row().Style(rowStyle, s.Gap(dip5), s.Wrap(true), subToolbar).Children(func() {
+			ui.TextInput(search).Placeholder(v.tr(keySubSearch)).Label(v.tr(keySubSearch)).Style(flexible, searchStyle, detailSoftField, rulePlaceholder, s.MinWidth(dip90))
 			for _, filter := range []struct {
 				field *ui.Signal[string]
 				label string
@@ -152,7 +152,7 @@ func (v *desktopShell) ruleGenerator(ctx context.Context, panel ui.Element, e *s
 					}
 
 					return k
-				}).Style(s.Height(dip32))
+				}, detailPopup).Style(detailSoftControl)
 			}
 			ui.Checkbox(only, emptyString).Label(v.tr(keySubSelectedOnly)).Children(func() { ui.Text(v.tr(keySubSelectedOnly)).Style(captionStyle) })
 			ui.Button(v.tr(keySubSelectVisible)).Style(subLink).OnClick(func() {
@@ -169,7 +169,7 @@ func (v *desktopShell) ruleGenerator(ctx context.Context, panel ui.Element, e *s
 			})
 		})
 		scrollView().Style(flexible, insetScrollStyle).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), hairline, s.Radius(dip10)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Background(detailBarFill), s.Radius(dip10)).Children(func() {
 				for _, m := range rows {
 					ui.Row().Hidden(func() bool { return !visible(m) }).Style(rowStyle, listRowStyle, s.Height(dip41), s.Padding(dip0, dip10), s.When(chosen[m.Asset].Get, s.Background(navSelectionColor))).Children(func() {
 						ui.Checkbox(chosen[m.Asset], emptyString).Label(m.Name).Style(flexible, s.Padding(dip4, dip0)).Children(func() {
@@ -180,7 +180,7 @@ func (v *desktopShell) ruleGenerator(ctx context.Context, panel ui.Element, e *s
 							label = m.format
 						}
 						if label != emptyString {
-							ui.Text(label).Style(badgeStyle(s.Palette.TextMuted, insetColor), s.MaxWidth(dip116)).TooltipTruncated()
+							ui.Text(label).Style(detailBadgeStyle(s.Palette.TextMuted, insetColor), s.MaxWidth(dip116)).TooltipTruncated()
 						}
 						ui.Text(size(m.Size)).Style(captionStyle, s.Width(dip68))
 					})
@@ -201,10 +201,10 @@ func (v *desktopShell) ruleGenerator(ctx context.Context, panel ui.Element, e *s
 				return fmt.Sprintf(v.tr(keySubSelection)(), len(list), len(rows), size(total))
 			}).Style(flexible, labelStyle, s.TextColor(accentText))
 		})
-		ui.Row().Style(rowStyle, subDivider).Children(func() {
+		ui.Row().Style(rowStyle, subToolbar).Children(func() {
 			space()
-			ui.Button(v.tr(keyCancel)).Style(controlStyle).OnClick(closeDialog)
-			ui.Button(v.tr(keySubGenerate)).Style(primaryStyle).Disabled(func() bool { return running.Get() || len(selected()) == emptyCount }).OnClick(func() {
+			ui.Button(v.tr(keyCancel)).Style(detailHeaderAction).OnClick(closeDialog)
+			ui.Button(v.tr(keySubGenerate)).Style(detailPrimaryButton).Disabled(func() bool { return running.Get() || len(selected()) == emptyCount }).OnClick(func() {
 				list := selected()
 				running.Set(true)
 				v.work(func() {

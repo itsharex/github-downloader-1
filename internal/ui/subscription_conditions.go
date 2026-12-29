@@ -102,7 +102,7 @@ func (v *desktopShell) ruleConditions(f *ruleFields, busy func() bool, changed f
 		})
 		ui.Column().Style(s.Width(s.Fill), s.Gap(ruleFieldGap)).Children(func() {
 			ui.Text(v.tr(keyRulePattern)).Style(captionStyle).Tooltip(v.tr(keyRulePatternHelp))
-			ui.TextInput(f.pattern).Placeholder(v.tr(keyRulePatternHint)).Label(v.tr(keyRulePattern)).Tooltip(v.tr(keyRulePatternHelp)).Style(searchStyle, s.Width(s.Fill), s.Height(ruleFieldHeight), rulePlaceholder).Disabled(busy).OnChange(changed)
+			ui.TextInput(f.pattern).Placeholder(v.tr(keyRulePatternHint)).Label(v.tr(keyRulePattern)).Tooltip(v.tr(keyRulePatternHelp)).Style(searchStyle, detailSoftField, s.Width(s.Fill), s.Height(ruleFieldHeight), rulePlaceholder).Disabled(busy).OnChange(changed)
 		})
 	})
 }
@@ -116,13 +116,13 @@ func (v *desktopShell) conditionPicker(label string, field *ui.Signal[string], c
 		return v.conditionSummary(field.Get())
 	}
 	trigger := ui.Button(emptyString).Label(v.tr(label)).Expanded(open.Get).Disabled(busy).Style(
-		quietButtonStyle, rowStyle, recessed, s.Width(s.Fill), s.Height(ruleFieldHeight), s.Padding(ruleZeroInset, ruleFieldInset), s.Radius(ruleRadius), s.When(open.Get, s.BorderColor(accentText)),
+		quietButtonStyle, rowStyle, recessed, detailSoftField, s.Width(s.Fill), s.Height(ruleFieldHeight), s.Padding(ruleZeroInset, ruleFieldInset), s.Radius(ruleRadius), s.When(open.Get, s.Background(navSelectionColor)),
 	).OnClick(func() { open.Set(!open.Peek()) }).Children(func() {
 		ui.Text(summary).Style(flexible, bodyStyle, s.SingleLine(true), s.When(func() bool { return field.Get() == emptyString }, s.TextColor(s.Palette.TextMuted))).TooltipTruncated()
 		ui.Icon(icons.Must(iconArrowDownS)).Style(s.Width(ruleIconSize), s.Height(ruleIconSize), s.TextColor(s.Palette.TextMuted))
 	})
 	ui.Popover(trigger, open, func(panel ui.Element) {
-		menuScroll(glassMenuPanel(panel)).Style(s.Width(ruleMenuWidth), s.MaxHeight(ruleMenuHeight), s.Overflow(s.Scroll))
+		menuScroll(popupPanel(panel, detailPopup)).Style(s.Width(ruleMenuWidth), s.MaxHeight(ruleMenuHeight), s.Overflow(s.Scroll))
 		for _, value := range append([]string{emptyString}, choices...) {
 			title := func() string {
 				if value == emptyString {

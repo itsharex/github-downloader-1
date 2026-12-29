@@ -53,7 +53,7 @@ func (v *desktopShell) subscriptionReview(ctx context.Context, e *subEditor) {
 			})
 			ui.Text(item.Directory).Style(captionStyle, s.SingleLine(true)).TooltipTruncated()
 		}
-		ui.Button(v.tr(keySubApprove)).Style(controlStyle).Disabled(func() bool {
+		ui.Button(v.tr(keySubApprove)).Style(detailHeaderAction).Disabled(func() bool {
 			if !e.enabled.Get() || e.busy.Get() {
 				return true
 			}

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/lifei6671/github-downloader/internal/app"
 	"github.com/lifei6671/github-downloader/internal/downloader"
 	"github.com/lifei6671/github-downloader/internal/github"
 	"github.com/lifei6671/github-downloader/internal/library"
@@ -293,6 +294,43 @@ func TestSearchAssetStatusRequiresIdentity(t *testing.T) {
 	tasks[secondIndex].Resource.AssetID = a.ID
 	if got := releaseStatuses(r, r.Assets, tasks, cards)[a]; len(got) != singleItem || got[firstIndex].id != testC {
 		t.Fatal(got)
+	}
+}
+
+func TestRestoredReleaseNeedsVerifiedRepository(t *testing.T) {
+	ctx := t.Context()
+	a, err := app.Open(ctx, t.TempDir(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	_, v := shellFixture(t)
+	now := time.Now().UTC()
+	in := store.BackupLibrary{Entries: []store.BackupEntry{{ID: sampleID1, Repo: testOR, RepositoryID: sampleID8, AddedAt: now}}}
+	if _, err = a.Store.RestoreLibrary(ctx, in, false, nil, false, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	cards, err := a.Library.Cards(ctx, a.Preferences().Library)
+	if err != nil || len(cards) != singleItem {
+		t.Fatal(err, cards)
+	}
+	v.cards.Set(cards)
+	r := github.Release{Owner: testO, Repo: testR, Tag: testV2}
+	asset := github.Asset{Name: testWinX64Zip, URL: urlGithubComORReleasesDownloadAssetStatus, Size: sampleBytes2}
+	resource := v.releaseResource(r, asset)
+	if resource.RepositoryID != unsetID || releaseCard(r, cards) != nil {
+		t.Error(resource.RepositoryID)
+	}
+	if err = a.Store.RecordDownload(ctx, testOR, resource.RepositoryID, store.History{TaskID: testA, CompletedAt: now.Add(time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := a.Store.Library(ctx)
+	if err != nil || len(rows) != wantCount2 || len(rows[firstIndex].History) != emptyCount || rows[singleItem].RepositoryID != unsetID {
+		t.Fatal(err, rows)
+	}
+	r.RepositoryID = sampleID1
+	if v.releaseResource(r, asset).RepositoryID != sampleID1 {
+		t.Fatal(r)
 	}
 }
 

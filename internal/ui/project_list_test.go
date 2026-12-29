@@ -85,6 +85,7 @@ func TestProjectListMergeAndReturn(t *testing.T) {
 			var hidden *ui.Signal[bool]
 			var busy *ui.Signal[int64]
 			var selected int64
+			var chosen projectAction
 			initial := make([]app.Project, wantCount30)
 			for i := range initial {
 				initial[i] = app.Project{SearchResult: github.SearchResult{ID: int64(i + indexStep), Owner: testProjectOwner, Repo: fmt.Sprintf(testProjectName, i), Stars: sampleCount20, Description: testProjectDesc, Language: testProjectLang, PushedAt: time.Now()}}
@@ -109,7 +110,7 @@ func TestProjectListMergeAndReturn(t *testing.T) {
 				busy = ui.NewSignal(int64(unsetID))
 				ui.Column().Style(pageFill, s.Background(canvasColor), s.Padding(dip12)).Children(func() {
 					ui.Column().Style(panelStyle, pageFill, s.Padding(dip12)).Hidden(hidden).Children(func() {
-						list = v.projectList(rows.Get, busy.Get, func(item app.Project) { selected = projectKey(item) })
+						list = v.projectList(rows.Get, busy.Get, func(item app.Project, action projectAction) { selected, chosen = projectKey(item), action })
 					})
 				})
 			}, testDIP820, testDIP600)
@@ -121,17 +122,36 @@ func TestProjectListMergeAndReturn(t *testing.T) {
 				t.Fatal(list.scroll.MaxY(), len(list.buttons), tt.Texts())
 			}
 			menuPreview(t, tt, testProjectPreview+lang)
-			at := list.buttons[sampleID2].LayoutBounds().Center()
-			tt.Press(at, primaryPointerButton)
 			next := slices.Clone(initial)
-			next[firstIndex].ID = cardCount100
-			next = append(next[:singleItem:singleItem], initial...)
-			rows.Set(next)
-			frame()
-			tt.Release(at)
-			frame()
-			if selected != sampleID2 {
-				t.Fatal(selected, list.scroll.Y(), at)
+			// Keep the first row stationary so the virtual list's own anchor
+			// cannot hide a lost press or focus on the second row.
+			next = slices.Insert(next, indexStep, app.Project{SearchResult: github.SearchResult{ID: cardCount100, Owner: testProjectOwner, Repo: testProjectTitle}})
+			for _, action := range []projectAction{projectVersions, projectDownload, projectAbout} {
+				list.reset()
+				rows.Set(initial)
+				frame()
+				selected = unsetID
+				target := list.buttons[sampleID2].action(action)
+				at := target.LayoutBounds().Center()
+				tt.Press(at, primaryPointerButton)
+				rows.Set(next)
+				frame()
+				tt.Release(at)
+				frame()
+				if selected != sampleID2 || chosen != action || list.scroll.Y() != projectRowHeight {
+					t.Error(action, selected, chosen, list.scroll.Y(), at)
+				}
+				list.reset()
+				rows.Set(initial)
+				frame()
+				list.buttons[sampleID1].Focus()
+				list.buttons[sampleID2].action(action).Focus()
+				frame()
+				rows.Set(next)
+				frame()
+				if !list.buttons[sampleID2].action(action).Focused() || list.scroll.Y() != projectRowHeight {
+					t.Error(action, list.focused, list.scroll.Y())
+				}
 			}
 			list.scroll.ScrollTo(dip0, projectRowHeight*sampleCount10+dip12)
 			frame()

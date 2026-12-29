@@ -17,6 +17,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/lifei6671/github-downloader/internal/app"
+	"github.com/lifei6671/github-downloader/internal/assetmatch"
 	"github.com/lifei6671/github-downloader/internal/catalog"
 	"github.com/lifei6671/github-downloader/internal/downloader"
 	"github.com/lifei6671/github-downloader/internal/github"
@@ -272,6 +273,18 @@ func TestMarketRepeatFlight(t *testing.T) {
 		if !ok || !visible || moving.W >= start.W || moving.Center().Y >= start.Center().Y {
 			t.Fatal(p.Name, start, moving)
 		}
+		if item == &view.Items[secondIndex] {
+			prefs := v.prefs.Peek()
+			prefs.CompactMarket = true
+			v.prefs.Set(prefs)
+			tt.Advance(testMilliseconds16 * time.Millisecond)
+			if d.flight.Peek() != nil {
+				t.Fatal(p.Name, moving)
+			}
+			prefs.CompactMarket = false
+			v.prefs.Set(prefs)
+			tt.Frame()
+		}
 		tt.Advance(flightDuration)
 		if d.flight.Peek() != nil {
 			t.Fatal(p.Name)
@@ -287,6 +300,28 @@ func TestMarketRepeatFlight(t *testing.T) {
 		t.Fatal(entry)
 	}
 	save(first)
+
+	// A late completion must not animate from the previous grid.
+	click(t, tt, v.tr(keyMarketUnsave)())
+	reload()
+	var pending func()
+	background := v.background
+	v.background = func(fn func()) { pending = fn }
+	d.addMarket(first)
+	v.background = background
+	prefs := v.prefs.Peek()
+	prefs.CompactMarket = true
+	v.prefs.Set(prefs)
+	tt.Frame()
+	if pending == nil {
+		t.Fatal(first.Package.Name)
+	}
+	pending()
+	tt.Frame()
+	if d.flight.Peek() != nil {
+		t.Fatal(d.flight.Peek())
+	}
+	reload()
 
 	// The card, sidebar counts and category filter must agree after re-adding.
 	list, err := a.Library.Categories(ctx)
@@ -888,18 +923,31 @@ func TestMarketDetailScrollOverFiles(t *testing.T) {
 	menuPreview(t, tt, catalogDetail+hyphen+keyReleaseAssets)
 }
 
+func detailFilterTab(tt *ui.Tester, v *desktopShell, field, option string) (ui.AccessInfo, bool) {
+	group, ok := tt.AccessByRole(ui.RoleTabList, v.tr(field)())
+	if ok {
+		for _, tab := range tt.AccessAll() {
+			if tab.ParentID == group.ID && tab.Role == ui.RoleTab && tab.Name == v.tr(option)() {
+				return tab, true
+			}
+		}
+	}
+	return ui.AccessInfo{}, false
+}
+
 func detailFilterIs(tt *ui.Tester, v *desktopShell, field, option string) bool {
-	info, ok := tt.AccessNamed(v.tr(field)())
-	return ok && info.Value == v.tr(option)()
+	tab, ok := detailFilterTab(tt, v, field, option)
+	return ok && tab.Selected
 }
 
 func pickDetailFilter(t *testing.T, tt *ui.Tester, v *desktopShell, field, option string) {
 	t.Helper()
-	if detailFilterIs(tt, v, field, option) {
-		return
+	tab, ok := detailFilterTab(tt, v, field, option)
+	if !ok || tab.Disabled || tab.Offscreen {
+		t.Fatal(field, option, tab)
 	}
-	click(t, tt, v.tr(field)())
-	click(t, tt, v.tr(option)())
+	tt.ClickAt(tab.Bounds.Center())
+	tt.Frame()
 	if !detailFilterIs(tt, v, field, option) {
 		t.Fatal(field, option, tt.Texts())
 	}
@@ -937,6 +985,14 @@ func TestMarketDetailTabs(t *testing.T) {
 		t.Fatal(tt.Texts())
 	}
 	menuPreview(t, tt, keyReleaseNotes+hyphen+pageMarket)
+	original := v.viewport.Peek()
+	tt.Resize(testDIP2560, testDIP1080)
+	tt.Frame()
+	if dialog, found := tt.AccessByRole(ui.RoleDialog, emptyString); !found || dialog.Bounds.W != introExpectedDialogMax {
+		t.Fatal(dialog.Bounds)
+	}
+	tt.Resize(original.Width, original.Height)
+	tt.Frame()
 	click(t, tt, v.tr(keyReleaseAssets)())
 	showAll := func() {
 		t.Helper()
@@ -964,24 +1020,14 @@ func TestMarketDetailTabs(t *testing.T) {
 	}
 	tt.Key(ui.Cmd, ui.KeyF)
 	tt.Frame()
-	tt.Type(testLinuxArm64)
-	tt.Frame()
-	if !tt.HasExactText(testLinuxArm64) || tt.HasExactText(win) {
-		t.Fatal(tt.Texts())
-	}
-	tt.Key(noModifiers, ui.KeyEscape)
-	tt.Frame()
-	if !tt.HasExactText(win) {
+	if _, found := tt.AccessNamed(v.tr(keyFindAsset)()); found || !tt.HasExactText(testLinuxArm64) || !tt.HasExactText(win) {
 		t.Fatal(tt.Texts())
 	}
 	pickDetailFilter(t, tt, v, keyRuleArch, keyReleaseAmd64)
 	pickDetailFilter(t, tt, v, keyRuleOS, keyReleaseLinux)
-	click(t, tt, v.tr(keyRuleArch)())
-	if x64, ok := tt.AccessNamed(v.tr(keyReleaseAmd64)()); !ok || !x64.Disabled || !detailFilterIs(tt, v, keyRuleArch, keyReleaseArch) {
+	if x64, ok := detailFilterTab(tt, v, keyRuleArch, keyReleaseAmd64); !ok || !x64.Disabled || !detailFilterIs(tt, v, keyRuleArch, keyReleaseArch) {
 		t.Fatal(x64, tt.Texts())
 	}
-	tt.Key(noModifiers, ui.KeyEscape)
-	tt.Frame()
 	if !tt.HasExactText(testLinuxArm64) || tt.HasExactText(win) || !tt.HasExactText(catalogLinux+singleSpace+testTargetARM64) {
 		t.Fatal(tt.Texts())
 	}
@@ -1563,16 +1609,39 @@ func TestMarketQuickResponsiveDialog(t *testing.T) {
 	tt.SetScale(testRatio1p5)
 	tt.Frame()
 	tt.Frame()
-	click(t, tt, quickFixtureMips)
+	// Follow the highlight above the glyphs across rows and back to one row.
+	sample := func(label string) ui.Point {
+		t.Helper()
+		tab, ok := tt.Find(label)
+		if !ok {
+			t.Fatal(label)
+		}
+		return ui.Point{X: tab.Center().X * testRatio1p5, Y: (tab.Y + testDIP5) * testRatio1p5}
+	}
+	all := v.tr(keyReleaseArch)()
+	start := sample(all)
+	fill := tt.Image().RGBAAt(int(start.X), int(start.Y))
+	highlighted := func(label string) bool {
+		point := sample(label)
+		return tt.Image().RGBAAt(int(point.X), int(point.Y)) == fill
+	}
+	tt.SetReduceMotion(false)
+	if err := tt.Click(quickFixtureMips); err != nil {
+		t.Fatal(err)
+	}
+	if !highlighted(all) || highlighted(quickFixtureMips) {
+		t.Fatal(start, sample(quickFixtureMips))
+	}
 	tt.Advance(testMilliseconds250 * time.Millisecond)
 	menuPreview(t, tt, fmt.Sprintf(quickPreviewName, v.language.Peek(), float32(testDIP820)))
-	if !tt.Checked(quickFixtureMips) || q.filter.arch.Peek() != quickFixtureMips {
+	if !tt.Checked(quickFixtureMips) || q.filter.arch.Peek() != quickFixtureMips || highlighted(all) || !highlighted(quickFixtureMips) {
 		t.Fatal(q.filter.arch.Peek())
 	}
+	tt.SetReduceMotion(true)
 	tt.Resize(testDIP1440, testDIP900)
 	tt.Frame()
 	tt.Advance(testMilliseconds250 * time.Millisecond)
-	if !tt.Checked(quickFixtureMips) || !tt.HasExactText(r.files[len(r.files)-lastIndexOffset].Name) {
+	if !tt.Checked(quickFixtureMips) || !tt.HasExactText(r.files[len(r.files)-lastIndexOffset].Name) || !highlighted(quickFixtureMips) {
 		t.Fatal(tt.Texts())
 	}
 }
@@ -1640,7 +1709,11 @@ func checkMarketCardClicks(t *testing.T, tt *ui.Tester, v *desktopShell, p catal
 	panel := v.market.anchors[-p.Repository.NumericID()].Bounds()
 	name := categoryPoint(t, tt, p.Name)
 	icon := ui.Point{X: panel.X + testDIP36, Y: panel.Y + testDIP36}
-	repo := categoryPoint(t, tt, marketRepo(p))
+	repository, found := tt.AccessByRole(ui.RoleText, marketRepo(p))
+	if !found {
+		t.Fatal(marketRepo(p))
+	}
+	repo := repository.Bounds.Center()
 	bookmark, ok := tt.Find(v.tr(keyMarketSave)())
 	if !ok {
 		t.Fatal(keyMarketSave)
@@ -1649,7 +1722,11 @@ func checkMarketCardClicks(t *testing.T, tt *ui.Tester, v *desktopShell, p catal
 	for _, pt := range []ui.Point{panel.Center(), repo, blank, categoryPoint(t, tt, p.Description), categoryPoint(t, tt, v.tr(keyMarketPublishedTime)())} {
 		tt.MoveTo(pt)
 		tt.Frame()
-		if tt.Cursor() != s.CursorDefault {
+		want := s.CursorDefault
+		if pt == repo {
+			want = s.CursorText
+		}
+		if tt.Cursor() != want {
 			t.Fatal(msgUnexpectedButtonCursor, pt, tt.Cursor())
 		}
 		for _, count := range []int{singleItem, sampleCount2} {
@@ -1663,7 +1740,11 @@ func checkMarketCardClicks(t *testing.T, tt *ui.Tester, v *desktopShell, p catal
 	for _, pt := range []ui.Point{name, icon, categoryPoint(t, tt, v.tr(keyAppDetails)())} {
 		tt.MoveTo(pt)
 		tt.Frame()
-		if tt.Cursor() != s.CursorDefault {
+		want := s.CursorDefault
+		if pt == name {
+			want = s.CursorPointer
+		}
+		if tt.Cursor() != want {
 			t.Fatal(msgUnexpectedButtonCursor, pt, tt.Cursor())
 		}
 		tt.ClickAt(pt)
@@ -1961,7 +2042,7 @@ func TestLibraryBookmarkDisplaysMarketVersionWithPreviewsEnabled(t *testing.T) {
 		t.Fatal(err)
 	}
 	v.cardView = view
-	library.IndexTargets(cards, nil)
+	library.IndexTargets(cards, nil, v.language.Peek())
 	v.cards.Set(cards)
 	v.page.Set(pageLibrary)
 	tt.Frame()
@@ -1994,7 +2075,7 @@ func TestLibraryUsesMarketSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	v.cardView = view
-	library.IndexTargets(cards, nil)
+	library.IndexTargets(cards, nil, v.language.Peek())
 	v.cards.Set(cards)
 	tt.Frame()
 	menuPreview(t, tt, sharedCardPreview)
@@ -2109,5 +2190,157 @@ func TestLibraryUsesMarketSnapshot(t *testing.T) {
 	tt.Frame()
 	if tt.HasExactText(p.Description) || !tt.HasExactText(testV2) {
 		t.Fatal(tt.Texts())
+	}
+}
+
+func TestCompactMarketFollowsChannel(t *testing.T) {
+	_, view := libraryMarketFixture(t)
+	i := &view.Items[firstIndex]
+	i.Display.Release.Tag = testV200
+	r, err := i.SnapshotComparison()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := library.Card{Entry: store.Entry{RepositoryID: i.Package.Repository.NumericID(), Repo: marketRepo(i.Package), History: []store.History{
+		{Tag: testV300, Prerelease: true, ReleaseID: r.ID + sampleID1}, {Tag: testV1, ReleaseID: r.ID + sampleID2},
+	}}, Latest: github.Release{Tag: r.Tag}}
+	d := &catalogUI{}
+	for _, live := range []bool{false, true} {
+		if live {
+			c.Latest.ID = r.ID
+			d.live = map[string]*marketRelease{i.Package.ID: {plan: &app.CatalogPlan{ReleaseID: r.ID, CheckedAt: time.Now()}}}
+		}
+		i.Package.Policy.Channel = catalog.Stable
+		if got := d.marketReleaseState(i, c); got != keyUpdateAvailable {
+			t.Error(live, got)
+		}
+		i.Package.Policy.Channel = catalog.Mixed
+		if got := d.marketReleaseState(i, c); got != keyDifferentVersion {
+			t.Error(live, got)
+		}
+	}
+}
+
+func TestCompactMarketReleaseIdentity(t *testing.T) {
+	_, view := libraryMarketFixture(t)
+	i := &view.Items[firstIndex]
+	d := &catalogUI{}
+	r, err := i.SnapshotComparison()
+	if err != nil || r.ID == unsetID || r.Assets != nil {
+		t.Fatal(err, r)
+	}
+	h := store.History{ReleaseID: r.ID + indexStep, Tag: r.Tag, AssetID: sampleID1}
+	card := library.Card{Entry: store.Entry{Repo: marketRepo(i.Package), RepositoryID: i.Package.Repository.NumericID(), History: []store.History{h}}, Latest: github.Release{Tag: r.Tag}}
+	if got := d.marketReleaseState(i, card); got != keyDifferentVersion {
+		t.Fatal(got)
+	}
+	card.History[firstIndex].ReleaseID = r.ID
+	if got := d.marketReleaseState(i, card); got != keyDownloadedLatest {
+		t.Fatal(got)
+	}
+	sample := i.Display.Profiles[firstIndex].Assets[firstIndex]
+	i.Market.Assets = []catalog.Asset{{ID: sample.ID, Name: sample.Name, Size: sample.Size}}
+	r, err = i.SnapshotComparison()
+	if err != nil || len(r.Assets) != singleItem {
+		t.Fatal(err, r)
+	}
+	card.History[firstIndex].AssetID = r.Assets[firstIndex].ID + indexStep
+	if got := d.marketReleaseState(i, card); got != keyCardAssetChanged {
+		t.Fatal(got)
+	}
+	card.History[firstIndex].AssetID = r.Assets[firstIndex].ID
+	if got := d.marketReleaseState(i, card); got != keyDownloadedLatest {
+		t.Fatal(got)
+	}
+	i.Display.Release = nil
+	if got := d.marketReleaseState(i, card); got != keyUnknownVersion {
+		t.Fatal(got)
+	}
+	card.Latest.ID = r.ID
+	plan := &app.CatalogPlan{ReleaseID: r.ID, CheckedAt: time.Now()}
+	d.live = map[string]*marketRelease{i.Package.ID: {plan: plan}}
+	if got := d.marketReleaseState(i, card); got != keyCardAssetChanged {
+		t.Fatal(got)
+	}
+	plan.Files = []app.CatalogFile{{Asset: r.Assets[firstIndex]}}
+	if got := d.marketReleaseState(i, card); got != keyDownloadedLatest {
+		t.Fatal(got)
+	}
+}
+
+func TestCompactMarketLockedSubset(t *testing.T) {
+	_, view := libraryMarketFixture(t)
+	i := &view.Items[firstIndex]
+	sample := i.Display.Profiles[firstIndex].Assets[firstIndex]
+	head := i.Display.Release
+	lock := catalog.Asset{ID: sample.ID, Name: sample.Name, Size: sample.Size}
+	i.Package.Policy = catalog.Policy{Mode: catalog.Pinned, ID: head.ID, Tag: head.Tag, Locked: []catalog.Asset{lock}}
+	r, err := i.SnapshotComparison()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &catalogUI{}
+	h := store.History{ReleaseID: r.ID, Tag: r.Tag, AssetID: sampleID1}
+	card := library.Card{Entry: store.Entry{Repo: marketRepo(i.Package), RepositoryID: i.Package.Repository.NumericID(), History: []store.History{h}}, Latest: github.Release{Tag: r.Tag}}
+	if got := d.marketReleaseState(i, card); got != keyDownloadedLatest {
+		t.Error(got)
+	}
+	i.Market.Assets = []catalog.Asset{lock, {ID: fmt.Sprint(sampleID1), Name: testLinuxX64Zip, Size: sampleBytes100}}
+	if got := d.marketReleaseState(i, card); got != keyDownloadedLatest {
+		t.Error(got)
+	}
+	card.Latest.ID = r.ID
+	plan := &app.CatalogPlan{ReleaseID: r.ID, CheckedAt: time.Now(), Files: []app.CatalogFile{{Asset: github.Asset{ID: sampleID2, Name: sample.Name}}}}
+	d.live = map[string]*marketRelease{i.Package.ID: {plan: plan}}
+	if got := d.marketReleaseState(i, card); got != keyDownloadedLatest {
+		t.Error(got)
+	}
+
+	// A missing, unlisted file tells us nothing, but a matching file
+	// still has authoritative update metadata.
+	plan.Files[firstIndex].Asset.UpdatedAt = testV2
+	card.History = append(card.History, store.History{ReleaseID: r.ID, Tag: r.Tag, AssetID: sampleID2, UpdatedAt: testV1})
+	if got := d.marketReleaseState(i, card); got != keyCardAssetChanged {
+		t.Error(got)
+	}
+}
+
+func TestCompactMarketUsesProfileSize(t *testing.T) {
+	profile := catalog.Profile{ID: testGenericTarget, OS: catalog.Platform(runtime.GOOS), Arch: catalog.Architecture(runtime.GOARCH), Rules: []assetmatch.Rule{{ID: testGenericTarget, Enabled: true, Policy: assetmatch.All, Extension: zipFormat}}}
+	i := &app.CatalogItem{Package: catalog.Package{Profiles: []catalog.Profile{profile}}}
+	r := github.Release{ID: sampleID1, RepositoryID: sampleID42, Tag: testV1, Assets: []github.Asset{{ID: sampleID1, Name: testWindowsX64Exe, Size: sampleBytes2}, {ID: sampleID2, Name: testAppZip, Size: sampleBytes100}}}
+	tracked := &trackedMarketRelease{release: r}
+	if err := tracked.matched.matchFiles(t.Context(), i.Package, r); err != nil {
+		t.Fatal(err)
+	}
+	d := catalogUI{tracked: map[*app.CatalogItem]*trackedMarketRelease{i: tracked}, published: func() map[int64]*app.CatalogItem { return map[int64]*app.CatalogItem{r.RepositoryID: i} }}
+	if got := d.compactMarketBytes(i, r); got != sampleBytes100 {
+		t.Fatal(got, tracked.matched.files)
+	}
+	r.ID++
+	if got := d.compactMarketBytes(i, r); got != emptyCount {
+		t.Fatal(got)
+	}
+}
+
+func TestMarketCardStateAcrossDensities(t *testing.T) {
+	_, view := libraryMarketFixture(t)
+	_, v := shellWithTheme(t, false)
+	i := &view.Items[firstIndex]
+	i.Package.Policy.Channel = catalog.Stable
+	r, err := i.SnapshotComparison()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := library.Card{Entry: store.Entry{RepositoryID: i.Package.Repository.NumericID(), Repo: marketRepo(i.Package), History: []store.History{{ReleaseID: r.ID, Tag: r.Tag}}}, State: keyCardAssetChanged}
+	for _, compact := range []bool{false, true} {
+		p := v.prefs.Peek()
+		p.CompactMarket = compact
+		p.Library.IncludePrereleases = true
+		v.prefs.Set(p)
+		data := v.market.marketCardData(i, &c)
+		if data.State != keyDownloadedLatest || gridCardProblem(data) != emptyString {
+			t.Error(compact, data.State, gridCardProblem(data))
+		}
 	}
 }

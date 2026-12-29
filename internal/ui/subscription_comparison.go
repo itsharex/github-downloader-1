@@ -173,7 +173,7 @@ func (v *desktopShell) confirmRule(ctx context.Context, e *subEditor, r github.R
 							return fmt.Sprintf(v.tr(key)(), len(opt.Rules))
 						}
 						counts := v.comparisonCounts(assetmatch.Compare(r, selected, opt.Rules, true))
-						ui.Button(emptyString).Label(label).AccessSelected(active).Style(quietButtonStyle, flexible, hairline, s.Radius(dip12), s.Padding(dip8, dip12), s.Direction(s.Vertical), s.Gap(dip4), s.When(active, s.Background(navSelectionColor), s.BorderColor(accentText))).OnClick(func() {
+						ui.Button(emptyString).Label(label).AccessSelected(active).Style(quietButtonStyle, flexible, s.Background(detailBarFill), s.Radius(dip12), s.Padding(dip8, dip12), s.Direction(s.Vertical), s.Gap(dip4), s.When(active, s.Background(navSelectionColor))).OnClick(func() {
 							trial.Set(nil)
 							index.Set(i)
 							tab.Set(ruleFirstIndex)
@@ -192,7 +192,7 @@ func (v *desktopShell) confirmRule(ctx context.Context, e *subEditor, r github.R
 					}
 				})
 			})
-			ui.Column().Style(s.Width(s.Fill), hairline, s.Radius(dip12), s.Padding(dip8, dip12), s.Gap(dip6)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Background(detailBarFill), s.Radius(dip12), s.Padding(dip8, dip12), s.Gap(dip6)).Children(func() {
 				line(func() {
 					open := func() bool { return !summary() }
 					label := func() string {
@@ -246,9 +246,9 @@ func (v *desktopShell) confirmRule(ctx context.Context, e *subEditor, r github.R
 								}
 								ui.Text(v.tr(group.key)).Style(captionStyle)
 								for _, w := range group.words {
-									style := badgeStyle(accentText, navSelectionColor)
+									style := detailBadgeStyle(accentText, navSelectionColor)
 									if group.key == keySubExclude {
-										style = badgeStyle(s.Palette.Danger, insetColor)
+										style = detailBadgeStyle(s.Palette.Danger, insetColor)
 									}
 									ui.Text(w).Style(style, s.SingleLine(true), s.MaxWidth(dip140)).TooltipTruncated()
 								}
@@ -292,13 +292,13 @@ func (v *desktopShell) confirmRule(ctx context.Context, e *subEditor, r github.R
 	ui.Show(func() bool {
 		return len(refresh.report.Get()) > ruleFirstIndex && ready() && !anyEdited() && trial.Get() == nil
 	}, func() { v.historyReport(refresh.report) })
-	ui.Row().Style(rowStyle, subDivider).Children(func() {
+	ui.Row().Style(rowStyle, subToolbar).Children(func() {
 		overflow := func() bool { return len(e.fields.Get())+len(options[index.Get()].Rules) > assetmatch.MaxRules }
 		exact := func() bool {
 			c := result.Get()
 			return c != nil && c.Match == len(selected) && c.Extra == ruleFirstIndex && c.Missing == ruleFirstIndex
 		}
-		ui.Button(v.tr(keySubReselect)).Style(controlStyle).OnClick(func() {
+		ui.Button(v.tr(keySubReselect)).Style(detailHeaderAction).OnClick(func() {
 			if !ready() {
 				history.Set(nil)
 			}
@@ -356,8 +356,8 @@ func (v *desktopShell) confirmRule(ctx context.Context, e *subEditor, r github.R
 				})
 			})
 		})
-		ui.Button(v.tr(keyCancel)).Style(controlStyle).OnClick(closeDialog)
-		ui.Button(v.tr(keyAddRuleGroup)).Style(primaryStyle).Disabled(func() bool { return pending.Get() || overflow() || !exact() || trial.Get() != nil }).OnClick(func() {
+		ui.Button(v.tr(keyCancel)).Style(detailHeaderAction).OnClick(closeDialog)
+		ui.Button(v.tr(keyAddRuleGroup)).Style(detailPrimaryButton).Disabled(func() bool { return pending.Get() || overflow() || !exact() || trial.Get() != nil }).OnClick(func() {
 			if e.addSelection(v, r, rules()) {
 				closeDialog()
 			}
@@ -373,7 +373,7 @@ func (v *desktopShell) comparisonFiles(r github.Release, selected []github.Asset
 			unmatched = append(unmatched, a)
 		}
 	}
-	ui.Column().Style(s.Width(s.Fill), hairline, s.Radius(dip10)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Background(detailBarFill), s.Radius(dip10)).Children(func() {
 		ui.Row().Style(rowStyle, s.Background(insetColor), s.Padding(dip4, dip10), s.Radius(dip9)).Children(func() {
 			disclosureButton(v.tr(keySubCurrentResult), func() bool { return !hide.Get() }, func() { hide.Set(!hide.Peek()) })
 			ui.Text(v.tr(keySubCurrentResult)).Style(labelStyle)
@@ -388,7 +388,7 @@ func (v *desktopShell) comparisonFiles(r github.Release, selected []github.Asset
 			if key == keySubMissing {
 				style = subWarn
 			} else if key != keySubExpected {
-				style = badgeStyle(accentText, navSelectionColor)
+				style = detailBadgeStyle(accentText, navSelectionColor)
 			}
 			ui.Row().Style(rowStyle, listRowStyle, s.Padding(dip6, dip10), s.When(func() bool { return key == keySubMissing }, s.Background(pair(hexFFEFD2, hex513917)))).Children(func() {
 				ui.Text(v.tr(key)).Style(style)
