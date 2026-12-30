@@ -576,6 +576,10 @@ func TestCatalogConfirmDialog(t *testing.T) {
 	}
 	hit(keyDismiss)
 	hit(keyMarketQuery)
+	// Only the Windows x64 asset exists in both releases. Select it
+	// explicitly so the round trip tests the same filters on every host.
+	pickDetailFilter(t, tt, v, keyRuleOS, keyReleaseWindows)
+	pickDetailFilter(t, tt, v, keyRuleArch, keyReleaseAmd64)
 	if !tt.HasExactText(v.tr(keyMarketLive)()) || !tt.HasExactText(fixtureBinary) || !tt.HasText(published(latest)) {
 		t.Fatal(tt.Texts())
 	}
@@ -608,6 +612,9 @@ func TestCatalogConfirmDialog(t *testing.T) {
 	hit(keyReleaseVersions)
 	click(t, tt, fixtureCurrentTag)
 	tt.Frame()
+	if !detailFilterIs(tt, v, keyRuleOS, keyReleaseWindows) || !detailFilterIs(tt, v, keyRuleArch, keyReleaseAmd64) {
+		t.Fatal(tt.Texts())
+	}
 	if !tt.HasExactText(v.tr(keyMarketLive)()) || tt.HasExactText(v.tr(keyMarketLatest)()) || tt.HasExactText(fixtureMacName) || !tt.HasExactText(fixtureBinary) || tt.HasExactText(v.tr(keyAssetMissing)()) {
 		t.Fatal(tt.Texts())
 	}
@@ -689,7 +696,10 @@ func TestCatalogConfirmDialog(t *testing.T) {
 		tt.Frame()
 	}
 	openPicker()
-	if !tt.HasExactText(v.tr(keyDownload)()) || tt.HasText(v.tr(catInvalid)()) {
+	if tab, ok := detailFilterTab(tt, v, keyMarketOS, keyReleaseWindows); ok && !tab.Selected {
+		pickDetailFilter(t, tt, v, keyMarketOS, keyReleaseWindows)
+	}
+	if !tt.HasExactText(fixtureBinary) || tt.HasExactText(fixtureMacName) || !tt.HasExactText(v.tr(keyDownload)()) || tt.HasText(v.tr(catInvalid)()) {
 		t.Fatal(tt.Texts())
 	}
 	if q := v.market.quick.Peek(); q == nil || q.release.Peek() == nil || v.market.item.Peek() != nil {
