@@ -8,6 +8,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/lifei6671/github-downloader/internal/app"
+	"github.com/lifei6671/github-downloader/internal/github"
 )
 
 const (
@@ -169,5 +170,62 @@ func TestPageEndLocalBatches(t *testing.T) {
 		if batches.Get() != want {
 			t.Fatal(want, batches.Get())
 		}
+	}
+}
+
+func TestMarketDiscoveryRepairKeepsSnapshot(t *testing.T) {
+	var view app.CatalogView
+	view.Binding.ID, view.Binding.Commit, view.Binding.Hash = one, searchTestTerm, searchTestNextTerm
+	current := app.CatalogChoice{SourceID: view.Binding.ID, Commit: view.Binding.Commit, Snapshot: view.Binding.Hash}
+	if !canApplyCachedMarket(nil, &view, app.ErrCatalogWait) ||
+		!canApplyCachedMarket(&current, &view, github.ErrMarketDiscovery) ||
+		canApplyCachedMarket(&current, &view, app.ErrCatalogWait) {
+		t.Fatal(current)
+	}
+	for _, changed := range []app.CatalogChoice{
+		{SourceID: current.SourceID + one, Commit: current.Commit, Snapshot: current.Snapshot},
+		{SourceID: current.SourceID, Commit: searchTestInvalid, Snapshot: current.Snapshot},
+		{SourceID: current.SourceID, Commit: current.Commit, Snapshot: searchTestInvalid},
+	} {
+		if canApplyCachedMarket(&changed, &view, github.ErrMarketDiscovery) {
+			t.Fatal(changed)
+		}
+	}
+}
+
+func TestMarketSignalsRemoveRevokedArtwork(t *testing.T) {
+	now := time.Now()
+	old := app.MarketStats{ID: one, FullName: searchTestPath, Stars: new(int64(one)), StarsAt: now, Language: searchTestTerm, LanguageAt: now}
+	icon, placeholder := new(ui.Bitmap), new(ui.Bitmap)
+	detail := marketSignals{stats: ui.NewSignalFunc(old, nil), art: ui.NewSignal[ui.ImageSource](icon)}
+	card := detail
+	next := app.MarketStats{ID: one, FullName: searchTestPath, Language: searchTestNextTerm, LanguageAt: now.Add(-time.Hour)}
+	if !card.refresh(next, false, placeholder) || detail.art.Peek() != icon || detail.stats.Peek().Stars == nil {
+		t.Fatal(detail.stats.Peek())
+	}
+	if !card.refresh(next, true, placeholder) || detail.art.Peek() != placeholder || detail.stats.Peek().Stars != nil ||
+		detail.stats.Peek().Language != next.Language {
+		t.Fatal(detail.stats.Peek())
+	}
+}
+
+func TestMarketSignalsKeepOpenDetailCurrent(t *testing.T) {
+	now := time.Now()
+	old := app.MarketStats{ID: one, FullName: searchTestPath, Stars: new(int64(one)), StarsAt: now, Topics: []string{searchTestTerm}, TopicsAt: now}
+	detail := marketSignals{stats: ui.NewSignalFunc(old, nil)}
+	next := old
+	next.Stars, next.StarsAt = new(int64), now.Add(time.Minute)
+	next.Topics, next.TopicsAt = []string{}, next.StarsAt
+	if !detail.accept(next) || !detail.accept(old) {
+		t.Fatal(detail.stats.Peek())
+	}
+	other := next
+	other.FullName = searchTestInvalid
+	if detail.accept(other) {
+		t.Fatal(other)
+	}
+	got := detail.stats.Peek()
+	if got.Stars == nil || *got.Stars != first || got.Topics == nil || len(got.Topics) != first {
+		t.Fatal(got)
 	}
 }

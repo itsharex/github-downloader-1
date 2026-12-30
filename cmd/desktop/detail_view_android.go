@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -46,12 +47,12 @@ var (
 
 func detailHeader(pr project, name string, meta *ui.Signal[github.Repository]) {
 	ui.Row().Style(line, s.Gap(pad), s.Align(s.Center)).Children(func() {
-		if pr.icon == nil {
+		if pr.icon == nil && pr.art == nil {
 			ui.Row().Style(s.Width(detailLogo), s.Height(detailLogo), s.Radius(titleSize), s.Background(panel), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 				ui.Icon(icons.Must(gitIcon)).Style(s.Width(toolSize), s.Height(toolSize), s.TextColor(secondary))
 			})
 		} else {
-			ui.Image(func() ui.ImageSource { return pr.icon }).Style(s.Width(detailLogo), s.Height(detailLogo), s.Radius(titleSize))
+			ui.Image(pr.image).Style(s.Width(detailLogo), s.Height(detailLogo), s.Radius(titleSize))
 		}
 		ui.Column().Style(flex, s.Gap(apkGapXS)).Children(func() {
 			ui.Text(name).Style(s.TextColor(ink), scaledFont(detailNameSize), s.LineHeight(detailTitleLine), s.FontWeight(s.Semibold), s.MaxLines(twoLines))
@@ -63,8 +64,17 @@ func detailHeader(pr project, name string, meta *ui.Signal[github.Repository]) {
 				}
 				return id
 			}
-			hasStars := func() bool { return meta.Get().Stars != nil }
-			ui.Show(func() bool { return pr.category != emptyString || hasStars() || license() != emptyString }, func() {
+			repo := func() github.Repository {
+				if pr.stats != nil {
+					return pr.stats.Get().RepositoryMetadata(meta.Get())
+				}
+				return meta.Get()
+			}
+			hasStars := func() bool { return repo().Stars != nil }
+			language := func() string { return repo().Language }
+			ui.Show(func() bool {
+				return pr.category != emptyString || hasStars() || license() != emptyString || language() != emptyString
+			}, func() {
 				// A late SPDX label must not move the segment bar or scroll origin.
 				ui.Row().Style(line, s.Gap(apkGapXS), s.PaddingTop(apkGapXS), s.MinHeight(func() float32 {
 					return apkGapXS + apkGapSM + captionSize*apkSubtitleLine*ui.Current().Preferences().TextScale
@@ -75,16 +85,22 @@ func detailHeader(pr project, name string, meta *ui.Signal[github.Repository]) {
 					ui.Show(hasStars, func() {
 						ui.Icon(icons.Must(detailStarIcon)).Style(s.Width(pad), s.Height(pad), s.TextColor(secondary))
 						ui.Text(func() string {
-							if n := meta.Get().Stars; n != nil {
+							if n := repo().Stars; n != nil {
 								return detailStars(*n)
 							}
 							return emptyString
 						}).Style(muted, s.LineHeight(apkSubtitleLine), s.FontWeight(s.Medium))
 					})
+					ui.Show(func() bool { return language() != emptyString }, func() {
+						ui.Text(language).Style(muted, s.LineHeight(apkSubtitleLine), s.FontWeight(s.Medium))
+					})
 					ui.Show(func() bool { return license() != emptyString }, func() {
 						ui.Text(license).Style(muted, s.LineHeight(apkSubtitleLine), s.Background(panel), s.PaddingX(apkGapSM), s.PaddingY(apkGapXS), s.Radius(apkGapSM), s.SingleLine(true), s.FontWeight(s.Medium))
 					})
 				})
+			})
+			ui.Show(func() bool { return len(repo().Topics) > first }, func() {
+				ui.Text(func() string { return strings.Join(repo().Topics, space) }).Style(muted, s.LineHeight(apkSubtitleLine), s.Width(s.Fill))
 			})
 			if pr.query.AssetURL != emptyString {
 				ui.Text(pr.query.AssetURL).Style(muted)

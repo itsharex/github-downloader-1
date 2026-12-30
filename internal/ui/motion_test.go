@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"bytes"
 	"fmt"
 	"math"
 	"net/http"
@@ -412,6 +413,33 @@ func TestProgressTransitionsRespectSnapshots(t *testing.T) {
 	update(testDIP90)
 }
 
+func checkDownloadShine(t *testing.T, tt *ui.Tester, current *ui.Signal[downloader.Task]) {
+	t.Helper()
+	check := func(moving bool) {
+		t.Helper()
+		// Wait for progress interpolation and any last scheduled paint.
+		tt.Advance(testMilliseconds250 * time.Millisecond)
+		before := tt.Stats()
+		frame := tt.Image()
+		tt.Advance(testMilliseconds90 * time.Millisecond)
+		after := tt.Stats()
+		changed := !bytes.Equal(frame.Pix, tt.Image().Pix)
+		if changed != moving || (after.Painted > before.Painted) != moving || before.Made != after.Made || before.Arranged != after.Arranged {
+			t.Fatal(moving, before, after)
+		}
+	}
+	check(true)
+	menuPreview(t, tt, t.Name())
+	tt.SetReduceMotion(true)
+	check(false)
+	tt.SetReduceMotion(false)
+	check(true)
+	task := current.Peek()
+	task.State = downloader.StatePaused
+	current.Set(task)
+	check(false)
+}
+
 func TestProgressOnlyRepaintsBar(t *testing.T) {
 	task := downloader.Task{ID: oneText, State: downloader.StateDownloading, Resource: downloader.Resource{Size: sampleBytes100}}
 	current := ui.NewSignal(task)
@@ -427,6 +455,7 @@ func TestProgressOnlyRepaintsBar(t *testing.T) {
 	if after.Painted <= before.Painted || before.Made != after.Made || before.Arranged != after.Arranged {
 		t.Fatal(msgExpectedPaintWithoutChangingLayout, before, after)
 	}
+	checkDownloadShine(t, tt, current)
 }
 
 func TestActionProgressBelongsToInitiatingButton(t *testing.T) {

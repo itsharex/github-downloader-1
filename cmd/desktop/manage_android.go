@@ -54,7 +54,7 @@ func (p *phone) manage(e *app.MobileEntry) {
 		change := func(fn func() error) { commit(fn, false) }
 		ui.Column().Style(s.Width(s.Fill), s.Gap(pad)).Children(func() {
 			pr := p.libraryProject(e)
-			detailHeader(pr, pr.name, ui.NewSignal(github.Repository{Stars: pr.stars}))
+			detailHeader(pr, pr.name, ui.NewSignalFunc(github.Repository{Stars: pr.starCount()}, nil))
 			confirmed, done := confirmation(p.checking)
 			ui.DynamicOn(current, func(row *app.MobileEntry) {
 				p.entryInfo(row, confirmed, done)

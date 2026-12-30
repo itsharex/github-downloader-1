@@ -1,9 +1,13 @@
 package ui
 
 import (
+	"slices"
+	"time"
+
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/lifei6671/github-downloader/internal/library"
 	"github.com/lifei6671/github-downloader/internal/ui/icons"
 )
 
@@ -18,6 +22,66 @@ const (
 	keyGridShowCompact  = "grid_show_compact"
 	keyGridShowStandard = "grid_show_standard"
 )
+
+const cardExitDuration = motionMillis180 * time.Millisecond
+
+var cardExitMotion = ui.Animate(&ui.Transition{
+	Animation: ui.Animation{Duration: cardExitDuration, Ease: ui.EaseOut}, Opacity: true, Pose: true,
+})
+
+// Keep only visible, actually removed cells until their fade finishes. Selection,
+// search and category counts continue to use the committed library snapshot.
+func (v *desktopShell) libraryExitRows(filtered func() []library.Card) (func() []library.Card, *ui.Set[int64]) {
+	rows := ui.NewSignalFunc([]library.Card(nil), nil)
+	leaving := ui.NewSet[int64]()
+	ui.WatchFunc(filtered, func(next, _ []library.Card) {
+		old := rows.Peek()
+		if len(next) >= len(old) || v.page.Peek() != pageLibrary || v.window.Preferences().ReduceMotion {
+			leaving.Clear()
+			rows.Set(next)
+			return
+		}
+		active := make(map[int64]bool, len(v.cards.Peek()))
+		for _, c := range v.cards.Peek() {
+			active[c.ID] = true
+		}
+		var removed []int64
+		var held []library.Card
+		for i, c := range old {
+			if active[c.ID] {
+				leaving.Delete(c.ID)
+				continue
+			}
+			if v.categories.cardAnchors[c.ID].Shown().Empty() {
+				continue
+			}
+			if held == nil {
+				held = slices.Clone(next)
+			}
+			held = slices.Insert(held, min(i, len(held)), c)
+			if !leaving.PeekHas(c.ID) {
+				leaving.Add(c.ID)
+				removed = append(removed, c.ID)
+			}
+		}
+		if held == nil {
+			rows.Set(next)
+			return
+		}
+		rows.Set(held)
+		if len(removed) > emptyCount {
+			v.window.After(cardExitDuration, func() {
+				rows.Set(slices.DeleteFunc(slices.Clone(rows.Peek()), func(c library.Card) bool {
+					return leaving.PeekHas(c.ID) && slices.Contains(removed, c.ID)
+				}))
+				for _, id := range removed {
+					leaving.Delete(id)
+				}
+			})
+		}
+	}, nil)
+	return rows.Get, leaving
+}
 
 func (v *desktopShell) appGridWidth() float32 {
 	w := v.layout.Get().width

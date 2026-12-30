@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"net/http"
 	"os"
@@ -16,6 +18,7 @@ import (
 	"github.com/lifei6671/github-downloader/internal/downloader"
 	"github.com/lifei6671/github-downloader/internal/github"
 	"github.com/lifei6671/github-downloader/internal/network"
+	"github.com/lifei6671/github-downloader/internal/store"
 )
 
 const legacyReleaseCacheKey = "release/https://api.github.com/repos/org/tool/releases/latest"
@@ -27,7 +30,7 @@ func TestOpenDownload(t *testing.T) {
 	var opened, launched string
 	open := func(p string) error { opened = p; return os.ErrPermission }
 	launch := func(p string) error { launched = p; return nil }
-	if err := OpenDownload(task, launch, open); !os.IsNotExist(err) {
+	if err := OpenDownload(t.Context(), task, launch, open); !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(path, []byte(testTest), privateFileMode); err != nil {
@@ -38,11 +41,11 @@ func TestOpenDownload(t *testing.T) {
 		{Path: dir, State: downloader.StateCompleted},
 		{Path: testReleaseZip, State: downloader.StateCompleted},
 	} {
-		if err := OpenDownload(invalid, launch, open); err == nil || opened != emptyString || launched != emptyString {
+		if err := OpenDownload(t.Context(), invalid, launch, open); err == nil || opened != emptyString || launched != emptyString {
 			t.Fatal(invalid, err, opened, launched)
 		}
 	}
-	if err := OpenDownload(task, launch, open); err != os.ErrPermission || opened != path || launched != emptyString {
+	if err := OpenDownload(t.Context(), task, launch, open); err != os.ErrPermission || opened != path || launched != emptyString {
 		t.Fatal(err, opened, launched)
 	}
 	if runtime.GOOS != systemWindows {
@@ -50,9 +53,35 @@ func TestOpenDownload(t *testing.T) {
 			t.Fatal(err)
 		}
 		opened = emptyString
-		if err := OpenDownload(task, launch, open); err != nil || launched != path || opened != emptyString {
+		if err := OpenDownload(t.Context(), task, launch, open); err != nil || launched != path || opened != emptyString {
 			t.Fatal(err, opened, launched)
 		}
+	}
+}
+
+func TestOpenDownloadRejectsReplacement(t *testing.T) {
+	path := filepath.Join(t.TempDir(), testReleaseZip)
+	hash := sha256.Sum256([]byte(testTest))
+	task := downloader.Task{Path: path, State: downloader.StateCompleted, Committed: sampleBytes4, FinalSHA256: hex.EncodeToString(hash[:])}
+	var calls int
+	open := func(string) error { calls++; return nil }
+	for _, data := range []string{testTest, testSame} {
+		if err := os.WriteFile(path, []byte(data), privateFileMode); err != nil {
+			t.Fatal(err)
+		}
+		err := OpenDownload(t.Context(), task, open, open)
+		if (err == nil) != (data == testTest) || calls != singleItem {
+			t.Fatal(data, err, calls)
+		}
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, directoryMode); err != nil {
+		t.Fatal(err)
+	}
+	if err := OpenDownload(t.Context(), task, open, open); err != ErrDownloadChanged || calls != singleItem {
+		t.Fatal(err, calls)
 	}
 }
 
@@ -209,6 +238,14 @@ func TestSourceArchivesReconcileAndClear(t *testing.T) {
 		if err := a.Store.SaveTask(ctx, task.ID, task); err != nil {
 			t.Fatal(err)
 		}
+		if ext == testZip {
+			// Older desktop versions indexed the download without its URL.
+			h := store.History{TaskID: task.ID, Path: task.Path, CompletedAt: task.CompletedAt,
+				Tag: r.Tag, ReleaseID: r.ReleaseID, Size: r.Size}
+			if err := a.Store.RecordDownload(ctx, testOR, r.RepositoryID, h); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	if err := a.Close(); err != nil {
 		t.Fatal(err)
@@ -231,7 +268,8 @@ func TestSourceArchivesReconcileAndClear(t *testing.T) {
 	}
 	for _, h := range cards[firstIndex].History {
 		data, err := os.ReadFile(h.Path)
-		if err != nil || string(data) != testTest || h.Tag != testReleaseV1 || h.ReleaseID != sampleID42 || h.Verified {
+		if err != nil || string(data) != testTest || h.Tag != testReleaseV1 || h.ReleaseID != sampleID42 || h.Verified ||
+			h.OriginalURL != urlGithubComORArchiveRefsTagsReleaseV1+h.TaskID {
 			t.Fatal(h, err)
 		}
 	}

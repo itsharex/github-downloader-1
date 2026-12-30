@@ -10,7 +10,7 @@ import (
 
 const (
 	vOne   = `"schema_version": 1`
-	future = `"new": true, "schema_version": 2`
+	future = `"new": true, "schema_version": 3`
 )
 
 func TestFutureSchema(t *testing.T) {

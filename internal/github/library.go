@@ -20,12 +20,13 @@ const ReleasesPageSize = 20
 const releaseTimeout = 8 * time.Second
 
 type Repository struct {
-	ID            int64  `json:"id"`
-	FullName      string `json:"full_name"`
-	Description   string `json:"description"`
-	Language      string `json:"language"`
-	DefaultBranch string `json:"default_branch"`
-	Stars         *int64 `json:"stargazers_count"`
+	ID            int64    `json:"id"`
+	FullName      string   `json:"full_name"`
+	Description   string   `json:"description"`
+	Language      string   `json:"language"`
+	DefaultBranch string   `json:"default_branch"`
+	Stars         *int64   `json:"stargazers_count"`
+	Topics        []string `json:"topics,omitzero"`
 	License       struct {
 		SPDX string `json:"spdx_id"`
 	} `json:"license,omitzero"`

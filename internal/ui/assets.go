@@ -85,16 +85,23 @@ type releaseRanking struct {
 const largeRelease = 64
 const digestFragment = 4
 
-func (v *desktopShell) rankAssets(release func() github.Release, system, arch *ui.Signal[string]) *ui.Signal[*releaseRanking] {
+func (v *desktopShell) rankAssets(release func() github.Release, system, arch *ui.Signal[string], market func() *marketRelease) *ui.Signal[*releaseRanking] {
 	type request struct {
-		r    github.Release
-		lang string
+		r      github.Release
+		lang   string
+		market *marketRelease
 	}
 	result := ui.NewSignal[*releaseRanking](nil)
 	sameRelease := func(a, b github.Release) bool {
 		return a.RepositoryID == b.RepositoryID && a.ID == b.ID && a.Owner == b.Owner && a.Repo == b.Repo && a.Tag == b.Tag
 	}
-	ui.WatchFunc(func() request { return request{release(), v.language.Get()} }, func(next, prev request) {
+	ui.WatchFunc(func() request {
+		next := request{r: release(), lang: v.language.Get()}
+		if market != nil {
+			next.market = market()
+		}
+		return next
+	}, func(next, prev request) {
 		r := next.r
 		reset := result.Peek() == nil || !sameRelease(r, prev.r)
 		if reset {
@@ -104,6 +111,17 @@ func (v *desktopShell) rankAssets(release func() github.Release, system, arch *u
 		beforeOS, beforeArch := system.Peek(), arch.Peek()
 		rank := func() *releaseRanking {
 			rows := assetmatch.RankForLanguage(r, runtime.GOOS, runtime.GOARCH, next.lang)
+			if next.market != nil {
+				pick := next.market.installer()
+				for n := range rows {
+					rows[n].Recommended = pick.Name != emptyString && rows[n].ID == pick.ID && rows[n].Name == pick.Name
+					rows[n].Candidate = false
+					if rows[n].Recommended {
+						rows[n].AliasOf = emptyString
+						rows[firstIndex], rows[n] = rows[n], rows[firstIndex]
+					}
+				}
+			}
 			names := make([]string, len(rows))
 			index := &releaseRanking{rows: rows, names: names, targets: make(platformTargets)}
 			for i, row := range rows {
@@ -156,7 +174,7 @@ func (v *desktopShell) rankAssets(release func() github.Release, system, arch *u
 			})
 		})
 	}, func(a, b request) bool {
-		return sameRelease(a.r, b.r) && a.lang == b.lang && a.r.Body == b.r.Body && a.r.Prerelease == b.r.Prerelease && slices.Equal(a.r.Assets, b.r.Assets)
+		return sameRelease(a.r, b.r) && a.market == b.market && a.lang == b.lang && a.r.Body == b.r.Body && a.r.Prerelease == b.r.Prerelease && slices.Equal(a.r.Assets, b.r.Assets)
 	})
 	return result
 }
@@ -321,9 +339,9 @@ type inspectorAssets struct {
 	status       func(github.Asset) assetStatus
 }
 
-func (v *desktopShell) prepareInspectorAssets(release func() github.Release) inspectorAssets {
+func (v *desktopShell) prepareInspectorAssets(release func() github.Release, market func() *marketRelease) inspectorAssets {
 	system, arch := ui.NewSignal(keyReleasePlatform), ui.NewSignal(keyReleaseArch)
-	ranking := v.rankAssets(release, system, arch)
+	ranking := v.rankAssets(release, system, arch, market)
 	sources := ui.NewMemoFunc(func() []assetmatch.Match { return sourceArchives(release()) }, nil)
 	assets := ui.NewMemoFunc(func() []github.Asset {
 		files := append([]github.Asset(nil), release().Assets...)
@@ -579,7 +597,7 @@ func (v *desktopShell) releaseAssets(release func() github.Release, activeTab *u
 		v.selectionBar(visible, selected, checked.Get, status, detail, func(picked []github.Asset) {
 			items := make([]downloader.Selection, emptyCount, len(picked))
 			for _, a := range picked {
-				items = append(items, downloader.Selection{Resource: v.releaseResource(release(), a), Name: a.Name})
+				items = append(items, v.releaseSelection(release(), a))
 			}
 			v.downloadBatch(items)
 		})
@@ -631,7 +649,7 @@ func (v *desktopShell) releaseAssets(release func() github.Release, activeTab *u
 				ui.Checkbox(checked.Get()[row.Asset], emptyString).Label(func() string { return fmt.Sprintf(v.tr(keySelectAsset)(), row.Name) }).Style(s.Padding(dip8))
 			}, func() {
 				if market != nil {
-					market.action(market.files[row.Asset], button)
+					market.action(market.files[row.Asset], state, button)
 					return
 				}
 				v.assetAction(state, func() { v.downloadRelease(release(), row.Asset) }, func(st assetStatus) {

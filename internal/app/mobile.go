@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/lifei6671/github-downloader/internal/assetmatch"
@@ -368,6 +369,21 @@ func (a *App) MobileRepository(ctx context.Context, q github.Query, id int64, re
 		}
 		return v, err
 	}
+	// Online results matching a market entry use ordinary GitHub release
+	// selection, but share verified repository observations with that entry.
+	if report, ok := ctx.Value(marketStatsObserver{}).(func(string, MarketStats)); ok && id != unsetID {
+		parentCtx := ctx
+		ctx = github.WithSearchParent(ctx, func(meta github.Repository) error {
+			key := catalog.Prefix + strconv.FormatInt(meta.ID, catalogBase)
+			a.catalog.mu.Lock()
+			stats, err := a.saveMarketStats(parentCtx, key, meta)
+			a.catalog.mu.Unlock()
+			if err == nil {
+				report(key, stats)
+			}
+			return err
+		})
+	}
 	s, err := a.SelectRepository(ctx, q.Owner, q.Repo, id)
 	if err != nil {
 		return failed(err)
@@ -540,14 +556,15 @@ func sameMobileFiles(a, b []github.Asset) bool {
 	return true
 }
 
-// RefreshMobileMarket only refreshes an existing due binding. The first
-// foreground load must not attempt a network import in a seedless build.
+// RefreshMobileMarket only refreshes an existing due binding. The caller
+// should reload an accepted repair even when discovering a new head failed.
 func (a *App) RefreshMobileMarket(ctx context.Context, s store.CatalogSource) (bool, error) {
 	if !a.Preferences().Recommendations || !s.IsMarket() || !catalogRefreshDue(s, a.catalogNow()) {
 		return false, nil
 	}
 	err := a.RefreshCatalog(ctx, false, s.ID)
-	return err == nil, err
+	reload := err == nil || errors.Is(err, github.ErrMarketDiscovery) && a.marketRepairAccepted(s.Commit)
+	return reload, err
 }
 
 // CheckMobileTransfer checks local evidence only. Publication of a complete
@@ -584,6 +601,9 @@ func (a *App) CheckMobileTransfer(ctx context.Context, t downloader.Task) error 
 		}
 		// Rebuild the exact selection without the desktop preview TTL. AdmitMobile
 		// checks the Android lifetime, identity and scan for historical releases.
+		if err := a.restoreLocalArtwork(ctx, source); err != nil {
+			return err
+		}
 		v, err := a.localMarketDownload(ctx, c, true)
 		preview := MobilePreview{plan: &v, Complete: !v.MarketSnapshot() && v.ReleaseID != unsetID}
 		if err != nil {

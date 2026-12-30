@@ -473,6 +473,17 @@ func (s *Service) connectProbe(ctx context.Context, network, address string, sec
 	last := errNoUsableDNSCandidates
 	for {
 		remaining := slices.DeleteFunc(s.systemCandidates(host, ips), func(ip netip.Addr) bool { return !untried(ip) })
+		// Explicit retry can probe one fresh system answer after a transient
+		// dial failure. Host limits and certificate quarantine still apply.
+		if len(remaining) == emptyCount && last == errNoUsableDNSCandidates && !fromCache && setup != nil && setup.manualRetry && !custom && !relayHost(host) && probe == nil {
+			for _, ip := range ips {
+				ip = ip.Unmap()
+				if publicIP(ip) && untried(ip) && s.claimRetryAddress(host, ip.String()) {
+					remaining = append(remaining, ip)
+					break
+				}
+			}
+		}
 		for i, ip := range remaining {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -531,7 +542,7 @@ func (s *Service) Do(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	if IsMarketRequest(req.Context()) && req.URL.Host == githubHost {
-		return s.doMarketWeb(req)
+		return s.doMarketRead(req, marketWebConnectTimeout, marketWebHeaderTimeout, marketWebIdleTimeout)
 	}
 	if req.URL.Path == searchPath || strings.EqualFold(req.URL.Hostname(), apiHost) && strings.HasPrefix(req.URL.Path, searchRoot) {
 		if req.Method != http.MethodGet || req.Body != nil || !allowedSearchURL(req.Context(), req.URL) || req.Context().Value(registryValidators{}) != nil {
@@ -687,7 +698,9 @@ func (s *Service) do(req *http.Request, probe *endpointProbe) (*http.Response, e
 		s.recordForExit(o, version)
 		observationMu.Unlock()
 		// Surface a service cooldown before a metadata deadline can turn it into a transport error.
-		cooling := res.StatusCode == http.StatusServiceUnavailable && !limitUntil(res, time.Now()).IsZero()
+		now := time.Now()
+		cooling := res.StatusCode == http.StatusServiceUnavailable && !limitUntil(res, now).IsZero() ||
+			IsMarketRequest(ctx) && retryAfterTime(res.Header.Get(headerRetryAfter), now).After(now)
 		if attempt == firstIndex && ctx.Value(registryValidators{}) == nil && !readmeAttempt(ctx) && !cooling && (&StatusError{Status: res.StatusCode}).Retryable() && (setup == nil || !setup.retried && res.Header.Get(headerRetryAfter) == emptyString) {
 			if setup != nil {
 				setup.retried = true
@@ -739,6 +752,7 @@ func safeError(err error) error {
 type StatusError struct {
 	Status     int
 	RetryAfter string
+	RelayID    string
 }
 
 func (e *StatusError) Error() string { return fmt.Sprintf(httpStatusFormat, e.Status) }

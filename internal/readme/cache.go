@@ -99,6 +99,7 @@ type Translator interface {
 	Translate(context.Context, network.Translator, []byte) ([]byte, time.Time, error)
 }
 type Service struct {
+	LogLoad    func(LoadReport)
 	disk       sync.Mutex
 	watchers   map[*Book]func()
 	git        *github.Client

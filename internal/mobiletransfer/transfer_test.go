@@ -7,25 +7,27 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/lifei6671/github-downloader/internal/catalog"
 	"github.com/lifei6671/github-downloader/internal/downloader"
 	"github.com/lifei6671/github-downloader/internal/network"
 	"github.com/lifei6671/github-downloader/internal/store"
 )
 
 const (
-	testDB        = "tasks.db"
-	assetName     = "asset.zip"
-	assetURL      = "https://github.com/test/repo/releases/download/v1/asset.zip"
-	firstNetwork  = 101
-	vpnNetwork    = 102
-	firstEpoch    = 1
-	oneTicket     = 1
-	testSize      = 4096
-	testPrefix    = 1024
-	oldExecution  = "old-execution"
-	newExecution  = "new-execution"
-	queueBlocker  = "blocker-%d.zip"
-	oneGeneration = 1
+	testDB            = "tasks.db"
+	assetName         = "asset.zip"
+	assetURL          = "https://github.com/test/repo/releases/download/v1/asset.zip"
+	testCatalogOrigin = `{"Source":"test/repo","PackageID":"test"}`
+	firstNetwork      = 101
+	vpnNetwork        = 102
+	firstEpoch        = 1
+	oneTicket         = 1
+	testSize          = 4096
+	testPrefix        = 1024
+	oldExecution      = "old-execution"
+	newExecution      = "new-execution"
+	queueBlocker      = "blocker-%d.zip"
+	oneGeneration     = 1
 )
 
 func TestAssignedPath(t *testing.T) {
@@ -53,6 +55,50 @@ func TestAssignedPath(t *testing.T) {
 		if e.allowed() != tc.allowed {
 			t.Fatal(tc)
 		}
+	}
+}
+
+func TestDetailCannotResumeRevokedCatalogDigest(t *testing.T) {
+	ctx, dir := t.Context(), t.TempDir()
+	db, err := store.Open(filepath.Join(dir, testDB))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	engine, err := downloader.New(ctx, db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selection := downloader.Selection{Name: assetName, Resource: downloader.Resource{URL: assetURL, Size: testSize},
+		CatalogOrigin: testCatalogOrigin, ExpectedSHA256: catalog.Digest([]byte(assetName))}
+	task, err := engine.EnqueueForGrant(ctx, selection, dir, downloader.Publication{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine.Shutdown()
+	engine, err = downloader.New(ctx, db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Shutdown()
+	if engine.Tasks()[unset].State != downloader.StatePaused {
+		t.Fatal(engine.Tasks())
+	}
+	var sent []Event
+	c, err := Open(ctx, db, engine, dir, Startup{}, nil, func(e Event) error {
+		sent = append(sent, e)
+		return nil
+	}, func(f func()) { f() }, func(downloader.Task, Ticket, Action) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	selection.ExpectedSHA256 = emptyID
+	if err = c.Start(ctx, selection, true); !errors.Is(err, downloader.ErrAssetChanged) || len(sent) != unset {
+		t.Fatal(err, sent)
+	}
+	selection.Resource.SHA256 = task.ExpectedSHA256
+	if err = c.Start(ctx, selection, true); err != nil || len(sent) != oneTicket {
+		t.Fatal(err, sent)
 	}
 }
 

@@ -251,9 +251,19 @@ func TestReadmeLoadingAndRefresh(t *testing.T) {
 		t.Fatal(tt.Texts())
 	}
 	pending = nil
+	button, found := tt.AccessByRole(ui.RoleButton, refresh)
+	if !found {
+		t.Fatal(tt.Texts())
+	}
+	menuPreview(t, tt, keyIntroRefresh)
 	click(t, tt, refresh)
 	tt.Frame()
 	tt.Advance(time.Second)
+	menuPreview(t, tt, keyIntroRefreshing)
+	busy, visible := tt.AccessByRole(ui.RoleButton, refresh)
+	if !visible || !busy.Disabled || busy.Bounds != button.Bounds || !tt.HasExactText(v.tr(keyIntroRefreshing)()) {
+		t.Fatal(button.Bounds, busy.Bounds, tt.Texts())
+	}
 	if now, ok := tt.Find(introSampleEnglish); !ok || before != now || pending == nil || tt.HasExactText(loading) {
 		t.Fatal(before, now, tt.Texts())
 	}
@@ -261,7 +271,7 @@ func TestReadmeLoadingAndRefresh(t *testing.T) {
 	tt.Frame()
 	tt.Advance(time.Second)
 	after, found := tt.AccessByRole(ui.RoleTable, emptyString)
-	if !found || after.ID != table.ID || after.Bounds != table.Bounds {
+	if !found || after.ID != table.ID || after.Bounds != table.Bounds || !tt.HasExactText(refresh) || tt.HasExactText(v.tr(keyIntroRefreshing)()) {
 		t.Fatal(table, after)
 	}
 }
@@ -616,6 +626,65 @@ func TestReadmeTranslationFailureAndLimit(t *testing.T) {
 	}
 }
 
+func TestReadmePartialFailureAndRetry(t *testing.T) {
+	tt, v := introBeforeOpen(t, introSampleMain, &introMock{})
+	transport := v.app.GitHub.HTTP
+	v.app.GitHub.HTTP = releaseHTTPFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case introSampleCNFile, introSampleCNAPI:
+			return projectResponse(http.StatusServiceUnavailable, emptyString), nil
+		}
+		return transport.Do(r)
+	})
+	v.inspecting.Set(appInspection{id: v.cards.Peek()[firstIndex].ID})
+	tt.Frame()
+	tt.Advance(time.Second)
+	cachePrefix := strings.TrimSpace(fmt.Sprintf(v.tr(keyIntroCached)(), emptyString))
+	switchError := fmt.Sprintf(v.tr(keyIntroSwitchError)(), v.tr(keyIntroCN)())
+	if !tt.HasExactText(introSampleEnglish) || tt.HasExactText(v.tr(keyIntroError)()) || tt.HasText(cachePrefix) {
+		t.Fatal(tt.Texts())
+	}
+	menuPreview(t, tt, keyIntroEN)
+	click(t, tt, v.tr(keyIntroCN)())
+	tt.Advance(time.Second)
+	if !tt.HasExactText(introSampleEnglish) || !tt.HasExactText(switchError) || tt.HasExactText(v.tr(keyIntroError)()) {
+		t.Fatal(tt.Texts())
+	}
+	menuPreview(t, tt, keyIntroSwitchError)
+	v.app.GitHub.HTTP = transport
+	click(t, tt, v.tr(keyIntroCN)())
+	tt.Advance(time.Second)
+	if !tt.HasExactText(introSampleTitle) || tt.HasExactText(switchError) {
+		t.Fatal(tt.Texts())
+	}
+}
+
+func TestReadmeFailureWithAndWithoutContent(t *testing.T) {
+	for _, cached := range []bool{false, true} {
+		tt, v := introBeforeOpen(t, introSampleEnglish, &introMock{})
+		fail := releaseHTTPFunc(func(*http.Request) (*http.Response, error) {
+			return nil, context.DeadlineExceeded
+		})
+		if !cached {
+			v.app.GitHub.HTTP = fail
+		}
+		v.inspecting.Set(appInspection{id: v.cards.Peek()[firstIndex].ID})
+		tt.Frame()
+		tt.Advance(time.Second)
+		if cached {
+			v.app.GitHub.HTTP = fail
+			click(t, tt, v.tr(keyIntroRefresh)())
+			tt.Advance(time.Second)
+			menuPreview(t, tt, keyIntroRefreshErr)
+		}
+		cachePrefix := strings.TrimSpace(fmt.Sprintf(v.tr(keyIntroCached)(), emptyString))
+		if tt.HasExactText(introSampleEnglish) != cached || tt.HasExactText(v.tr(keyIntroError)()) == cached ||
+			tt.HasExactText(v.tr(keyIntroRefreshErr)()) != cached || tt.HasText(cachePrefix) != cached {
+			t.Fatal(cached, tt.Texts())
+		}
+	}
+}
+
 func TestReadmeMissingAlternativeKeepsCurrentLanguage(t *testing.T) {
 	tt, v := introFixture(t, introSampleMain+introParagraph+introMissingTW, &introMock{})
 	click(t, tt, v.tr(keyIntroEN)())
@@ -766,7 +835,11 @@ const (
 	introBrowser           = "Browser"
 	introEngineLabel       = "Engine"
 	introExpectedMeasure   = 838
-	introExpectedDialogMax = 1270
+	introExpectedDialogMax = introExpectedMeasure + testDIP340 + testDIP16 + testDIP40 + testDIP36
+	// Windows at 150% scaling, before and after maximizing on a 4K display.
+	detailRestoredWidth   = 1897
+	detailRestoredHeight  = 1132
+	detailMaximizedHeight = 1392
 )
 
 func TestReadmeStandaloneBreakAfterHeading(t *testing.T) {
@@ -793,13 +866,13 @@ func TestReadmeComparisonTable(t *testing.T) {
 
 func TestReadmeReadingWidth(t *testing.T) {
 	tt, _ := introFixture(t, introSampleEnglish+introParagraph+introCompareTable, &introMock{})
-	for _, width := range []float32{testDIP2560, testDIP820, testDIP1920} {
+	for _, width := range []float32{detailRestoredWidth, testDIP2560, testDIP820, testDIP1440, testDIP1920} {
 		tt.Resize(width, testDIP1080)
 		tt.Frame()
 		tt.Advance(time.Second)
 		dialog, _ := tt.AccessByRole(ui.RoleDialog, emptyString)
 		row, ok := tt.Find(introSampleEnglish)
-		wantWidth := min(readingWidth(ui.Size{Width: width}), float32(introExpectedDialogMax))
+		wantWidth := min(readingWidth(ui.Size{Width: width}), introExpectedDialogMax)
 		if math.Abs(float64(dialog.Bounds.W-wantWidth)) > testDIP0p5 {
 			t.Error(width, dialog.Bounds, wantWidth)
 		}
@@ -810,9 +883,9 @@ func TestReadmeReadingWidth(t *testing.T) {
 			center -= (detailSidebarWidth + dip16) * ratio0p5
 		}
 		menuPreview(t, tt, t.Name()+hyphen+fmt.Sprintf(detailShot, width))
-		want := min(float32(introExpectedMeasure), available)
-		if !ok || math.Abs(float64(row.W-want)) > dip2 || math.Abs(float64(row.Center().X-center)) > dip2 {
-			t.Error(width, dialog.Bounds, row, want)
+		// Once the README reaches its limit, no excess space should remain inside its panel.
+		if !ok || math.Abs(float64(row.W-available)) > dip2 || math.Abs(float64(row.Center().X-center)) > dip2 {
+			t.Error(width, dialog.Bounds, row, available)
 		}
 		if _, ok := tt.AccessByRole(ui.RoleTable, emptyString); !ok {
 			t.Error(width, tt.Texts())
@@ -1068,7 +1141,7 @@ func TestSharedDetailResponsive(t *testing.T) {
 	cards := sampleCards(singleItem)
 	c := &cards[firstIndex]
 	c.RepositoryID = sampleID42
-	c.Checked = c.Latest.PublishedAt
+	c.Checked = c.Latest.PublishedAt.Add(time.Hour)
 	c.Latest.Cached = true
 	c.Latest.Provider = sourceOfficialAPI
 	c.Latest.FetchedAt = c.Checked
@@ -1080,16 +1153,37 @@ func TestSharedDetailResponsive(t *testing.T) {
 	tt.Frame()
 	tt.Advance(time.Second)
 	menuPreview(t, tt, keyIntro)
-	for _, w := range []float32{testDIP1440, testDIP820, testDIP1440} {
-		tt.Resize(w, testDIP900)
+	for _, size := range []ui.Size{
+		{Width: testDIP1440, Height: testDIP900},
+		{Width: minimumWindowWidth, Height: minimumWindowHeight},
+		{Width: testDIP1152, Height: testDIP720},
+		{Width: testDIP1180, Height: testDIP720},
+		{Width: testDIP2560, Height: detailMaximizedHeight},
+		{Width: testDIP1440, Height: testDIP900},
+	} {
+		w := size.Width
+		tt.Resize(w, size.Height)
 		tt.Frame()
 		tt.Advance(time.Second)
 		tt.Frame()
 		menuPreview(t, tt, fmt.Sprintf(detailShot, w))
 		about, ok := tt.Find(v.tr(keyIntro)())
 		version, found := tt.Find(v.tr(keyDetailVersion)())
+		published, hasLabel := tt.Find(v.tr(keyMarketPublishedTime)())
+		stamp, hasTime := tt.Find(date(c.Latest.PublishedAt))
+		if !hasLabel || !hasTime || published.Y < version.Y+version.H || published.X != version.X ||
+			stamp.X < published.X+published.W || stamp.Center().Y < published.Y || stamp.Center().Y > published.Y+published.H {
+			t.Error(size, version, published, stamp)
+		}
 		if !ok || !found || !tt.HasExactText(v.tr(subTab)()) || !tt.HasExactText(introSampleEnglish) {
 			t.Fatal(tt.Texts())
+		}
+		if w == minimumWindowWidth {
+			files, hasFiles := tt.AccessByRole(ui.RoleButton, fmt.Sprintf(v.tr(keyDetailFiles)(), singleItem))
+			footer, hasFooter := tt.AccessByRole(ui.RoleButton, v.tr(keyStopTracking)())
+			if !hasFiles || !hasFooter || files.Bounds.Y+files.Bounds.H > footer.Bounds.Y-dip12 {
+				t.Error(size, files.Bounds, footer.Bounds)
+			}
 		}
 		if w == testDIP1440 {
 			status, shown := tt.Find(v.releaseSource(c.Latest))
@@ -1098,7 +1192,7 @@ func TestSharedDetailResponsive(t *testing.T) {
 				t.Error(status, tabs)
 			}
 		}
-		if w == testDIP1440 && about.X >= version.X || w == testDIP820 && about.Y <= version.Y {
+		if w >= testDIP1180 && about.X >= version.X || w <= testDIP1152 && about.Y <= version.Y {
 			t.Error(w, about, version)
 		}
 	}

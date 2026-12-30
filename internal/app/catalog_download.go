@@ -148,6 +148,14 @@ func (a *App) catalogUpstream(ctx context.Context, c CatalogChoice) (selectedCat
 			err = errors.Join(err, a.GitHub.InvalidateRepositoryRelease(ctx, repo.Owner, repo.Name, id))
 			a.Library.Notify()
 		}
+		var stats MarketStats
+		if report, ok := ctx.Value(marketStatsObserver{}).(func(string, MarketStats)); ok {
+			defer func() {
+				if stats.ID != unsetID {
+					report(p.ID, stats)
+				}
+			}()
+		}
 		a.catalog.mu.Lock()
 		defer a.catalog.mu.Unlock()
 		current, readErr := a.Store.CatalogItem(ctx, s.ID, row.ID)
@@ -166,6 +174,10 @@ func (a *App) catalogUpstream(ctx context.Context, c CatalogChoice) (selectedCat
 		if err == nil && s.IsMarket() {
 			if update := a.Store.ResolveRemovedConflict(ctx, id, library.IdentityChanged); update != nil {
 				return selected, p, nil, meta, update
+			}
+			stats, err = a.saveMarketStats(ctx, p.ID, meta)
+			if err != nil {
+				return selected, p, nil, meta, err
 			}
 		}
 	}
@@ -199,22 +211,40 @@ func (a *App) AddCatalogApp(ctx context.Context, c CatalogChoice, category int64
 	return nil
 }
 
-func (a *App) CatalogHistory(ctx context.Context, c CatalogChoice, page int) ([]github.Release, bool, error) {
-	_, p, src, _, err := a.catalogUpstream(ctx, c)
+// CatalogHistoryPage keeps the verified parent and preview scoped to the
+// menu request. A newer candidate can be checked without a second parent
+// lookup, and mixed channels can also reuse the first page.
+type CatalogHistoryPage struct {
+	github.ReleaseListPage
+	RefreshLatest func(context.Context) (CatalogPlan, error)
+}
+
+func (a *App) CatalogHistory(ctx context.Context, c CatalogChoice, page int) (CatalogHistoryPage, error) {
+	selected, p, src, _, err := a.catalogUpstream(ctx, c)
 	if err != nil {
-		return nil, false, err
+		return CatalogHistoryPage{}, err
 	}
 	if p.Policy.Mode == catalog.Pinned || page < singleItem || page > github.MaxPickerPage {
-		return nil, false, catalog.ErrChanged
+		return CatalogHistoryPage{}, catalog.ErrChanged
 	}
 	rows, more, err := src.ReleasePage(ctx, github.ReleasesPageSize, page)
 	if err != nil {
-		return nil, false, err
+		return CatalogHistoryPage{}, err
 	}
+	rows = slices.DeleteFunc(slices.Clone(rows), func(r github.Release) bool { return r.Draft || r.Prerelease && p.Policy.Channel != catalog.Mixed })
 	for j := range rows {
 		rows[j].Body = emptyString
 	}
-	return slices.DeleteFunc(rows, func(r github.Release) bool { return r.Draft || r.Prerelease && p.Policy.Channel != catalog.Mixed }), more && page < github.MaxPickerPage, nil
+	result := CatalogHistoryPage{ReleaseListPage: github.ReleaseListPage{Items: rows, Number: page, Size: github.ReleasesPageSize, More: more && page < github.MaxPickerPage}}
+	if selected.binding.IsMarket() && len(rows) != emptyCount {
+		result.RefreshLatest = func(ctx context.Context) (CatalogPlan, error) {
+			if !src.Valid() {
+				return CatalogPlan{}, github.ErrSubscriptionIdentity
+			}
+			return a.previewCatalogSource(ctx, c, false, selected, p, src)
+		}
+	}
+	return result, nil
 }
 
 func (p CatalogPlan) Repository() github.Repository { return p.meta }
@@ -239,32 +269,41 @@ func (a *App) PreviewCatalogDownload(ctx context.Context, c CatalogChoice) (Cata
 }
 
 func (a *App) previewCatalogDownload(ctx context.Context, c CatalogChoice, cacheCustom bool) (CatalogPlan, error) {
-	selected, p, src, meta, err := a.catalogUpstream(ctx, c)
+	selected, p, src, _, err := a.catalogUpstream(ctx, c)
+	if err != nil {
+		return a.catalogPreviewFailure(ctx, selected.binding, c, err)
+	}
+	return a.previewCatalogSource(ctx, c, cacheCustom, selected, p, src)
+}
+
+func (a *App) catalogPreviewFailure(ctx context.Context, s store.CatalogSource, c CatalogChoice, err error) (CatalogPlan, error) {
+	if s.IsMarket() && s.Name == github.ProjectCatalog && github.CanReuseRelease(ctx, err) {
+		// Re-read local identity, policy and assets after the failed call.
+		// Returning the error alongside the plan keeps the failure visible.
+		plan, readErr := a.localMarketDownload(ctx, c, true)
+		if readErr == nil {
+			plan.fallback = true
+			return plan, err
+		}
+		return CatalogPlan{}, &CatalogRefreshError{Cause: err, local: readErr}
+	}
+	return CatalogPlan{}, err
+}
+
+func (a *App) previewCatalogSource(ctx context.Context, c CatalogChoice, cacheCustom bool, selected selectedCatalog, p catalog.Package, src *github.SubscriptionSource) (CatalogPlan, error) {
 	s := selected.binding
 	market := s.IsMarket() && s.Name == github.ProjectCatalog
-	var r github.Release
-	if err == nil {
-		r, err = catalog.OfficialRelease(ctx, src, p.Policy, c.History)
-		if err == nil && r.ID == unsetID {
-			err = github.ErrReleaseWithdrawn
-		}
-		if market && err != nil {
-			err = a.marketReleaseFailure(ctx, p, c, err)
-		}
+	r, err := catalog.OfficialRelease(ctx, src, p.Policy, c.History)
+	if err == nil && r.ID == unsetID {
+		err = github.ErrReleaseWithdrawn
 	}
 	if err != nil {
-		if market && github.CanReuseRelease(ctx, err) {
-			// Re-read local identity, policy and assets after the failed call.
-			// Returning the error alongside the plan keeps the failure visible.
-			plan, readErr := a.localMarketDownload(ctx, c, true)
-			if readErr == nil {
-				plan.fallback = true
-				return plan, err
-			}
-			return CatalogPlan{}, &CatalogRefreshError{Cause: err, local: readErr}
+		if market {
+			err = a.marketReleaseFailure(ctx, p, c, err)
 		}
-		return CatalogPlan{}, err
+		return a.catalogPreviewFailure(ctx, s, c, err)
 	}
+	meta := src.Parent
 	if !src.Valid() {
 		return CatalogPlan{}, github.ErrSubscriptionIdentity
 	}
@@ -338,11 +377,16 @@ func catalogPlan(s store.CatalogSource, p catalog.Package, c CatalogChoice, r gi
 	return plan.bindProfile(p, r, c.Profile)
 }
 
-func catalogFiles(p catalog.Package, r github.Release, info catalog.MarketApp) ([]CatalogFile, error) {
-	locks := map[string]string{}
+func catalogLocks(p catalog.Package) map[string]string {
+	locks := make(map[string]string, len(p.Policy.Locked))
 	for _, lock := range p.Policy.Locked {
 		locks[lock.ID] = lock.SHA
 	}
+	return locks
+}
+
+func catalogFiles(p catalog.Package, r github.Release, info catalog.MarketApp) ([]CatalogFile, error) {
+	locks := catalogLocks(p)
 	checksums := marketChecksums(info, p.Repository, r)
 	var files []CatalogFile
 	for _, file := range r.Assets {
@@ -399,19 +443,27 @@ func (plan CatalogPlan) bindProfile(pkg catalog.Package, r github.Release, id st
 	return plan, nil
 }
 
+type MarketDownloadAction uint8
+
+const (
+	MarketDownload MarketDownloadAction = iota
+	MarketDownloadAndBookmark
+	MarketDownloadAgain
+)
+
 type MarketDownloadResult struct {
 	downloader.BatchResult
 	BookmarkErr error
 }
 
 func (a *App) EnqueueCatalog(ctx context.Context, p CatalogPlan, ids []int64, dir string) (downloader.BatchResult, error) {
-	result, err := a.EnqueueMarket(ctx, p, ids, dir, false)
+	result, err := a.EnqueueMarket(ctx, p, ids, dir, MarketDownload)
 	return result.BatchResult, err
 }
 
 // EnqueueMarket finishes an optional bookmark before the caller can start
 // any new task. A bookmark failure does not invalidate admitted downloads.
-func (a *App) EnqueueMarket(ctx context.Context, p CatalogPlan, ids []int64, dir string, bookmark bool) (MarketDownloadResult, error) {
+func (a *App) EnqueueMarket(ctx context.Context, p CatalogPlan, ids []int64, dir string, action MarketDownloadAction) (MarketDownloadResult, error) {
 	var result MarketDownloadResult
 	if len(ids) == emptyCount {
 		return result, ErrSelectAsset
@@ -436,14 +488,23 @@ func (a *App) EnqueueMarket(ctx context.Context, p CatalogPlan, ids []int64, dir
 			return result, catalog.ErrChanged
 		}
 	}
-	a.catalog.mu.Lock()
-	defer a.catalog.mu.Unlock()
-	items, err := a.validatedCatalogSelections(ctx, current, ids)
+	items, err := current.selections(ids)
 	if err != nil {
 		return result, err
 	}
-	result.BatchResult, err = a.Downloads.EnqueueBatch(ctx, dir, items)
-	if bookmark && current.market && len(result.Added) > emptyCount {
+	if action == MarketDownloadAgain {
+		for n := range items {
+			items[n].Redownload = true
+		}
+	}
+	checks := a.Downloads.CheckCompleted(ctx, items)
+	a.catalog.mu.Lock()
+	defer a.catalog.mu.Unlock()
+	if err := a.validateCatalogSelection(ctx, current, items); err != nil {
+		return result, err
+	}
+	result.BatchResult, err = a.Downloads.EnqueueCheckedBatch(ctx, dir, items, checks)
+	if action == MarketDownloadAndBookmark && current.market && len(result.Added) > emptyCount {
 		// Admission is durable. Finish the local write under the same catalog
 		// lock even if the dialog closes or a later file fails admission.
 		result.BookmarkErr = a.addMarketAppLocked(context.WithoutCancel(ctx), current.Choice)
@@ -515,20 +576,40 @@ func (a *App) validateCatalogSelection(ctx context.Context, p CatalogPlan, items
 	}
 	// The optional file list may have arrived since the preview opened.
 	record := a.marketRecord(selected, pkg)
-	if p.MarketSnapshot() && record.assetConflict {
-		return catalog.ErrChanged
+	var available map[string]catalog.Asset
+	if p.MarketSnapshot() {
+		if record.assetConflict {
+			return catalog.ErrChanged
+		}
+		current := CatalogItem{Package: pkg, Display: selected.display, Market: record.info}
+		entries := current.snapshotAssets()
+		available = make(map[string]catalog.Asset, len(entries))
+		for _, asset := range entries {
+			available[asset.ID] = asset
+		}
 	}
 	if err := a.checkMarketSelection(ctx, p, items); err != nil {
 		return err
 	}
+	// Only the current policy can lock a checksum. A preview may still
+	// contain an expectation from artwork that has since been rejected.
+	locks := catalogLocks(pkg)
 	checksums := marketChecksums(record.info, pkg.Repository, p.release())
 	for i := range items {
 		item := &items[i]
 		res := item.Resource
 		id := strconv.FormatInt(res.AssetID, catalogBase)
-		expected, err := checksums.expected(id, item.Name, res.Size, res.SHA256, item.ExpectedSHA256)
+		if available != nil {
+			if asset, ok := available[id]; !ok || asset.Name != item.Name || asset.Size != res.Size {
+				return catalog.ErrChanged
+			}
+		}
+		expected, err := checksums.expected(id, item.Name, res.Size, res.SHA256, locks[id])
 		if err != nil {
 			return err
+		}
+		if !retainsMarketDigest(item.ExpectedSHA256, expected, res.SHA256) {
+			return catalog.ErrChanged
 		}
 		item.ExpectedSHA256 = expected
 	}

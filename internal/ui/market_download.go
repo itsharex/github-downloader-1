@@ -13,6 +13,8 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/lifei6671/github-downloader/internal/app"
 	"github.com/lifei6671/github-downloader/internal/assetmatch"
+	"github.com/lifei6671/github-downloader/internal/catalog"
+	"github.com/lifei6671/github-downloader/internal/downloader"
 	"github.com/lifei6671/github-downloader/internal/github"
 	"github.com/lifei6671/github-downloader/internal/library"
 )
@@ -56,6 +58,10 @@ func (d *catalogUI) startQuick(i *app.CatalogItem, source *marketRelease, files 
 	if source != nil && source.plan != nil {
 		q.history = source.plan.Choice.History
 		q.historyTag = source.plan.Choice.HistoryTag
+	} else if source != nil && source.tracked != nil {
+		// A tracked release may be newer than the catalog snapshot. Resolve
+		// that exact release before offering any of its files.
+		q.history, q.historyTag = source.tracked.ID, source.tag
 	}
 	d.quick.Set(q)
 	q.load(source, false)
@@ -69,11 +75,9 @@ func (q *marketDownload) load(source *marketRelease, retry bool) {
 	}
 	q.loading.Set(true)
 	choice := d.choice(q.item)
-	if retry {
-		choice.History, choice.HistoryTag = q.history, q.historyTag
-		if source != nil {
-			q.previous = source.plan
-		}
+	choice.History, choice.HistoryTag = q.history, q.historyTag
+	if retry && source != nil {
+		q.previous = source.plan
 	}
 	dir := q.dir.Peek()
 	d.run(func(ctx context.Context) (func(), error) {
@@ -189,10 +193,9 @@ func (q *marketDownload) chooseDir() {
 	})
 }
 
-func (q *marketDownload) resume(assetID int64, st assetStatus) {
-	v := q.d.v
-	plan := *q.release.Peek().plan
-	q.d.run(func(ctx context.Context) (func(), error) {
+func (d *catalogUI) resumeMarket(plan app.CatalogPlan, assetID int64, st assetStatus) {
+	v := d.v
+	d.run(func(ctx context.Context) (func(), error) {
 		if err := v.app.CheckMarketResume(ctx, plan, assetID, st.id); err != nil {
 			return nil, err
 		}
@@ -200,22 +203,120 @@ func (q *marketDownload) resume(assetID int64, st assetStatus) {
 	})
 }
 
+func (v *desktopShell) enqueueMarket(ctx context.Context, plan app.CatalogPlan, ids []int64, dir string, action app.MarketDownloadAction) (app.MarketDownloadResult, error) {
+	result, err := v.app.EnqueueMarket(ctx, plan, ids, dir, action)
+	// Admitted tasks must be dispatched even if the dialog has just closed.
+	v.post(func() {
+		v.assetFiles.restored(result.Reused)
+		v.refreshTasks(false)
+		for _, task := range result.Added {
+			v.resume(task.ID)
+		}
+		if result.Skipped > emptyCount {
+			v.notice(keyAlreadyQueued)
+		}
+	})
+	return result, err
+}
+
+// The same attachment can be visible in the picker and the inspector
+// before the engine has published a task. Exclude it from multi-select too.
+func (d *catalogUI) attachmentStatus(release func() github.Release, files func() []github.Asset) func(github.Asset) assetStatus {
+	return d.v.withAdmission(d.v.observeAssets(d.v.page.Peek(), release, files))
+}
+
+// A confirmed download belongs to the application. Closing the detail
+// cancels its preview requests, but must not cancel admission or hide errors.
+func (d *catalogUI) downloadRecommended(i *app.CatalogItem, shown *marketRelease, file github.Asset, st assetStatus) {
+	v := d.v
+	if v.app == nil || v.admitting.PeekHas(file.ID) {
+		return
+	}
+	v.admitting.Add(file.ID)
+	choice, directory := d.choice(i), v.prefs.Peek().Directory
+	view, live := d.view.Peek(), d.live[i.Package.ID]
+	v.window.CloseToast(keyMarketRefreshFailed)
+	v.work(func() {
+		resolved, err := d.resolveRecommendation(v.ctx, i, choice, shown, file)
+		if err == nil && st.canEnqueue() {
+			var dir string
+			dir, err = downloadDirectory(directory)
+			if err == nil {
+				action := app.MarketDownload
+				if st.state == downloader.StateCompleted {
+					action = app.MarketDownloadAgain
+				}
+				_, err = v.enqueueMarket(v.ctx, *resolved.plan, []int64{file.ID}, dir, action)
+			}
+		} else if err == nil {
+			err = v.app.CheckMarketResume(v.ctx, *resolved.plan, file.ID, st.id)
+			if err == nil {
+				v.post(func() { v.resumeAsset(st) })
+			}
+		}
+		v.post(func() {
+			// Publish a changed recommendation without starting a different
+			// download or overwriting a newer refresh from another view.
+			v.admitting.Delete(file.ID)
+			if resolved != nil && resolved != shown && resolved.plan.Choice.History == unsetID && d.view.Peek() == view && d.live[i.Package.ID] == live {
+				d.rememberRelease(i, resolved)
+				if err == catalog.ErrChanged && !resolved.plan.MarketSnapshot() {
+					d.feedback(keyMarketChanged)
+					return
+				}
+			}
+			d.reportError(err)
+		})
+	})
+}
+
+// An unverified snapshot may require a lookup. Never silently switch the
+// clicked file to a newer recommendation.
+func (d *catalogUI) resolveRecommendation(ctx context.Context, i *app.CatalogItem, choice app.CatalogChoice, shown *marketRelease, file github.Asset) (*marketRelease, error) {
+	resolved := shown
+	if shown.plan == nil {
+		r, err := d.marketRelease(ctx, i, choice, false)
+		if err == nil && shown.tracked != nil && r.plan.MarketSnapshot() && (r.plan.ReleaseID != shown.tracked.ID || r.tag != shown.tag) {
+			choice.History, choice.HistoryTag = shown.tracked.ID, shown.tag
+			r, err = d.marketRelease(ctx, i, choice, false)
+		}
+		if err != nil {
+			return nil, err
+		}
+		resolved = r
+	}
+	// A tag lookup from another view can have newer assets than either
+	// the cached head or the plan held by an already open detail.
+	next, err := d.v.app.UpdatedMarketPlan(ctx, *resolved.plan)
+	if err != nil {
+		return nil, err
+	}
+	if next != nil {
+		resolved, err = prepareMarketRelease(ctx, i, next.Choice, *next, nil)
+		if err != nil {
+			return nil, err
+		}
+	}
+	plan := resolved.plan
+	release := shown.identity(i)
+	selected := app.CatalogFile{Asset: file, Expected: file.CatalogSHA256}
+	if plan.RepoID != release.RepositoryID || plan.ReleaseID != release.ID || plan.Tag != release.Tag ||
+		resolved.installer().ID != file.ID ||
+		!slices.ContainsFunc(plan.Files, func(next app.CatalogFile) bool { return sameMarketFile(selected, next) }) {
+		return resolved, catalog.ErrChanged
+	}
+	return resolved, nil
+}
+
 func (q *marketDownload) enqueue(ids []int64) {
 	d, v := q.d, q.d.v
 	dir, plan := q.dir.Peek(), *q.release.Peek().plan
-	also := q.also.Peek() && d.owned(q.item) == nil
+	action := app.MarketDownload
+	if q.also.Peek() && d.owned(q.item) == nil {
+		action = app.MarketDownloadAndBookmark
+	}
 	d.run(func(ctx context.Context) (func(), error) {
-		result, err := v.app.EnqueueMarket(ctx, plan, ids, dir, also)
-		// Admitted tasks must be dispatched even if the dialog has just closed.
-		v.post(func() {
-			v.refreshTasks(false)
-			for _, task := range result.Added {
-				v.resume(task.ID)
-			}
-			if result.Skipped > emptyCount {
-				v.notice(keyAlreadyQueued)
-			}
-		})
+		result, err := v.enqueueMarket(ctx, plan, ids, dir, action)
 		addErr := result.BookmarkErr
 		if err != nil {
 			if len(result.Failed) == emptyCount {
@@ -233,7 +334,7 @@ func (q *marketDownload) enqueue(ids []int64) {
 			if addErr != nil && !errors.Is(addErr, library.ErrAlreadyAdded) {
 				d.feedback(keyMarketAddFailed)
 			}
-			if also && addErr == nil && len(result.Added) > emptyCount {
+			if action == app.MarketDownloadAndBookmark && addErr == nil && len(result.Added) > emptyCount {
 				q.also.Set(false)
 			}
 			if q.selected.PeekLen() == emptyCount {
@@ -340,7 +441,7 @@ func (r *marketRelease) quickAssets() (github.Release, map[int64]assetmatch.Matc
 func (q *marketDownload) filePicker(r *marketRelease) {
 	v := q.d.v
 	release, matches := q.assets, q.matches
-	status := v.observeAssets(pageMarket, func() github.Release { return release }, func() []github.Asset { return release.Assets })
+	status := q.d.attachmentStatus(func() github.Release { return release }, func() []github.Asset { return release.Assets })
 	disabled := func() bool { return q.d.busy.Get() || q.dir.Get() == emptyString }
 	multi := q.multi
 	canSelect := multipleMarketFiles(r.files)
@@ -414,7 +515,7 @@ func (q *marketDownload) filePicker(r *marketRelease) {
 					ui.Checkbox(checked, emptyString).Label(func() string { return fmt.Sprintf(v.tr(keySelectAsset)(), f.Name) }).Style(s.Padding(dip8)).OnChange(func() { q.selected.Set(f.ID, checked.Peek()) })
 				}, func() {
 					ui.Row().Style(s.Align(s.Center), s.Gap(dip8), s.Shrink(dip0)).Disabled(func() bool { return state().available() && disabled() }).Children(func() {
-						v.assetAction(state, func() { q.enqueue([]int64{f.ID}) }, func(st assetStatus) { q.resume(f.ID, st) }, button, false)
+						v.assetAction(state, func() { q.enqueue([]int64{f.ID}) }, func(st assetStatus) { q.d.resumeMarket(*r.plan, f.ID, st) }, button, false)
 					})
 				})
 			})

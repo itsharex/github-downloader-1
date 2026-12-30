@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -41,20 +42,24 @@ var (
 )
 
 type CatalogPreview struct {
-	epoch       uint64
-	replace     []store.CatalogSource
-	ExistingID  int64
-	Digest      string
-	Local       bool
-	Source      catalog.Source
-	Revision    int32
-	Packages    []catalog.Package
-	Delta       catalog.Delta
-	binding     store.CatalogSource
-	items       []store.CatalogPackage
-	seedArtwork *bundledArtwork
-	iconIndex   []byte
-	listings    map[string]int64
+	previousHead string
+	epoch        uint64
+	replace      []store.CatalogSource
+	ExistingID   int64
+	Digest       string
+	Local        bool
+	Source       catalog.Source
+	Revision     int32
+	Packages     []catalog.Package
+	Delta        catalog.Delta
+	binding      store.CatalogSource
+	items        []store.CatalogPackage
+	displays     []catalog.Display
+	statsUpdate  *marketStatsUpdate
+	iconIndex    []byte
+	repair       bool
+	proof        github.MarketProof
+	listings     map[string]int64
 }
 
 const previewIdentity = "%s   r%d   v%d/%d   #%d / #%d"
@@ -67,6 +72,8 @@ func (p CatalogPreview) Repository() string { return p.binding.Name }
 type CatalogItem struct {
 	assetConflict    bool
 	identityConflict bool
+	cachedStatsAt    time.Time
+	stats            MarketStats
 	Market           catalog.MarketApp
 	Package          catalog.Package
 	Display          catalog.Display
@@ -74,9 +81,14 @@ type CatalogItem struct {
 }
 type CatalogView struct {
 	// A failed library batch can retain this view across a market opt-out.
-	marketSession uint64
+	marketSession    uint64
+	independentStats bool
 	// Changes belongs to the same locked read as Binding and Items.
-	Changes      uint64
+	Changes uint64
+	// A revoked pack must also be removed from already mounted views.
+	ArtworkRevocations uint64
+	// Closed after this revision's optional artwork transfer finishes or stops.
+	ArtworkReady <-chan struct{} `json:"-"`
 	Listed       map[string]int64
 	Binding      store.CatalogSource
 	Source       catalog.Source
@@ -86,23 +98,27 @@ type CatalogView struct {
 }
 
 type catalogSync struct {
-	marketSession uint64
-	marketRetry   time.Time
-	indexCommit   string
-	iconIndex     []byte
-	artworkRun    *artworkLoad
-	artwork       *artworkSnapshot
-	export        sync.Mutex
-	maintenance   sync.Mutex
-	changes       atomic.Uint64
-	epoch         uint64
-	mu            sync.Mutex
-	runs          map[int64]*catalogRun
-	closed        bool
-	wg            sync.WaitGroup
-	now           func() time.Time
-	reader        github.HTTPDoer
-	seed          fs.FS
+	marketSession      uint64
+	seedChecked        string
+	marketRetry        time.Time
+	repairCommit       string
+	indexCommit        string
+	iconIndex          []byte
+	iconProof          github.MarketProof
+	artworkRun         *artworkLoad
+	artworkRevocations uint64
+	artwork            *artworkSnapshot
+	export             sync.Mutex
+	maintenance        sync.Mutex
+	changes            atomic.Uint64
+	epoch              uint64
+	mu                 sync.Mutex
+	runs               map[int64]*catalogRun
+	closed             bool
+	wg                 sync.WaitGroup
+	now                func() time.Time
+	reader             github.HTTPDoer
+	seed               fs.FS
 }
 type catalogRun struct {
 	id, generation int64
@@ -132,6 +148,11 @@ func (a *App) marketReader() github.CatalogReader {
 	if a.catalog.reader != nil {
 		// An injected reader owns both transports. Never escape to the live service.
 		reader.Market, _ = a.catalog.reader.(github.MarketFiles)
+		if raw, ok := a.catalog.reader.(interface {
+			RawCatalog(context.Context, string, string, network.CatalogResource) (*http.Response, error)
+		}); ok {
+			reader.Raw = raw.RawCatalog
+		}
 	} else {
 		reader.Market = a.Network.MarketRoutes()
 	}
@@ -174,6 +195,58 @@ func (a *App) previewSource(ctx context.Context, name string, s store.CatalogSou
 	return a.readSource(ctx, name, s, a.catalogReader())
 }
 
+func (a *App) marketRelease(ctx context.Context) (store.MarketRelease, error) {
+	var saved store.MarketRelease
+	err := a.Store.Get(ctx, store.MarketReleaseKey, &saved)
+	if errors.Is(err, sql.ErrNoRows) {
+		return store.MarketRelease{}, nil
+	}
+	if err != nil {
+		return saved, err
+	}
+	return saved, github.CheckMarketArchive(saved.Head, saved.Commit, saved.Index)
+}
+
+func archivedMarketProof(s store.CatalogSource, saved store.MarketRelease) (github.MarketProof, error) {
+	if saved.Commit != s.Commit {
+		return github.MarketProof{}, store.ErrCatalogStale
+	}
+	proof := publicationProof(github.CatalogFile{CatalogBinding: github.CatalogBinding{Commit: s.Commit, IndexSHA: catalog.Digest(saved.Index)}, CatalogIndex: saved.Index}, s.Hash)
+	if proof.Commit != s.Commit {
+		return github.MarketProof{}, github.ErrMarketHead
+	}
+	return proof, nil
+}
+
+func (a *App) repairMarket(ctx context.Context, reader github.CatalogReader, s store.CatalogSource, old catalog.Catalog, saved store.MarketRelease) (CatalogPreview, error) {
+	p := CatalogPreview{binding: s}
+	var err error
+	if saved.Head != emptyString {
+		p.proof, err = archivedMarketProof(s, saved)
+	} else {
+		p.proof, err = a.marketProof(ctx, s.Commit)
+	}
+	if err != nil {
+		return CatalogPreview{}, err
+	}
+	if p.proof.Commit != s.Commit {
+		return CatalogPreview{}, nil
+	}
+	p.repair = true
+	reader.Proof = p.proof
+	p.statsUpdate, err = a.fetchMarketStats(ctx, reader, s, old.Packages, saved.Index, true)
+	if err != nil {
+		return CatalogPreview{}, err
+	}
+	p.listings = a.fetchMarketListings(ctx, reader, s, old)
+	return p, nil
+}
+
+// Reusing a list permits a transiently unavailable index, never a digest conflict.
+func canDeferMarketIndex(ctx context.Context, err error) bool {
+	return !errors.Is(err, network.ErrMarketFile) && network.RawFallback(ctx, err)
+}
+
 func (a *App) readSource(ctx context.Context, name string, s store.CatalogSource, reader github.CatalogReader) (CatalogPreview, error) {
 	var old catalog.Catalog
 	var prior github.CatalogBinding
@@ -191,11 +264,24 @@ func (a *App) readSource(ctx context.Context, name string, s store.CatalogSource
 			prior.SnapshotHash = s.Hash
 		}
 	}
+	var checkpoint store.MarketRelease
+	if reader.Market != nil || network.IsMarketRequest(ctx) {
+		var err error
+		checkpoint, err = a.marketRelease(ctx)
+		if err != nil {
+			return CatalogPreview{}, err
+		}
+		prior.SignedHead = checkpoint.Head
+	}
 	step := time.Now()
 	f, e := reader.Fetch(ctx, name, prior)
 	network.RouteStep(ctx, network.MarketFetch, step, e)
 	step = time.Now()
 	if e != nil {
+		if errors.Is(e, github.ErrMarketDiscovery) && s.Enabled && prior.SnapshotHash != emptyString {
+			repair, err := a.repairMarket(ctx, reader, s, old, checkpoint)
+			return repair, errors.Join(e, err)
+		}
 		return CatalogPreview{}, e
 	}
 	now := a.catalogNow()
@@ -212,8 +298,8 @@ func (a *App) readSource(ctx context.Context, name string, s store.CatalogSource
 		if e == nil {
 			p, e = parsedCatalogPreview(s, old, f.Data, next)
 		}
-	} else if f.Commit != previousCommit {
-		// Only artwork changed. Publish the new commit with the verified local list.
+	} else if f.Commit != previousCommit || prior.Name != f.Name || f.SignedHead != prior.SignedHead {
+		// Persist a changed extension commit or canonical name even when the list is reused.
 		p, e = parsedCatalogPreview(s, old, s.Snapshot, old)
 	}
 	network.RouteStep(ctx, network.MarketValidate, step, e)
@@ -221,6 +307,56 @@ func (a *App) readSource(ctx context.Context, name string, s store.CatalogSource
 		return CatalogPreview{}, e
 	}
 	if p.binding.IsMarket() {
+		p.previousHead = prior.SignedHead
+		reader.Proof = github.MarketProof{Commit: f.Commit, IndexSHA: f.IndexSHA}
+		same := f.Commit == previousCommit
+		if f.SignedHead != emptyString {
+			if len(f.CatalogIndex) == emptyCount && f.Commit == checkpoint.Commit {
+				f.CatalogIndex = checkpoint.Index
+			}
+			if e = github.CheckMarketArchive(f.SignedHead, f.Commit, f.CatalogIndex); e != nil {
+				return CatalogPreview{}, e
+			}
+			p.binding.MarketRelease = &store.MarketRelease{Head: f.SignedHead, Commit: f.Commit, Index: f.CatalogIndex}
+		}
+		if same && len(f.CatalogIndex) == emptyCount {
+			saved, err := a.marketProof(ctx, f.Commit)
+			if err != nil {
+				return CatalogPreview{}, err
+			}
+			if saved.Commit == f.Commit && (f.IndexSHA == emptyString || saved.IndexSHA == f.IndexSHA) {
+				reader.Proof = saved
+			} else if reader.Market != nil {
+				// Recover all descriptors together, including older publications
+				// whose index is available only from the official Raw endpoint.
+				work, cancel := marketMetadataContext(ctx)
+				f.CatalogIndex, e = reader.MarketListIndex(work, f.Commit)
+				cancel()
+				if e != nil {
+					if !canDeferMarketIndex(ctx, e) {
+						return CatalogPreview{}, e
+					}
+					a.RecordEvent(marketIndexEvent, e)
+				}
+				same = false
+			}
+		}
+		if len(f.CatalogIndex) != emptyCount {
+			if e = p.bindMarketProof(f); e != nil {
+				return CatalogPreview{}, e
+			}
+			if p.proof.Commit != f.Commit {
+				if f.SignedHead != emptyString {
+					return CatalogPreview{}, github.ErrMarketHead
+				}
+				return CatalogPreview{}, catalog.ErrChanged
+			}
+			reader.Proof = p.proof
+		}
+		p.statsUpdate, e = a.fetchMarketStats(ctx, reader, p.binding, next.Packages, f.CatalogIndex, same)
+		if e != nil {
+			return CatalogPreview{}, e
+		}
 		p.iconIndex = f.IconIndex
 		p.listings = a.fetchMarketListings(ctx, reader, p.binding, next)
 		p.binding.Due = now.Add(marketPeriod)
@@ -249,7 +385,7 @@ func parsedCatalogPreview(s store.CatalogSource, old catalog.Catalog, data []byt
 	}
 	s.UUID, s.Revision, s.Schema, s.Match = next.ID, next.Revision, next.Schema, next.Match
 	s.Hash, s.Snapshot = digest, data
-	return CatalogPreview{Local: s.Local, Digest: digest, Source: next.Source, Revision: next.Revision, Packages: next.Packages, Delta: diff, binding: s, items: items}, nil
+	return CatalogPreview{Local: s.Local, Digest: digest, Source: next.Source, Revision: next.Revision, Packages: next.Packages, Delta: diff, binding: s, items: items, displays: next.Display}, nil
 }
 func (a *App) beginPreview() uint64 {
 	a.catalog.mu.Lock()
@@ -259,7 +395,19 @@ func (a *App) beginPreview() uint64 {
 }
 func (a *App) PreviewCatalog(ctx context.Context, input string) (CatalogPreview, error) {
 	epoch := a.beginPreview()
-	p, e := a.previewSource(ctx, input, store.CatalogSource{Enabled: true})
+	reader := a.catalogReader()
+	if name, err := github.CatalogName(input); err == nil && strings.EqualFold(name, github.ProjectCatalog) {
+		// Rebinding must not sidestep a previously accepted signed publication.
+		saved, e := a.marketRelease(ctx)
+		if e != nil {
+			return CatalogPreview{}, e
+		}
+		if saved.Head != emptyString {
+			reader = a.marketReader()
+			ctx = network.MarketRequest(ctx)
+		}
+	}
+	p, e := a.readSource(ctx, input, store.CatalogSource{Enabled: true}, reader)
 	if e != nil {
 		return p, e
 	}
@@ -390,10 +538,27 @@ func (a *App) ConfirmCatalog(ctx context.Context, p CatalogPreview) error {
 	if p.epoch != a.catalog.epoch {
 		return store.ErrCatalogStale
 	}
+	if c.IsMarket() {
+		saved, err := a.marketRelease(ctx)
+		if err != nil {
+			return err
+		}
+		if saved.Head != p.previousHead {
+			return store.ErrCatalogStale
+		}
+		if err := a.recheckArtworkLocked(ctx, &c, p.proof); err != nil {
+			return err
+		}
+	}
 	if e = a.Store.ReplaceCatalog(ctx, c, p.items, p.replace...); e != nil {
 		return e
 	}
-	a.saveMarketListings(ctx, p)
+	if c.IsMarket() {
+		p.binding = c
+		a.acceptMarketIndexLocked(ctx, p)
+	} else {
+		a.saveMarketListings(ctx, p)
+	}
 	for _, old := range p.replace {
 		a.stopSource(old.ID)
 	}
@@ -437,6 +602,7 @@ func decodeCatalogItem(p store.CatalogPackage) (CatalogItem, error) {
 	}
 	item.Verified = p.VerifiedRepo > unsetID
 	item.identityConflict = p.VerifiedRepo == store.CatalogIdentityConflict
+	item.useDisplayStats()
 	return item, nil
 }
 func (a *App) CatalogView(ctx context.Context, ids ...int64) (CatalogView, error) {
@@ -445,6 +611,11 @@ func (a *App) CatalogView(ctx context.Context, ids ...int64) (CatalogView, error
 	s, e := a.Store.CatalogSource(ctx, ids...)
 	if e != nil {
 		return CatalogView{}, e
+	}
+	if s.IsMarket() && a.Preferences().Recommendations {
+		if e = a.restoreSeedIndexLocked(ctx, &s); e != nil {
+			return CatalogView{}, e
+		}
 	}
 	view := CatalogView{Binding: s, Changes: a.CatalogChanges(), marketSession: a.catalog.marketSession}
 	if catalog.Digest(s.Snapshot) != s.Hash {
@@ -458,7 +629,7 @@ func (a *App) CatalogView(ctx context.Context, ids ...int64) (CatalogView, error
 	if e = json.Unmarshal(s.Snapshot, &header); e != nil {
 		return CatalogView{}, e
 	}
-	if header.Schema != catalog.SchemaVersion || header.Match != catalog.MatchVersion || !catalog.SupportsMinimum(header.Minimum) {
+	if !header.Source.Supported() {
 		return CatalogView{}, catalog.ErrVersion
 	}
 	if header.ID != s.UUID || header.Schema != s.Schema || header.Match != s.Match || header.Revision != s.Revision {
@@ -547,6 +718,16 @@ func (a *App) closeCatalog() {
 	a.catalog.wg.Wait()
 }
 
+// A relay deadline belongs to its operator. It must not suspend future
+// official checks, including the first check after a route change.
+func catalogRetryAt(err error) time.Time {
+	var status *network.StatusError
+	if errors.As(err, &status) && status.RelayID != emptyString {
+		return time.Time{}
+	}
+	return network.RetryAt(err)
+}
+
 func catalogRefreshDue(s store.CatalogSource, now time.Time) bool {
 	return s.Enabled && catalogRefreshReady(s, now)
 }
@@ -603,9 +784,16 @@ func (a *App) RefreshCatalog(ctx context.Context, manual bool, ids ...int64) err
 		return nil
 	}
 	if now.Before(s.Retry) {
-		return ErrCatalogWait
+		// Older builds persisted anonymous REST exhaustion as a source-wide
+		// wait. Only accept a matching, still-enforced API deadline.
+		legacyAPIWait := manual && s.IsMarket() && strings.EqualFold(s.Name, github.ProjectCatalog) &&
+			s.Reason == network.ErrBudget.Error() && s.Retry.Equal(a.Network.CoreAPIRetryAt(unsetID))
+		if !legacyAPIWait {
+			return ErrCatalogWait
+		}
+		network.RouteResult(ctx, network.MarketAPILimited, network.ErrBudget)
 	}
-	if s.Reason == github.ErrCatalogIdentity.Error() && !(manual && s.IsMarket() && s.Name == github.ProjectCatalog && a.Preferences().Recommendations) {
+	if s.Reason == github.ErrCatalogIdentity.Error() && !(manual && s.IsMarket() && strings.EqualFold(s.Name, github.ProjectCatalog) && a.Preferences().Recommendations) {
 		return ErrCatalogPaused
 	}
 	a.catalog.mu.Lock()
@@ -616,6 +804,12 @@ func (a *App) RefreshCatalog(ctx context.Context, manual bool, ids ...int64) err
 	if !manual && !a.Preferences().autoRefreshCatalog(s) {
 		a.catalog.mu.Unlock()
 		return nil
+	}
+	if s.IsMarket() && a.Preferences().Recommendations {
+		if err := a.restoreSeedIndexLocked(ctx, &s); err != nil {
+			a.catalog.mu.Unlock()
+			return err
+		}
 	}
 	run := a.startCatalogLocked(ctx, s, manual)
 	return a.waitCatalog(ctx, run)
@@ -661,11 +855,11 @@ func (a *App) waitCatalog(ctx context.Context, r *catalogRun) error {
 
 func (a *App) CatalogChanges() uint64 { return a.catalog.changes.Load() }
 func (a *App) syncCatalog(ctx context.Context, s store.CatalogSource, r *catalogRun, manual bool) {
-	market := s.Name == github.ProjectCatalog && (s.ID == unsetID || s.IsMarket())
+	market := s.IsMarket() || s.ID == unsetID && strings.EqualFold(s.Name, github.ProjectCatalog)
 	if market {
-		ctx = network.WithRouteLog(ctx, emptyString, a.recordRoute)
+		ctx = network.WithRouteLog(network.MarketRequest(ctx), emptyString, a.recordRoute)
 	}
-	marketRefresh := manual && s.IsMarket() && s.Name == github.ProjectCatalog
+	marketRefresh := manual && s.IsMarket() && strings.EqualFold(s.Name, github.ProjectCatalog)
 	reverify := marketRefresh && s.Reason == github.ErrCatalogIdentity.Error()
 	prior := s
 	if reverify {
@@ -687,11 +881,6 @@ func (a *App) syncCatalog(ctx context.Context, s store.CatalogSource, r *catalog
 		} else {
 			p.binding.Enabled = true
 		}
-	}
-	var artwork []byte
-	if e == nil && market && a.mobile && s.ID != unsetID && p.items != nil && p.binding.Commit != s.Commit {
-		artwork, e = a.mobileMarketArtwork(ctx, p.binding, p.iconIndex)
-		network.RouteResult(ctx, network.MarketIconsDone, e)
 	}
 	defer close(r.done)
 	if market {
@@ -729,6 +918,9 @@ func (a *App) syncCatalog(ctx context.Context, s store.CatalogSource, r *catalog
 		defer cancel()
 		ctx = write
 	}
+	if market {
+		a.catalog.repairCommit = emptyString
+	}
 	if e != nil {
 		if errors.Is(e, catalog.ErrVersion) || s.Reason == catalog.ErrVersion.Error() {
 			s.Reason = catalog.ErrVersion.Error()
@@ -738,7 +930,7 @@ func (a *App) syncCatalog(ctx context.Context, s store.CatalogSource, r *catalog
 			s.Reason = e.Error()
 		}
 		s.Due = a.catalogNow().Add(catalogDelay)
-		s.Retry = network.RetryAt(e)
+		s.Retry = catalogRetryAt(e)
 		if errors.Is(e, network.ErrBackgroundBudget) {
 			if s.Retry.After(s.Due) {
 				s.Due = s.Retry
@@ -749,26 +941,31 @@ func (a *App) syncCatalog(ctx context.Context, s store.CatalogSource, r *catalog
 			s.Enabled = false
 			s.Reason = github.ErrCatalogIdentity.Error()
 		}
-		r.err = errors.Join(e, a.Store.CheckCatalog(ctx, s))
-		a.catalog.changes.Add(singleItem)
-		return
-	}
-	if p.items == nil {
-		r.err = a.Store.CheckCatalog(ctx, p.binding)
-		if r.err == nil {
-			a.saveMarketListings(ctx, p)
+		writeErr := a.Store.CheckCatalog(ctx, s)
+		r.err = errors.Join(e, writeErr)
+		if writeErr == nil && p.repair && s.Enabled && errors.Is(e, github.ErrMarketDiscovery) {
+			a.catalog.repairCommit = s.Commit
+			a.acceptMarketIndexLocked(ctx, p)
 		}
 		a.catalog.changes.Add(singleItem)
 		return
 	}
-	if artwork != nil {
-		r.err = a.Store.ReplaceMarket(ctx, p.binding, p.items, artwork)
-	} else {
-		r.err = a.Store.ReplaceCatalog(ctx, p.binding, p.items)
+	if market && s.Commit == p.binding.Commit {
+		if r.err = a.recheckArtworkLocked(ctx, &p.binding, p.proof); r.err != nil {
+			return
+		}
 	}
+	if p.items == nil {
+		r.err = a.Store.CheckCatalog(ctx, p.binding)
+		if market && r.err == nil {
+			a.acceptMarketIndexLocked(ctx, p)
+		}
+		a.catalog.changes.Add(singleItem)
+		return
+	}
+	r.err = a.Store.ReplaceCatalog(ctx, p.binding, p.items)
 	if market && r.err == nil {
-		a.saveMarketListings(ctx, p)
-		a.acceptMarketIndexLocked(p)
+		a.acceptMarketIndexLocked(ctx, p)
 	}
 	a.catalog.changes.Add(singleItem)
 }

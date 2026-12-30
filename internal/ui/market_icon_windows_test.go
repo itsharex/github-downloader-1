@@ -40,8 +40,18 @@ func TestMarketArtPreventsPackageExtraction(t *testing.T) {
 		card.RepositoryID = sampleID123
 		card.Metadata.DefaultBranch = marketIconBranch
 		card.History = []store.History{{Path: file, TaskID: oneText}}
-		v.market.view.Set(&app.CatalogView{Icons: map[int64]catalog.ProjectIcon{card.RepositoryID: icon}})
+		prefs := v.prefs.Peek()
+		prefs.Recommendations = true
+		v.prefs.Set(prefs)
+		v.market.busy.Set(true)
 		v.cards.Set(cards)
+		tt.Frame()
+		run()
+		if len(transport.paths) != emptyCount || v.artUsers[card.ID].image.Peek() != nil {
+			t.Fatal(card.Repo, transport.paths)
+		}
+		v.market.view.Set(&app.CatalogView{Icons: map[int64]catalog.ProjectIcon{card.RepositoryID: icon}})
+		v.market.busy.Set(false)
 		tt.Frame()
 		run()
 		data, err := icons.Load(t.Context(), card.ID, card.Repo)
@@ -69,7 +79,22 @@ func TestMarketArtPreventsPackageExtraction(t *testing.T) {
 		}
 		v.page.Set(pageDownloads)
 		tt.Frame()
+		view := v.market.view.Peek()
+		v.market.view.Set(nil)
+		v.market.busy.Set(true)
 		v.page.Set(pageLibrary)
+		tt.Frame()
+		run()
+		if v.artUsers[card.ID].image.Peek() != nil {
+			t.Fatal(card.Repo)
+		}
+		v.inspecting.Set(appInspection{id: card.ID})
+		tt.Frame()
+		if v.artUsers[card.ID].users <= singleItem {
+			t.Fatal(v.artUsers[card.ID].users)
+		}
+		v.market.view.Set(view)
+		v.market.busy.Set(false)
 		tt.Frame()
 		run()
 		shown := v.artUsers[card.ID].image.Peek()
@@ -89,6 +114,18 @@ func TestMarketArtPreventsPackageExtraction(t *testing.T) {
 			if width != want {
 				t.Fatal(width, want)
 			}
+		}
+		// A background icon arrival must reach both users of the image lease,
+		// with the current dialog, card and release snapshot still mounted.
+		selection := v.inspecting.Peek()
+		updated := catalog.ProjectIcon{Data: base64.StdEncoding.EncodeToString(brandPNG)}
+		v.market.artwork.Set(&app.CatalogView{Icons: map[int64]catalog.ProjectIcon{card.RepositoryID: updated}})
+		tt.Frame()
+		run()
+		if v.inspecting.Peek() != selection || v.market.view.Peek() != view ||
+			v.artUsers[card.ID].source.icon != updated || v.artUsers[card.ID].image.Peek() == shown ||
+			v.artUsers[card.ID].image.Peek() == nil || v.artUsers[card.ID].users <= singleItem {
+			t.Fatal(v.inspecting.Peek(), v.artUsers[card.ID])
 		}
 	}
 }

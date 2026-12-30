@@ -348,6 +348,26 @@ func TestMarketPublication(t *testing.T) {
 		}
 		prior = next
 	}
+	// After migrating the same repository, carry over the artwork and
+	// attachments, but leave the statistics exclusively in the catalog.
+	c.Schema = catalog.SchemaVersion
+	c.Display[first].Stats = &catalog.RepositoryStats{Stars: &stars, Language: info.Language, Topics: []string{}, Checked: d.Observed}
+	migration := t.TempDir()
+	input, output := filepath.Join(migration, marketFixtureData), filepath.Join(migration, marketFixtureNew)
+	if err = saveJSON(input, c); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = collectIcons(t.Context(), input, prior, output); err != nil {
+		t.Fatal(err)
+	}
+	migrated, err := readFile(output, catalog.ReadIcons)
+	if err != nil || len(migrated.Icons) != one || migrated.Icons[first] != icon || len(migrated.Apps) != one {
+		t.Fatal(migrated, err)
+	}
+	app := migrated.Apps[first]
+	if app.Stars != nil || app.Language != empty || len(app.Assets) != one || app.Assets[first] != info.Assets[first] {
+		t.Fatal(app)
+	}
 	data := filepath.Join(root, marketFixtureData)
 	t.Setenv(marketEnv, data)
 	if err = saveJSON(data, nil); err != nil {

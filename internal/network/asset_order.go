@@ -14,8 +14,8 @@ import (
 
 const assetRequestTimeout = 12 * time.Second
 
-// AssetOrder is only used for downloads. Metadata, diagnostics and relay
-// host resolution have their own routing and trust rules.
+// AssetOrder controls attachments and digest-bound marketplace files.
+// Diagnostics and relay host resolution use their own routing rules.
 type AssetRoute string
 
 const (
@@ -61,6 +61,7 @@ type setupKey struct{}
 // net/http may finish an outstanding dial after RoundTrip returns.
 // Synchronize the shared clock with those dial callbacks.
 type assetSetup struct {
+	manualRetry bool
 	mu          sync.Mutex
 	dnsLeft     time.Duration
 	resumeDNS   func()
@@ -246,7 +247,7 @@ func (s *Service) DoAsset(req *http.Request, policy AssetPolicy) (*http.Response
 	setup := &assetSetup{
 		dnsLeft: resolverTimeout, queries: make(map[string]*dnsQuery), failedDials: make(map[string]bool),
 		deadline: time.Now().Add(assetRequestTimeout), timer: time.AfterFunc(assetRequestTimeout, cancel),
-		onSwitch: policy.OnSwitch,
+		onSwitch: policy.OnSwitch, manualRetry: policy.ManualRetry && !policy.AfterBodyFailure,
 	}
 	res, source, err := s.doAsset(req.WithContext(context.WithValue(ctx, setupKey{}, setup)), policy)
 	setup.mu.Lock()

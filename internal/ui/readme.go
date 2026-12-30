@@ -26,6 +26,7 @@ const (
 	keyIntroMicrosoft   = "intro_microsoft"
 	keyIntroEngine      = "intro_engine"
 	keyIntroRefresh     = "intro_refresh"
+	keyIntroRefreshing  = "intro_refreshing"
 	keyIntroMachine     = "intro_machine"
 	keyIntroLanguage    = "intro_language"
 	keyIntroDefault     = "intro_default"
@@ -36,6 +37,8 @@ const (
 	keyIntroProgress    = "intro_progress"
 	keyIntroMissing     = "intro_missing"
 	keyIntroError       = "intro_error"
+	keyIntroSwitchError = "intro_switch_error"
+	keyIntroRefreshErr  = "intro_refresh_error"
 	keyIntroLarge       = "intro_large"
 	keyIntroLimited     = "intro_limited"
 	keyIntroRevoked     = "intro_revoked"
@@ -102,11 +105,13 @@ type introPage struct {
 	book                           *ui.Signal[*readme.Book]
 	options                        *ui.Signal[[]readme.Option]
 	notice, progress               *ui.Signal[string]
+	failedLanguage                 string
 	translated                     *ui.Signal[*introRendering]
 	engine                         *ui.Signal[network.Translator]
 	busy, working, showTranslation *ui.Signal[bool]
 	scroll                         *ui.ScrollState
 	pendingRatio                   *float32
+	clippedY                       float32
 	offsets                        map[string]float32
 }
 
@@ -153,7 +158,7 @@ func (v *desktopShell) introduction(tab *ui.Signal[string], id int64, repo strin
 
 func (p *introPage) remember() {
 	if d := p.doc.Peek(); d != nil && p.scroll != nil {
-		p.offsets[d.book.Path] = ui.Untrack(p.scroll.Y)
+		p.offsets[d.book.Path] = max(p.clippedY, ui.Untrack(p.scroll.Y))
 	}
 }
 
@@ -191,12 +196,21 @@ func (p *introPage) load(file string, refresh bool) {
 		workCtx = p.v.ctx
 	}
 	visible := p.doc.Peek()
-	manual := refresh || file != emptyString && visible != nil && visible.book.Path != file
+	switching := file != emptyString && visible != nil && visible.book.Path != file
 	report := func(err error) {
 		key := introError(err, keyIntroError)
 		if p.host.failure != nil {
 			p.host.failure(err, key)
 			return
+		}
+		if current := p.doc.Peek(); current != nil && !errors.Is(err, readme.ErrRevoked) {
+			if switching {
+				_, labels, _ := introLanguages(p.options.Peek(), current.book.Path)
+				p.failedLanguage = labels[file]
+				key = keyIntroSwitchError
+			} else {
+				key = keyIntroRefreshErr
+			}
 		}
 		p.notice.Set(key)
 	}
@@ -206,7 +220,7 @@ func (p *introPage) load(file string, refresh bool) {
 			if ctx.Err() != nil {
 				return
 			}
-			if refresh && !final && visible != nil {
+			if (refresh || switching) && !final && visible != nil {
 				return
 			}
 			d := visible
@@ -223,6 +237,14 @@ func (p *introPage) load(file string, refresh bool) {
 					report(readme.ErrRevoked)
 					return
 				}
+				if switching && file != b.Path {
+					// A withdrawn cached language may resolve to the default.
+					// Keep the original selection and reading position instead.
+					p.busy.Set(false)
+					report(readme.ErrMissing)
+					p.options.Set(b.Options)
+					return
+				}
 				old := p.doc.Peek()
 				same := old.matches(b)
 				p.book.Set(&b)
@@ -236,18 +258,24 @@ func (p *introPage) load(file string, refresh bool) {
 				if file != emptyString {
 					p.request.Path = b.Path
 				}
-				if final && b.Stale {
-					report(readme.ErrStale)
-				}
 				if !same {
 					p.pendingRatio = nil
+					p.clippedY = dip0
 					if p.scroll != nil && (old == nil || old.book.Path != b.Path) {
-						p.scroll.ScrollTo(dip0, p.offsets[b.Path])
+						offset := p.offsets[b.Path]
+						if p.v != nil && p.embedded {
+							p.clippedY = offset
+						}
+						p.scroll.ScrollTo(dip0, offset)
 					}
 					p.doc.Set(d)
 				}
 				if final {
 					p.busy.Set(false)
+					if b.Stale {
+						report(readme.ErrStale)
+						return
+					}
 					// Wait for language discovery and revalidation. A cached preview may
 					// still be replaced by the project's own Chinese README.
 					if p.v != nil && p.v.prefs.Peek().AutoTranslateIntro && len(d.text) > emptyCount && !introBilingual(b.Options) {
@@ -269,9 +297,7 @@ func (p *introPage) load(file string, refresh bool) {
 			missing := errors.Is(e, readme.ErrMissing)
 			if missing && file != emptyString && current != nil && current.book.Path != file {
 				// A failed switch leaves the visible document in place.
-				if manual && p.host.failure != nil {
-					report(e)
-				}
+				report(e)
 				p.options.Set(slices.DeleteFunc(slices.Clone(p.options.Peek()), func(o readme.Option) bool {
 					return o.Path == file
 				}))
@@ -301,6 +327,28 @@ func introError(e error, otherwise string) string {
 		return keyIntroLimited
 	}
 	return otherwise
+}
+
+func (p *introPage) preserveDetailOffset() {
+	type position struct {
+		doc        *introDocument
+		translated bool
+		detailScrollPosition
+	}
+	ui.Watch(func() position {
+		return position{p.doc.Get(), p.showTranslation.Get(), detailPosition(p.scroll)}
+	}, func(now, prev position) {
+		switch {
+		case now.doc != prev.doc:
+			// A remounted tab has its own saved offset, even if the new
+			// viewport is still too tall to reach it.
+			return
+		case now.translated != prev.translated:
+			p.clippedY = dip0
+		default:
+			now.restore(p.scroll, prev.detailScrollPosition, &p.clippedY)
+		}
+	})
 }
 
 func (p *introPage) restoreReadingPosition() {
@@ -610,7 +658,7 @@ func (p *introPage) reader() {
 	refreshStyle, noticeEdge := projectActionStyle, hairline
 	toolbar := ui.Row().Style(s.Wrap(true), s.Align(s.Center), s.Gap(dip6), s.Shrink(dip0))
 	if p.embedded {
-		refreshStyle, noticeEdge = detailLinkAction, s.Of()
+		refreshStyle, noticeEdge = s.Of(detailHeaderAction, s.TextColor(accentText)), s.Of()
 		toolbar.Style(s.Margin(dip0, -detailReadmeInset), s.Padding(dip14, detailReadmeInset, dip4, detailReadmeInset))
 	} else {
 		toolbar.Style(s.Width(s.Fill))
@@ -630,23 +678,42 @@ func (p *introPage) reader() {
 		if !p.embedded {
 			space()
 		}
-		v.progressButton(iconRestart, v.tr(keyIntroRefresh), p.busy.Get, nil).Style(refreshStyle).Disabled(p.busy.Get).OnClick(func() { p.load(p.request.Path, true) })
+		ui.Button(emptyString).Label(v.tr(keyIntroRefresh)).Busy(p.busy).Style(refreshStyle, s.Disabled(s.Opacity(dip1))).Disabled(p.busy).
+			OnClick(func() { p.load(p.request.Path, true) }).Children(func() {
+			// Keep the idle label in layout so loading cannot reflow the toolbar.
+			idle := s.When(p.busy.Get, s.Opacity(dip0))
+			ui.Icon(icons.Must(iconRestart)).Style(s.Width(dip16), s.Height(dip16), idle)
+			ui.Text(v.tr(keyIntroRefresh)).Style(s.SingleLine(true), idle)
+			ui.Show(p.busy.Get, func() {
+				ui.Row().Style(s.Attach(s.AnchorCenter, s.AnchorCenter), s.Align(s.Center), s.Gap(dip6)).Children(func() {
+					ui.Spinner().Style(s.Width(dip16), s.Height(dip16), s.TextColor(accentText)).Label(v.tr(keyIntroRefreshing))
+					ui.Text(v.tr(keyIntroRefreshing)).Style(s.SingleLine(true))
+				})
+			})
+		})
 	})
 	ui.Show(func() bool { return p.notice.Get() != emptyString }, func() {
 		ui.Row().Style(rowStyle, s.Gap(dip8), s.When(func() bool { return p.notice.Get() == keyIntroFailed }, noticeEdge, s.Background(insetColor), s.Padding(dip8), s.Radius(dip10))).Children(func() {
 			ui.Text(func() string {
-				if p.notice.Get() == emptyString {
+				switch key := p.notice.Get(); key {
+				case emptyString:
 					return emptyString
+				case keyIntroSwitchError:
+					return fmt.Sprintf(v.tr(key)(), v.tr(p.failedLanguage)())
+				default:
+					return v.tr(key)()
 				}
-				return v.tr(p.notice.Get())()
 			}).Style(captionStyle, flexible)
-			if b := p.book.Peek(); b != nil && b.Stale && p.doc.Peek() != nil {
-				ui.Text(func() string { return fmt.Sprintf(v.tr(keyIntroCached)(), date(b.Checked)) }).Style(captionStyle)
-			}
+			ui.Show(func() bool { return p.notice.Get() == keyIntroRefreshErr && p.doc.Get() != nil }, func() {
+				ui.Text(func() string { return fmt.Sprintf(v.tr(keyIntroCached)(), date(p.book.Get().Checked)) }).Style(captionStyle)
+			})
 			v.repoLink(p.request.Repo, false)
 		})
 	})
 	scrollView().TrackScroll(p.scroll).Style(flexible, insetScrollStyle).Children(func() {
+		if p.embedded {
+			p.preserveDetailOffset()
+		}
 		p.restoreReadingPosition()
 		ui.DynamicOn(p.doc.Get, func(d *introDocument) {
 			if d == nil {

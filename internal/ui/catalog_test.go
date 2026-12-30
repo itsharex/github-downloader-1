@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -953,6 +954,8 @@ func pickDetailFilter(t *testing.T, tt *ui.Tester, v *desktopShell, field, optio
 	}
 }
 
+const expectedNotesWidth = 764
+
 func TestMarketDetailTabs(t *testing.T) {
 	raw, err := os.ReadFile(catalogSample)
 	if err != nil {
@@ -986,10 +989,23 @@ func TestMarketDetailTabs(t *testing.T) {
 	}
 	menuPreview(t, tt, keyReleaseNotes+hyphen+pageMarket)
 	original := v.viewport.Peek()
-	tt.Resize(testDIP2560, testDIP1080)
-	tt.Frame()
-	if dialog, found := tt.AccessByRole(ui.RoleDialog, emptyString); !found || dialog.Bounds.W != introExpectedDialogMax {
-		t.Fatal(dialog.Bounds)
+	for _, size := range []ui.Size{
+		{Width: testDIP1440, Height: testDIP1080},
+		{Width: detailRestoredWidth, Height: detailRestoredHeight},
+		{Width: testDIP2560, Height: detailMaximizedHeight},
+		{Width: detailRestoredWidth, Height: detailRestoredHeight},
+	} {
+		tt.Resize(size.Width, size.Height)
+		tt.Frame()
+		dialog, found := tt.AccessByRole(ui.RoleDialog, emptyString)
+		row, visible := tt.Find(introSampleEnglish)
+		wantWidth := min(size.Width*ratio0p74, introExpectedDialogMax)
+		if !found || !visible || math.Abs(float64(dialog.Bounds.W-wantWidth)) > testDIP0p5 ||
+			math.Abs(float64(dialog.Bounds.H-size.Height*ratio0p8)) > testDIP0p5 ||
+			math.Abs(float64(row.W-expectedNotesWidth)) > dip2 {
+			t.Fatal(size, dialog.Bounds, row)
+		}
+		menuPreview(t, tt, keyReleaseNotes+hyphen+pageMarket+hyphen+fmt.Sprintf(detailShot, size.Width))
 	}
 	tt.Resize(original.Width, original.Height)
 	tt.Frame()
@@ -1297,6 +1313,21 @@ func TestMarketNativeAttachmentFilters(t *testing.T) {
 	}
 	pickDetailFilter(t, tt, v, keyRuleArch, keyAndroidX64)
 	if tt.HasExactText(apkARM.Name) || !tt.HasExactText(apkX64.Name) {
+		t.Fatal(tt.Texts())
+	}
+	// Switching releases in one dialog shares the current OS and CPU choice.
+	older := *r
+	older.tag = testOlderRelease
+	older.plan = &app.CatalogPlan{Tag: older.tag}
+	v.market.rememberRelease(&item, &older)
+	tt.Frame()
+	if !tt.HasExactText(older.tag) || !detailFilterIs(tt, v, keyRuleOS, keyReleaseAndroid) || !detailFilterIs(tt, v, keyRuleArch, keyAndroidX64) {
+		t.Fatal(tt.Texts())
+	}
+	pickDetailFilter(t, tt, v, keyRuleArch, keyReleaseArch)
+	v.market.rememberRelease(&item, r)
+	tt.Frame()
+	if !tt.HasExactText(r.tag) || !tt.HasExactText(apkARM.Name) || !tt.HasExactText(apkX64.Name) {
 		t.Fatal(tt.Texts())
 	}
 	click(t, tt, v.tr(keyMarketBack)())
@@ -1674,6 +1705,16 @@ func TestMarketQuickMultipleSelection(t *testing.T) {
 	click(t, tt, testWinX64Zip)
 	if !tt.Checked(check(testWinX64Zip)) || !tt.Checked(check(testDarwinArm64Zip)) || q.selected.Len() != sampleCount2 {
 		t.Fatal(q.selected.Keys())
+	}
+	v.admitting.Add(sampleID1)
+	tt.Frame()
+	if tt.HasExactText(check(testWinX64Zip)) || !tt.HasExactText(v.tr(keyWaitingIo)()) || q.selected.Has(sampleID1) || !q.selected.Has(sampleID2) {
+		t.Fatal(q.selected.Keys(), tt.Texts())
+	}
+	v.admitting.Delete(sampleID1)
+	tt.Frame()
+	if row, ok := tt.AccessByRole(ui.RoleCheckBox, check(testWinX64Zip)); !ok || row.Checked || !q.selected.Has(sampleID2) {
+		t.Fatal(row, q.selected.Keys())
 	}
 }
 
@@ -2314,11 +2355,11 @@ func TestCompactMarketUsesProfileSize(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := catalogUI{tracked: map[*app.CatalogItem]*trackedMarketRelease{i: tracked}, published: func() map[int64]*app.CatalogItem { return map[int64]*app.CatalogItem{r.RepositoryID: i} }}
-	if got := d.compactMarketBytes(i, r); got != sampleBytes100 {
+	if got := d.cardRelease(i, r).installer().Size; got != sampleBytes100 {
 		t.Fatal(got, tracked.matched.files)
 	}
 	r.ID++
-	if got := d.compactMarketBytes(i, r); got != emptyCount {
+	if got := d.cardRelease(i, r).installer().Size; got != emptyCount {
 		t.Fatal(got)
 	}
 }

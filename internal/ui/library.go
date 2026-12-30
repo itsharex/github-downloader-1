@@ -19,6 +19,7 @@ import (
 	"github.com/lifei6671/github-downloader/internal/app"
 	auth "github.com/lifei6671/github-downloader/internal/auth/github"
 	"github.com/lifei6671/github-downloader/internal/catalog"
+	"github.com/lifei6671/github-downloader/internal/downloader"
 	"github.com/lifei6671/github-downloader/internal/github"
 	"github.com/lifei6671/github-downloader/internal/library"
 	"github.com/lifei6671/github-downloader/internal/network"
@@ -70,6 +71,10 @@ func (v *desktopShell) observeLibrary() {
 			}
 		}
 		view := v.marketView.Load()
+		removed, historyErr := v.app.RemovedMarketDownloads(v.ctx, view)
+		if historyErr != nil {
+			v.report(historyErr)
+		}
 		if err := v.app.ShareMarketSnapshots(v.ctx, view, cards, policy.IncludePrereleases); err != nil {
 			v.report(err)
 		}
@@ -93,6 +98,9 @@ func (v *desktopShell) observeLibrary() {
 			}
 			v.cardView = view
 			v.market.tracked = tracked
+			if historyErr == nil {
+				v.market.removedDownloads.Set(removed)
+			}
 			v.cards.Set(cards)
 			v.recent.Set(recent)
 			if id := v.inspecting.Peek().id; id != unsetID {
@@ -225,6 +233,7 @@ type artLease struct {
 	users  int
 	cancel context.CancelFunc
 	manual bool
+	source artSource
 }
 
 func (v *desktopShell) putArt(ctx context.Context, id int64, data []byte, source *artLease) {
@@ -255,7 +264,7 @@ func (v *desktopShell) setArt(ctx context.Context, id int64, pic *ui.Bitmap, sou
 func (v *desktopShell) appIconMenu(c library.Card) {
 	art := iconControl(v.tr(keyManageIcon), nil).Style(titleButtonStyle, s.Width(dip56), s.Height(dip56), s.Padding(dip0), s.Radius(dip14), detailFlat)
 	art.Children(func() {
-		applicationIcon(c.Name(), dip56, v.watchArt(c, func() bool { return v.inspecting.Get().id == c.ID }))
+		detailArtwork(c.Name(), v.watchArt(c, func() bool { return v.inspecting.Get().id == c.ID }))
 		ui.Box().IgnoreInput(true).Style(s.Position(s.Absolute), s.Right(-dip2), s.Bottom(-dip2),
 			s.Width(dip18), s.Height(dip18), s.Radius(dip9), s.Background(detailBackdrop), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 			ui.Icon(icons.Must(iconMore)).Style(s.Width(dip14), s.Height(dip14))
@@ -296,18 +305,22 @@ func (v *desktopShell) chooseArt(c library.Card, reset bool) {
 				return
 			}
 		}
-		image, err := v.app.Library.Icons.SetLocal(v.ctx, c.ID, c.Repo, data)
-		if err != nil {
-			v.report(err)
-			return
-		}
-		if reset && art.Data != emptyString {
+		if reset {
+			if err := v.app.Library.Icons.ClearLocal(v.ctx, c.ID, c.Repo); err != nil {
+				v.report(err)
+				return
+			}
 			pic, err := v.loadArt(v.ctx, c.ID, c.Repo, art)
 			if err != nil {
 				v.report(err)
 				return
 			}
 			v.setArt(v.ctx, c.ID, pic, nil)
+			return
+		}
+		image, err := v.app.Library.Icons.SetLocal(v.ctx, c.ID, c.Repo, data)
+		if err != nil {
+			v.report(err)
 			return
 		}
 		v.putArt(v.ctx, c.ID, image, nil)
@@ -343,22 +356,35 @@ func renderProjectSVG(data []byte) (image.Image, error) {
 	return nil, library.ErrInvalidIcon
 }
 
-func (v *desktopShell) catalogArt(repositoryID int64) catalog.ProjectIcon {
-	if v.market != nil {
+type artSource struct {
+	icon    catalog.ProjectIcon
+	waiting bool
+}
+
+func (v *desktopShell) catalogArt(repositoryID int64) artSource {
+	if v.market != nil && repositoryID != unsetID {
 		if view := v.market.view.Get(); view != nil {
-			return view.Icons[repositoryID]
+			if v.market.artwork != nil {
+				if ready := v.market.artwork.Get(); ready != nil {
+					return artSource{icon: ready.Icons[repositoryID]}
+				}
+			}
+			return artSource{icon: view.Icons[repositoryID]}
 		}
+		// The library can mount before the local catalog has finished loading.
+		return artSource{waiting: v.prefs.Get().Recommendations && v.market.busy.Get()}
 	}
-	return catalog.ProjectIcon{}
+	return artSource{}
 }
 
 // Resolve the same artwork for cards, details and a reset to automatic mode.
-func (v *desktopShell) loadArt(ctx context.Context, id int64, repo string, art catalog.ProjectIcon) (*ui.Bitmap, error) {
+func (v *desktopShell) loadArt(ctx context.Context, id int64, repo string, source artSource) (*ui.Bitmap, error) {
+	art := source.icon
 	icons := v.app.Library.Icons
 	var data []byte
 	var err error
 	if id != unsetID {
-		if art.Data != emptyString {
+		if source.waiting || art.Data != emptyString {
 			data, err = icons.LoadProject(ctx, id, repo)
 		} else {
 			data, err = icons.Load(ctx, id, repo)
@@ -393,12 +419,12 @@ func (v *desktopShell) watchArt(c library.Card, visible func() bool) func() *ui.
 	}
 	type artwork struct {
 		show bool
-		icon catalog.ProjectIcon
+		artSource
 	}
 	ui.Watch(func() artwork {
 		a := artwork{show: visible()}
 		if a.show {
-			a.icon = v.catalogArt(c.RepositoryID)
+			a.artSource = v.catalogArt(c.RepositoryID)
 		}
 		return a
 	}, func(a, _ artwork) {
@@ -441,20 +467,26 @@ func (v *desktopShell) watchArt(c library.Card, visible func() bool) func() *ui.
 			lease.image.Set(nil)
 		})
 		if lease.users > singleItem {
-			return
+			// A card and its open detail share one request. Restart it once
+			// when the catalog arrives, even if both remain mounted.
+			if lease.source == a.artSource {
+				return
+			}
+			lease.cancel()
+			lease.manual = false
 		}
+		lease.source = a.artSource
 		ctx, cancel := context.WithCancel(v.ctx)
 		lease.cancel = cancel
-		art := a.icon
 		v.background(func() {
 			icons := v.app.Library.Icons
-			pic, err := v.loadArt(ctx, entryID, repo, art)
+			pic, err := v.loadArt(ctx, entryID, repo, a.artSource)
 			if err != nil && ctx.Err() == nil {
 				v.app.RecordEvent(eventLoadIcon, err)
 			} else if pic != nil && ctx.Err() == nil {
 				v.setArt(ctx, key, pic, lease)
 			}
-			if cacheOnly || art.Data != emptyString || c.Problem == keyIdentityChanged || ctx.Err() != nil {
+			if a.waiting || cacheOnly || a.icon.Data != emptyString || c.Problem == keyIdentityChanged || ctx.Err() != nil {
 				return
 			}
 			select {
@@ -718,6 +750,9 @@ func (v *desktopShell) libraryCard(c library.Card, includePrereleases bool) libr
 	}
 	if matched {
 		c = v.market.sharedCard(i, c)
+		if _, m := v.market.libraryRelease(c, c.DisplayRelease(), includePrereleases); m != nil {
+			c.RecommendedBytes = m.installer().Size
+		}
 		if c.CategoryID == uncategorizedID {
 			c.CategoryHint = v.market.marketCategory(i.Package)
 		}
@@ -1063,7 +1098,8 @@ func (v *desktopShell) applicationGrid() {
 				selectKey(v, order, []string{keyByAdded, keyByRelease, keyByStars, keyByName, keyByCustom}, keySortOrder)
 				v.densityButton(pageLibrary)
 			})
-			ui.Show(func() bool { return len(filtered()) == emptyCount }, func() {
+			rows, leaving := v.libraryExitRows(filtered)
+			ui.Show(func() bool { return len(rows()) == emptyCount }, func() {
 				emptyStateWithAction(iconApps2, func() string {
 					if len(v.cards.Get()) == emptyCount {
 						return v.tr(keyEmptyLibrary)()
@@ -1101,18 +1137,20 @@ func (v *desktopShell) applicationGrid() {
 				items := func() []library.Card {
 					cards := preview.items.Get()
 					if cards == nil {
-						cards = filtered()
+						cards = rows()
 					}
 					return cards[:min(len(cards), pages.limit.Get())]
 				}
 				var press mygo.Point
 				grid := ui.GridView(items, func(c library.Card) int64 { return c.ID }, func(c library.Card, row ui.ListRow) {
+					exiting := func() bool { return leaving.Has(c.ID) }
+					row.Element().IgnoreInput(exiting).AccessHidden(exiting)
 					libraryMenu(ui.ContextMenuBase(row.Element(), ui.NewSignal(false)), func(m *ui.MenuParts) { a.cardMenu(m, c) })
 					// Inset the panel so empty and populated cells have equal flex bases.
 					// Override GridView's accent fill and inherited white text on selection.
 					// Move the cell's clip with the card during a reorder.
 					row.Element().Style(s.Padding(dip0), s.Background(s.Transparent), s.TextColor(s.Palette.Text), preview.motion(c.ID))
-					ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(dip6), s.When(v.compactLibrary, s.Padding(compactInset))).Children(func() {
+					ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(dip6), s.When(v.compactLibrary, s.Padding(compactInset)), cardExitMotion, s.When(exiting, s.Opacity(dip0), s.Scale(ratio0p94))).Children(func() {
 						hover := ui.NewSignal(false)
 						panel := ui.Box().OnHover(hover.Set).Style(s.Width(s.Fill), s.Height(s.Fill), a.sourceOpacity(c.ID))
 						panel.Children(func() {
@@ -1125,7 +1163,7 @@ func (v *desktopShell) applicationGrid() {
 								if a.organizing.Get() && a.selected.Has(c.ID) {
 									return gridCardSelected, gridCardSelectedHover
 								}
-								return gridCardColors(c)
+								return gridCardBase, gridCardHover
 							})
 							v.cardContent(c, a.showPins, active, shift, nil)
 							ui.Show(a.organizing.Get, func() { a.cardSelectionTarget(c) })
@@ -1139,6 +1177,9 @@ func (v *desktopShell) applicationGrid() {
 						})
 					})
 				}).Select(cursor).ItemLabel(func(c library.Card) string { return c.Name() }).OnActivate(func(c library.Card) {
+					if leaving.PeekHas(c.ID) {
+						return
+					}
 					if a.organizing.Peek() {
 						a.selectCard(c.ID, v.window.Modifiers())
 						return
@@ -1281,7 +1322,13 @@ func (v *desktopShell) cardVersions(c library.Card, source introEntry, label fun
 		}
 	}
 	ui.Row().Style(rowStyle, s.Radius(dip10), s.Height(dip56), s.Background(fill), s.Padding(dip0, dip10), s.Shrink(dip0)).Children(func() {
-		ui.Column().Style(flexible, s.Gap(dip3)).Children(func() {
+		var recent ui.Element
+		if c.Last().Path != emptyString {
+			recent = v.downloadLocation(c).Style(s.Direction(s.Vertical), s.Align(s.Start))
+		} else {
+			recent = ui.Column()
+		}
+		recent.Style(flexible, s.Gap(dip3)).Children(func() {
 			ui.Text(v.tr(keyLibraryDownloaded)).Style(captionStyle, s.SingleLine(true)).TooltipTruncated()
 			last := ui.Text(orDash(c.Last().Tag)).Style(versionStyle)
 			if source == introLibrary && c.State == keyNotDownloaded {
@@ -1299,12 +1346,25 @@ func (v *desktopShell) cardVersions(c library.Card, source introEntry, label fun
 		}
 		ui.Column().Style(flexible, s.Gap(dip3), s.Align(s.End)).Children(func() {
 			ui.Text(label).Style(captionStyle, s.SingleLine(true)).TooltipTruncated()
-			if source == introMarket || r.Tag == emptyString || len(c.History) == emptyCount {
-				ui.Text(orDash(r.Tag)).Style(versionStyle).TooltipTruncated()
-				return
-			}
 			ui.Row().Style(rowStyle, s.Justify(s.End), s.Gap(dip4)).Children(func() {
-				tag := ui.Text(r.Tag).Style(versionStyle, s.MinWidth(dip0), s.Shrink(flexUnit)).TooltipTruncated()
+				tag := ui.Text(orDash(r.Tag)).Style(versionStyle, s.MinWidth(dip0), s.Shrink(flexUnit))
+				why := gridCardProblem(c)
+				dotStyle := s.Of(s.Width(dip6), s.Height(dip6), s.Radius(dip3), s.Shrink(dip0))
+				if why != emptyString {
+					tooltip := func() string { return orDash(r.Tag) + lineBreak + v.tr(why)() }
+					tag.Tooltip(tooltip)
+					dot := ui.Box().Style(dotStyle, s.Background(compactWarning)).Label(v.tr(why)).Tooltip(tooltip)
+					if source == introLibrary && (c.State == keyUpdateAvailable || c.State == keyDifferentVersion) && c.Last().Tag != emptyString && c.Last().Tag != r.Tag {
+						tag.Style(s.TextColor(accentText))
+						dot.Label(func() string { return v.tr(c.State)() + fourSpaces + v.tr(why)() })
+						return
+					}
+				} else {
+					tag.TooltipTruncated()
+				}
+				if source == introMarket || r.Tag == emptyString || len(c.History) == emptyCount {
+					return
+				}
 				switch c.State {
 				case keyDownloadedLatest:
 					tag.Style(s.TextColor(s.Palette.Success))
@@ -1314,7 +1374,7 @@ func (v *desktopShell) cardVersions(c library.Card, source introEntry, label fun
 						return
 					}
 					tag.Style(s.TextColor(accentText))
-					dot := ui.Box().Style(s.Width(dip6), s.Height(dip6), s.Radius(dip3), s.Shrink(dip0), s.Background(accentText)).Label(v.tr(c.State))
+					dot := ui.Box().Style(dotStyle, s.Background(accentText)).Label(v.tr(c.State))
 					if c.State == keyUpdateAvailable {
 						dot.Tooltip(hint(keyUpdateAvailableHint))
 					}
@@ -1373,7 +1433,7 @@ func (v *desktopShell) cardMetadata(c library.Card, checking func() bool, update
 		if c.Metadata.Language != emptyString {
 			ui.Text(c.Metadata.Language).Style(gridCardMeta, s.Margin(dip0, dip0, dip0, dip4), s.Shrink(flexUnit), s.MinWidth(dip0)).TooltipTruncated()
 		}
-		v.categories.cardCategory(c, s.Of(s.Shrink(dip0), s.MaxWidth(dip118), s.When(compact, s.MaxWidth(dip80))))
+		v.categories.cardCategory(c, standardCategoryStyle)
 		space()
 		var stamp, label string
 		switch {
@@ -1429,52 +1489,61 @@ func (v *desktopShell) cardContent(c library.Card, showPins, active func() bool,
 			v.categories.selectCard(c.ID, mods)
 		}
 	})
-	primary := func(compact bool) {
+	transfer := func() progressSample {
+		if c.Problem == keyIdentityChanged {
+			return progressSample{}
+		}
+		return v.libraryTransfer(c.RepositoryID, c.Repo, c.DisplayRelease())
+	}
+	version := appInspection{id: c.ID, tab: keyReleaseAssets}
+	inspect := func() { v.inspecting.Set(version) }
+	bindTrigger := func(trigger ui.Element) {
+		trigger.Disabled(c.Problem == keyIdentityChanged)
+		// A refresh can replace the original focus target mid-dialog.
+		if current := v.inspecting.Peek(); current.id == c.ID && current.tab != emptyString {
+			ui.Watch(v.inspecting.Get, func(now, prev appInspection) {
+				if prev == current && now.id == unsetID && v.page.Peek() == pageLibrary {
+					trigger.Focus()
+				}
+			})
+		}
+	}
+	compactPrimary := func() {
+		r := c.DisplayRelease()
+		r.RepositoryID = c.RepositoryID
+		r.Owner, r.Repo, _ = strings.Cut(c.Repo, pathSlash)
+		matches := v.observeAssetMatches(pageLibrary, func() github.Release { return r }, func() []github.Asset { return r.Assets })
+		showDetails := func() bool {
+			return c.Problem != keyIdentityChanged && v.compactOpensDetails(matches())
+		}
+		ui.Show(showDetails, func() {
+			bindTrigger(v.compactVersionButton(c, keyAppDetails, open))
+		}, func() {
+			label := keyCompactVersions
+			if update {
+				label = keyDownload
+			}
+			bindTrigger(v.compactVersionButton(c, label, inspect))
+		})
+	}
+	primary := func() {
 		action := s.Of(flexible, s.Height(dip36), s.Radius(dip10))
 		label := keySeeVersions
 		style := gridCardButton
 		if update {
 			label, style = keyDownloadUpdate, gridDownload
-			if !compact && active != nil {
+			if active != nil {
 				style = s.Of(style, s.When(active, marketActionActive))
 			}
 		}
-		progress := action
-		if compact {
-			progress = compactProgress
-			label = keyCompactVersions
-			if update {
-				label = keyDownload
-			}
-		}
-		version := appInspection{id: c.ID, tab: keyReleaseAssets}
-		inspect := func() { v.inspecting.Set(version) }
-		v.inlineDownload(func() progressSample {
-			if c.Problem == keyIdentityChanged {
-				return progressSample{}
-			}
-			r := c.DisplayRelease()
-			return v.releaseTransfer(c.RepositoryID, c.Repo, r.Tag, r.ID, nil)
-		}, progress, inspect, func() {
-			var trigger ui.Element
-			if compact {
-				trigger = v.compactVersionButton(c, label, inspect)
-			} else {
-				trigger = ui.Button(v.tr(label)).Style(style, action).OnClick(inspect)
-			}
-			trigger.Disabled(c.Problem == keyIdentityChanged)
-			// A refresh can replace the original focus target mid-dialog.
-			if current := v.inspecting.Peek(); current.id == c.ID && current.tab != emptyString {
-				ui.Watch(v.inspecting.Get, func(now, prev appInspection) {
-					if prev == current && now.id == unsetID && v.page.Peek() == pageLibrary {
-						trigger.Focus()
-					}
-				})
-			}
+		v.inlineDownload(transfer, action, inspect, func() {
+			bindTrigger(ui.Button(v.tr(label)).Style(style, action).OnClick(inspect))
 		})
 	}
 	panel.Children(func() {
-		ui.Show(v.compactLibrary, func() { v.compactLibraryCard(c, preview, showPins, checking, open, primary) }, func() {
+		ui.Show(v.compactLibrary, func() {
+			v.compactLibraryCard(c, preview, showPins, checking, open, compactPrimary)
+		}, func() {
 			ui.Row().Style(rowStyle, s.Gap(dip4), s.Height(dip40), s.Align(s.Start), s.Shrink(dip0)).Children(func() {
 				ui.Row().IgnoreInput(v.categories.organizing).Style(flexible, s.Height(dip40), s.Gap(dip7), s.Align(s.Start)).Children(func() {
 					ui.Button(emptyString).Label(c.Repo).Style(titleButtonStyle, s.Padding(dip0), s.Width(dip40), s.Height(dip40), s.Shrink(dip0)).OnClick(open).Children(func() { v.cardArt(c, preview) })
@@ -1512,7 +1581,7 @@ func (v *desktopShell) cardContent(c library.Card, showPins, active func() bool,
 			v.cardVersions(c, introLibrary, func() string { return v.versionLabel(c) })
 			ui.Show(v.categories.organizing.Get, func() { v.categories.cardSelection(c, preview != nil) }, func() {
 				ui.Row().Style(rowStyle, s.Height(dip36), s.Shrink(dip0)).Children(func() {
-					primary(false)
+					primary()
 					v.cardInfo(open)
 				})
 			})
@@ -1585,9 +1654,8 @@ const (
 )
 
 type appInspection struct {
-	remove bool
-	id     int64
-	tab    string
+	id  int64
+	tab string
 }
 
 func (v *desktopShell) appDialog(panel ui.Element, anchor func() ui.Element, dismiss func()) {
@@ -1695,7 +1763,7 @@ func (v *desktopShell) inspectorHeading(name, repo string, disabled bool, releas
 	ui.Column().Style(flexible, s.Gap(dip5)).Children(func() {
 		ui.Row().Style(rowStyle).Children(func() {
 			ui.Text(name).Selectable().Hidden(func() bool {
-				return v.page.Get() == pageRelease && readingWidth(v.viewport.Get()) < dip800 && strings.HasSuffix(repo, pathSlash+name)
+				return v.page.Get() == pageRelease && readingWidth(v.viewport.Get()) < dip960 && strings.HasSuffix(repo, pathSlash+name)
 			}).Style(dialogTitleStyle, s.MinWidth(dip0), s.Shrink(flexUnit), s.SingleLine(true)).TooltipTruncated()
 			v.repoLink(repo, disabled)
 			ui.Text(badge).Hidden(func() bool { return release().Tag == emptyString }).Style(badgeStyle(s.Palette.Success, pair(hexD8F5E5, hex123C31)), s.MaxWidth(dip125)).TooltipTruncated()
@@ -1726,10 +1794,39 @@ func (v *desktopShell) inspectorLink(release func() github.Release, icon string)
 }
 
 func (v *desktopShell) appInspector(id, repositoryID int64, repo string, current func() *library.Card, tab *ui.Signal[string]) {
-	selected := ui.NewSignal[*github.Release](nil)
+	selected := ui.NewSignal(librarySelection{})
+	// Reapply changed matching rules to the selected historical release
+	// without fetching it again or switching the user back to the head.
+	type rematch struct {
+		item    *app.CatalogItem
+		release *github.Release
+	}
+	ui.Watch(func() rematch {
+		s := selected.Get()
+		if s.release != nil {
+			if item := v.market.published()[repositoryID]; item != nil && !s.matches(item) {
+				return rematch{item, s.release}
+			}
+		}
+		return rematch{}
+	}, func(job, _ rematch) {
+		if job.item == nil {
+			return
+		}
+		ctx, cancel := context.WithCancel(v.ctx)
+		ui.OnCleanup(cancel)
+		v.work(func() {
+			next := selectLibraryRelease(ctx, job.item, *job.release)
+			v.post(func() {
+				if ctx.Err() == nil && selected.Peek().release == job.release {
+					selected.Set(next)
+				}
+			})
+		})
+	})
 	request := ui.NewSignal(detailReleaseRequest{})
 	release := func() github.Release {
-		if r := selected.Get(); r != nil {
+		if r := selected.Get().release; r != nil {
 			return *r
 		}
 		if c := current(); c != nil && c.Problem != keyIdentityChanged {
@@ -1737,7 +1834,17 @@ func (v *desktopShell) appInspector(id, repositoryID int64, repo string, current
 		}
 		return github.Release{}
 	}
-	assets := v.prepareInspectorAssets(release)
+	shared := func() (*app.CatalogItem, *marketRelease) {
+		if c := current(); c != nil {
+			item := v.market.published()[repositoryID]
+			if s := selected.Get(); s.market != nil && s.matches(item) && item.MatchesCard(*c) {
+				return item, s.market
+			}
+			return v.market.libraryRelease(*c, release(), v.prefs.Get().Library.IncludePrereleases)
+		}
+		return nil, nil
+	}
+	assets := v.prepareInspectorAssets(release, func() *marketRelease { _, m := shared(); return m })
 	configurable := func() bool { return subscriptionReady(current()) && v.app != nil && v.app.Store != nil }
 	version := ui.NewMemo(func() detailVersion {
 		r := release()
@@ -1763,7 +1870,7 @@ func (v *desktopShell) appInspector(id, repositoryID int64, repo string, current
 		refreshNotes: func() {
 			loading := func() bool { return request.Get().tag != emptyString || v.progress.Get().Current == id }
 			v.progressButton(iconRestart, v.tr(keyRefreshPage), loading, nil).Style(detailLinkAction).Disabled(func() bool { return loading() || v.running.Get() }).OnClick(func() {
-				if r := selected.Peek(); r != nil {
+				if r := selected.Peek().release; r != nil {
 					request.Set(detailReleaseRequest{tag: r.Tag, refresh: true})
 					return
 				}
@@ -1779,7 +1886,7 @@ func (v *desktopShell) appInspector(id, repositoryID int64, repo string, current
 		},
 		actions: func() {
 			if repo != emptyString {
-				v.appReleasePicker(repo, repositoryID, current, release, selected, tab, request)
+				v.appReleasePicker(repo, repositoryID, current, release, selected, request)
 				v.inspectorLink(release, iconExternalLink)
 			}
 			ui.Show(func() bool { return current() != nil }, func() {
@@ -1792,22 +1899,45 @@ func (v *desktopShell) appInspector(id, repositoryID int64, repo string, current
 			ui.Show(func() bool { return tab.Get() != subTab }, func() {
 				ui.DynamicOn(current, func(c *library.Card) {
 					if c != nil {
-						ui.DynamicOn(selected.Get, func(r *github.Release) { v.appReleaseStatus(*c, r, tab) })
+						ui.DynamicOn(selected.Get, func(s librarySelection) { v.appReleaseStatus(*c, s.release, tab) })
 					}
 				})
 			})
 		},
 		download: func(file github.Asset) {
 			if file.Name == emptyString {
+				if len(release().Assets) == emptyCount {
+					ui.Text(v.tr(keyMarketNoFiles)).Style(captionStyle)
+					return
+				}
+				v.detailReleaseTransfer(func() github.Release {
+					r := release()
+					r.RepositoryID = repositoryID
+					r.Owner, r.Repo, _ = strings.Cut(repo, pathSlash)
+					return r
+				}, func() []github.Asset { return release().Assets }, func() {
+					v.ioAction(keyDownload, v.tr(keyMarketDownload), func() {
+						if item, m := shared(); m != nil {
+							v.market.startQuick(item, m, nil)
+							return
+						}
+						tab.Set(keyReleaseAssets)
+					}).Style(detailPrimary).Disabled(v.market.busy)
+				})
 				return
 			}
 			state := func() assetStatus { return assets.status(file) }
-			ui.Show(func() bool { return state().available() }, func() {
-				v.ioAction(keyDownload, v.tr(keyMarketDownload), func() { v.downloadRelease(release(), file) }).Style(detailPrimary)
-			}, func() {
-				line(func() {
-					v.assetAction(state, func() { v.downloadRelease(release(), file) }, func(st assetStatus) { v.resumeReleaseAsset(release(), file, st) }, detailPrimary, true)
-				})
+			v.detailRecommended(file, state, nil, func(st assetStatus) {
+				switch {
+				case st.state == downloader.StateCompleted:
+					pick := v.releaseSelection(release(), file)
+					pick.Redownload = true
+					v.downloadBatch([]downloader.Selection{pick})
+				case st.available():
+					v.downloadRelease(release(), file)
+				default:
+					v.resumeReleaseAsset(release(), file, st)
+				}
 			})
 		},
 		extra: func() {
@@ -1817,12 +1947,16 @@ func (v *desktopShell) appInspector(id, repositoryID int64, repo string, current
 				}
 			})
 		},
-		files: func() { v.releaseAssets(release, tab, assets, true, nil) },
+		files: func() {
+			list := assets
+			list.status = v.withAdmission(assets.status)
+			v.releaseAssets(release, tab, list, true, nil)
+		},
 	})
 	ui.Show(configurable, func() {
 		c := ui.Untrack(current)
 		v.subscriptionTab(c.ID, c.RepositoryID, tab, func() github.Release {
-			if card := current(); card != nil && selected.Get() == nil && card.Snapshot != nil {
+			if card := current(); card != nil && selected.Get().release == nil && card.Snapshot != nil {
 				return github.Release{}
 			}
 			return release()
@@ -1850,24 +1984,22 @@ type detailReleaseRequest struct {
 	refresh bool
 }
 
-func (v *desktopShell) appReleasePicker(repo string, repositoryID int64, current func() *library.Card, release func() github.Release, selected *ui.Signal[*github.Release], tab *ui.Signal[string], request *ui.Signal[detailReleaseRequest]) {
+func (v *desktopShell) appReleasePicker(repo string, repositoryID int64, current func() *library.Card, release func() github.Release, selected *ui.Signal[librarySelection], request *ui.Signal[detailReleaseRequest]) {
 	owner, name, _ := strings.Cut(repo, pathSlash)
+	// The selected tag and the official head can arrive in either order.
+	ui.Watch(func() bool {
+		r, c := selected.Get().release, current()
+		return r != nil && c != nil && r.ID != unsetID && r.ID == c.Latest.ID && r.Tag == c.Latest.Tag
+	}, func(isHead, _ bool) {
+		if isHead {
+			selected.Set(librarySelection{})
+		}
+	})
 	loading := func() bool { return request.Get().tag != emptyString }
 	trigger := v.inspectorVersion(release, loading, func() bool {
 		c := current()
-		return selected.Get() == nil && c != nil && !v.versionStale(*c)
+		return selected.Get().release == nil && c != nil && !v.versionStale(*c)
 	}).Style(detailHeaderAction, s.Reverse(true))
-	show := func(r *github.Release) {
-		selected.Set(r)
-		if tab.Peek() == subTab {
-			return
-		}
-		if strings.TrimSpace(release().Body) == emptyString {
-			tab.Set(keyReleaseAssets)
-		} else if tab.Peek() == keyAppDetails {
-			tab.Set(keyReleaseNotes)
-		}
-	}
 	failed := func(err error) {
 		// A missing alternative tag must not dismiss the release being read.
 		tag := request.Peek().tag
@@ -1884,11 +2016,31 @@ func (v *desktopShell) appReleasePicker(repo string, repositoryID int64, current
 		return github.Release{Owner: owner, Repo: name, RepositoryID: repositoryID, Tag: release().Tag}
 	}, nil, loading, func(item github.Release) {
 		if c := current(); c != nil && c.Latest.Tag == item.Tag {
-			show(nil)
+			selected.Set(librarySelection{})
 			return
 		}
 		request.Set(detailReleaseRequest{tag: item.Tag})
-	}, failed, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: dip5})
+	}, failed, func(list github.ReleaseListPage) {
+		// The mixed head is already published by MenuReleases. Only
+		// GitHub's latest endpoint can confirm a new stable release.
+		c := current()
+		if c == nil || repositoryID == unsetID || v.prefs.Peek().Library.IncludePrereleases {
+			return
+		}
+		head := c.DisplayRelease()
+		if !slices.ContainsFunc(list.Items, func(r github.Release) bool {
+			return !r.Prerelease && app.NewerMenuRelease(r, head)
+		}) {
+			return
+		}
+		v.work(func() {
+			_, err := v.app.LookupRepositoryRelease(v.ctx, github.Query{Owner: owner, Repo: name}, repositoryID, true)
+			if err != nil {
+				v.app.RecordEvent(eventReleaseList, err)
+			}
+			v.app.Library.Notify()
+		})
+	}, v.wideDetail)
 	ui.Watch(request.Get, func(req, _ detailReleaseRequest) {
 		tag := req.tag
 		if tag == emptyString {
@@ -1896,8 +2048,13 @@ func (v *desktopShell) appReleasePicker(repo string, repositoryID int64, current
 		}
 		ctx, cancel := context.WithCancel(v.ctx)
 		ui.OnCleanup(cancel)
+		item := v.market.published()[repositoryID]
 		v.work(func() {
 			r, err := v.app.LookupRepositoryRelease(ctx, github.Query{Owner: owner, Repo: name, Tag: tag}, repositoryID, req.refresh)
+			var selection librarySelection
+			if err == nil {
+				selection = selectLibraryRelease(ctx, item, r)
+			}
 			v.post(func() {
 				if ctx.Err() != nil {
 					return
@@ -1907,12 +2064,14 @@ func (v *desktopShell) appReleasePicker(repo string, repositoryID int64, current
 					if req.refresh && github.CanReuseRelease(ctx, err) {
 						current := release()
 						current.Fallback = true
-						selected.Set(&current)
+						previous := selected.Peek()
+						previous.release = &current
+						selected.Set(previous)
 					}
 					failed(err)
 					return
 				}
-				show(&r)
+				selected.Set(selection)
 			})
 		})
 	})
@@ -1965,54 +2124,44 @@ func (v *desktopShell) appOverview(c library.Card) {
 }
 
 func (v *desktopShell) appControls(id int64, current func() *library.Card) {
-	confirm := ui.NewSignal(v.inspecting.Peek().remove)
 	draft := ui.NewSignal[*categoryEdit](nil)
 	ui.Row().Style(rowStyle, s.Shrink(dip0), s.Justify(s.End), s.Gap(dip6)).Children(func() {
-		ui.Show(confirm.Get, func() {
-			ui.Text(v.tr(keyRemoveAppHint)).Style(flexible, bodyStyle)
-			dialogActions(func() {
-				ui.Button(v.tr(keyCancel)).Style(detailHeaderAction).OnClick(func() { confirm.Set(false) }).AutoFocus()
-			}, func() {
-				v.ioButton(v.tr(keyConfirmRemove), func() { v.removeApp(id) }).Style(detailHeaderAction, s.TextColor(s.Palette.Danger))
-			})
-		}, func() {
-			action := s.Of(detailFlat, quietButtonStyle, s.Height(dip36), s.FontSize(fontSize13), s.Padding(dip0, dip10), s.Shrink(dip0), s.Radius(dip8))
-			ui.Show(v.categories.showPins, func() {
-				v.appToggle(id, func() (string, string) {
-					if c := current(); c != nil && c.Pinned {
-						return keyUnpinApp, keyAppUnpinned
-					}
-					return keyPinApp, keyAppPinned
-				}).Style(action, s.Width(dip96))
-			})
+		action := s.Of(detailFlat, quietButtonStyle, s.Height(dip36), s.FontSize(fontSize13), s.Padding(dip0, dip10), s.Shrink(dip0), s.Radius(dip8))
+		ui.Show(v.categories.showPins, func() {
 			v.appToggle(id, func() (string, string) {
-				if c := current(); c != nil && !c.Tracking {
-					return keyResumeTracking, keyChecksResumed
+				if c := current(); c != nil && c.Pinned {
+					return keyUnpinApp, keyAppUnpinned
 				}
-				return keyStopTracking, keyChecksPaused
-			}).Style(action, s.Width(func() float32 {
-				if v.language.Get() == languageEnglish {
-					return dip192
-				}
-				return dip116
-			})).Tooltip(func() string {
-				if c := current(); c != nil && c.Tracking {
-					return v.tr(keyStopTrackingHint)()
-				}
-				return emptyString
-			})
-			v.categories.picker(func() int64 {
-				if c := current(); c != nil {
-					return c.CategoryID
-				}
-				return unsetID
-			}, func(id int64) {
-				if c := current(); c != nil {
-					v.categories.move([]library.Card{*c}, id, false)
-				}
-			}, dip208, v.categories.busy.Get, draft, detailSoftControl, s.Background(panelColor), s.Height(dip36))
-			ui.Button(v.tr(keyRemoveApp)).Style(controlStyle, action, s.TextColor(s.Palette.Danger)).Tooltip(v.tr(keyRemoveAppHint)).OnClick(func() { confirm.Set(true) })
+				return keyPinApp, keyAppPinned
+			}).Style(action, s.Width(dip96))
 		})
+		v.appToggle(id, func() (string, string) {
+			if c := current(); c != nil && !c.Tracking {
+				return keyResumeTracking, keyChecksResumed
+			}
+			return keyStopTracking, keyChecksPaused
+		}).Style(action, s.Width(func() float32 {
+			if v.language.Get() == languageEnglish {
+				return dip192
+			}
+			return dip116
+		})).Tooltip(func() string {
+			if c := current(); c != nil && c.Tracking {
+				return v.tr(keyStopTrackingHint)()
+			}
+			return emptyString
+		})
+		v.categories.picker(func() int64 {
+			if c := current(); c != nil {
+				return c.CategoryID
+			}
+			return unsetID
+		}, func(id int64) {
+			if c := current(); c != nil {
+				v.categories.move([]library.Card{*c}, id, false)
+			}
+		}, dip208, v.categories.busy.Get, draft, detailSoftControl, s.Background(panelColor), s.Height(dip36))
+		v.ioButton(v.tr(keyRemoveApp), func() { v.removeApp(id) }).Style(controlStyle, action, s.TextColor(s.Palette.Danger)).Tooltip(v.tr(keyRemoveAppHint))
 	})
 }
 

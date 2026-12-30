@@ -22,6 +22,19 @@ import (
 	"github.com/lifei6671/github-downloader/internal/store"
 )
 
+func TestReleaseDownloadKeepsDisplayedMarketDigest(t *testing.T) {
+	_, v := shellFixture(t)
+	sum := strings.Repeat(testA, testDIP64)
+	file := github.Asset{ID: sampleID1, Name: testWinX64Zip, CatalogSHA256: sum}
+	r := github.Release{Provider: app.MarketSnapshotProvider, RepositoryID: sampleID42, ID: sampleID8}
+	var picks []downloader.Selection
+	v.downloadBatch = func(items []downloader.Selection) { picks = items }
+	v.downloadRelease(r, file)
+	if len(picks) != singleItem || picks[firstIndex].ExpectedSHA256 != sum || picks[firstIndex].Resource.SHA256 != emptyString {
+		t.Fatal(picks)
+	}
+}
+
 func TestReleaseProgressStaysOnTrigger(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		tt, v := shellWithTheme(t, dark)
@@ -585,6 +598,10 @@ func TestAppReleasePickerWithdrawnTag(t *testing.T) {
 				click(t, tt, v.tr(keyAppDetails)())
 				click(t, tt, v.tr(keyReleaseVersions)())
 				click(t, tt, testOlderRelease)
+				if !tt.Checked(v.tr(keyAppDetails)()) {
+					t.Fatal(tt.Texts())
+				}
+				click(t, tt, v.tr(keyReleaseNotes)())
 				if reported != nil || !tt.HasText(sampleFixedExport) {
 					t.Fatal(reported, tt.Texts())
 				}
@@ -687,6 +704,9 @@ func TestAppReleasePicker(t *testing.T) {
 			v.app = &app.App{Store: db, GitHub: client}
 			clickKey := func(key string) { t.Helper(); click(t, tt, v.tr(key)()) }
 			clickKey(keyAppDetails)
+			if tt.HasExactText(v.tr(keyMarketPublishedTime)()) {
+				t.Fatal(tt.Texts())
+			}
 			clickKey(keyReleaseNotes)
 			clickKey(keyAppDetails)
 			if len(jobs) != emptyCount {
@@ -722,6 +742,10 @@ func TestAppReleasePicker(t *testing.T) {
 			click(t, tt, testOlderRelease)
 			tt.Advance(testMilliseconds250 * time.Millisecond)
 			run()
+			if !tt.Checked(v.tr(keyAppDetails)()) {
+				t.Fatal(tt.Texts())
+			}
+			clickKey(keyReleaseNotes)
 			if reported != nil || !tt.HasText(sampleFixedExport) || !tt.HasText(v.tr(keyReleasePreview)()+doubleSpace+testOlderRelease) || !tt.HasText(text2024) {
 				t.Fatal(reported, calls, tt.Texts())
 			}
@@ -733,6 +757,13 @@ func TestAppReleasePicker(t *testing.T) {
 			if !tt.HasText(sampleFixedExport) {
 				t.Fatal(msgBackgroundRefreshReplacedTheChosenVersion, tt.Texts())
 			}
+			clickKey(keyAppDetails)
+			const olderYear = 2024
+			published := time.Date(olderYear, time.December, timeField1, timeField12, timeField0, timeField0, timeField0, time.UTC)
+			if !tt.HasExactText(v.tr(keyMarketPublishedTime)()) || !tt.HasExactText(date(published)) {
+				t.Fatal(tt.Texts())
+			}
+			clickKey(keyReleaseNotes)
 			clickKey(keyReleaseGithub)
 			if link != urlGithubComORReleasesTagOlderRelease {
 				t.Fatal(link)
@@ -758,6 +789,13 @@ func TestAppReleasePicker(t *testing.T) {
 				t.Fatal(calls)
 			}
 			click(t, tt, testV1)
+			if !tt.Checked(v.tr(keyReleaseAssets)()) {
+				t.Fatal(tt.Texts())
+			}
+			clickKey(keyAppDetails)
+			if tt.HasExactText(v.tr(keyMarketPublishedTime)()) || tt.HasExactText(date(published)) {
+				t.Fatal(tt.Texts())
+			}
 			clickKey(keyReleaseNotes)
 			if !tt.HasText(sampleRefreshedNotes) || len(jobs) != emptyCount {
 				t.Fatal(msgDidNotReturnToTheTrackedSnapshot, tt.Texts())
@@ -789,7 +827,7 @@ func TestAppReleasePicker(t *testing.T) {
 			open()
 			click(t, tt, testOlderRelease)
 			run()
-			if !tt.HasText(sampleFixedExport) || !tt.HasText(v.tr(keyCached)()) ||
+			if !tt.Checked(v.tr(keyReleaseNotes)()) || !tt.HasText(sampleFixedExport) || !tt.HasText(v.tr(keyCached)()) ||
 				len(calls) != beforeCachedLookup || parentChecks != wantCount5 || len(calls)-parentChecks != wantCount5 {
 				t.Fatal(msgExpectedACachedTagLookup, calls, tt.Texts())
 			}

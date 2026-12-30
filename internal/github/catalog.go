@@ -42,12 +42,15 @@ func ValidCommit(sha string) bool { return network.ValidCatalogCommit(sha) }
 type CatalogBinding struct {
 	RepoID, OwnerID                              int64
 	Name, Commit, ETag, Modified, Representation string
+	IndexSHA                                     string `json:"-"`
+	SignedHead                                   string `json:"signed_head,omitempty"`
 	SnapshotHash                                 string // Only supplied for a verified local marketplace snapshot.
 }
 type CatalogFile struct {
 	CatalogBinding
-	Data      []byte
-	IconIndex []byte
+	Data         []byte
+	CatalogIndex []byte
+	IconIndex    []byte
 }
 
 func CatalogName(input string) (string, error) {
@@ -63,6 +66,7 @@ func CatalogName(input string) (string, error) {
 }
 
 type MarketFiles interface {
+	CatalogIndex(context.Context, string) ([]byte, error)
 	Index(context.Context, string) ([]byte, error)
 	Catalog(context.Context, string, string) ([]byte, error)
 	IconPart(context.Context, string, int, string) ([]byte, error)
@@ -70,18 +74,21 @@ type MarketFiles interface {
 
 type RawCatalogReader func(context.Context, string, string, network.CatalogResource) (*http.Response, error)
 
-// CatalogReader builds credential-free first-hop requests. Only the registry
-// CLI can supply a transport that authenticates the fixed project catalog.
+// Only ordinary subscriptions and registry verification use REST.
 type CatalogReader struct {
 	HTTP HTTPDoer
 	Raw  RawCatalogReader
 	// Only the built-in marketplace uses the verified public index and parts.
 	Market MarketFiles
+	Proof  MarketProof
 }
 
 const repositoryByID = network.RepositoryByIDBase
 
 func (c CatalogReader) read(ctx context.Context, repo, tail string, prior CatalogBinding) (data []byte, h http.Header, err error) {
+	if c.Market != nil || network.IsMarketRequest(ctx) {
+		return nil, nil, network.ErrMarketAPI
+	}
 	ctx, cancel := context.WithTimeout(ctx, releaseTimeout)
 	defer cancel()
 	endpoint := repositoryAPIBase + repo + tail
@@ -165,29 +172,24 @@ func (c CatalogReader) Fetch(ctx context.Context, input string, prior CatalogBin
 	if e != nil {
 		return CatalogFile{}, e
 	}
-	if name != ProjectCatalog {
-		c.Market = nil
-	}
-	if c.Market != nil && prior.RepoID != unsetID && !marketIdentity(prior) {
-		return CatalogFile{}, ErrCatalogIdentity
-	}
+	market := c.Market != nil || network.IsMarketRequest(ctx)
 	var binding CatalogBinding
-	web := c.Market != nil
-	if web {
-		ctx = network.MarketRequest(ctx)
-		binding, e = c.webMarket(ctx)
-		if marketCanRetry(ctx, e) {
-			network.RouteFallback(ctx, e)
-			web = false
+	if market {
+		if !strings.EqualFold(name, ProjectCatalog) || prior.RepoID != unsetID && !marketIdentity(prior) {
+			return CatalogFile{}, ErrCatalogIdentity
 		}
-	}
-	if !web {
+		ctx = network.MarketRequest(ctx)
+		binding, e = c.discoverMarket(ctx, prior.SignedHead)
+		if e != nil && repairableDiscovery(ctx, e) {
+			e = errors.Join(ErrMarketDiscovery, e)
+		}
+	} else {
 		binding, e = c.resolveCatalog(ctx, name, prior)
 	}
 	if e != nil {
 		return CatalogFile{}, e
 	}
-	if binding.RepoID == prior.RepoID && binding.Name == prior.Name && prior.Representation == CatalogMedia && binding.Commit == prior.Commit {
+	if binding.SignedHead == prior.SignedHead && binding.RepoID == prior.RepoID && (market || binding.Name == prior.Name) && prior.Representation == CatalogMedia && binding.Commit == prior.Commit {
 		return CatalogFile{CatalogBinding: binding}, nil
 	}
 	file := CatalogFile{CatalogBinding: binding}
@@ -195,15 +197,15 @@ func (c CatalogReader) Fetch(ctx context.Context, input string, prior CatalogBin
 	if e != nil {
 		return CatalogFile{}, e
 	}
-	var after CatalogBinding
-	if web {
-		after, e = c.webMarket(ctx)
-		if marketCanRetry(ctx, e) {
-			network.RouteFallback(ctx, e)
-			web = false
-		}
+	// The signature binds the complete immutable snapshot. No second
+	// lookup of a mutable ref is needed after verifying its index.
+	if binding.SignedHead != emptyString {
+		return file, nil
 	}
-	if !web {
+	var after CatalogBinding
+	if market {
+		after, e = c.webMarket(ctx)
+	} else {
 		after, e = c.identity(ctx, binding.Name, CatalogBinding{})
 	}
 	if e != nil {
@@ -211,6 +213,9 @@ func (c CatalogReader) Fetch(ctx context.Context, input string, prior CatalogBin
 	}
 	if after.RepoID != binding.RepoID || after.OwnerID != binding.OwnerID || after.Name != binding.Name {
 		return CatalogFile{}, ErrCatalogIdentity
+	}
+	if market && (after.Commit != binding.Commit || after.IndexSHA != binding.IndexSHA) {
+		return CatalogFile{}, ErrMarketMoved
 	}
 	return file, nil
 }
@@ -227,7 +232,7 @@ func (c CatalogReader) resolveCatalog(ctx context.Context, name string, prior Ca
 	if e != nil {
 		return CatalogBinding{}, e
 	}
-	if (c.Market != nil && !marketIdentity(binding)) || (prior.RepoID != unsetID && (prior.RepoID != binding.RepoID || prior.OwnerID != binding.OwnerID)) {
+	if prior.RepoID != unsetID && (prior.RepoID != binding.RepoID || prior.OwnerID != binding.OwnerID) {
 		return CatalogBinding{}, ErrCatalogIdentity
 	}
 	reuse := binding.RepoID == prior.RepoID && ValidCommit(prior.Commit) && prior.Representation == CatalogMedia && binding.Name == prior.Name

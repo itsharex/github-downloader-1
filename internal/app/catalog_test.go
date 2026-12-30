@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/lifei6671/github-downloader/internal/catalog"
 	"github.com/lifei6671/github-downloader/internal/github"
+	"github.com/lifei6671/github-downloader/internal/network"
 	"github.com/lifei6671/github-downloader/internal/store"
 )
 
@@ -39,10 +41,44 @@ const (
 )
 
 type catalogHTTP struct {
+	iconErr          error
+	iconRequests     atomic.Int32
 	data, icons      []byte
 	parent, sha      string
 	calls            atomic.Int64
 	entered, release chan struct{}
+}
+
+func fixtureReader(r github.HTTPDoer) github.CatalogReader {
+	a := &App{}
+	a.catalog.reader = r
+	return a.marketReader()
+}
+
+func (c *catalogHTTP) RawCatalog(_ context.Context, name, commit string, kind network.CatalogResource) (*http.Response, error) {
+	if name != github.ProjectCatalog || commit != strings.Repeat(c.sha, shaLength) {
+		return nil, github.ErrCatalog
+	}
+	c.calls.Add(singleItem)
+	var data []byte
+	switch kind {
+	case network.CatalogList:
+		data = c.data
+	case network.CatalogLegacyIcons:
+		c.iconRequests.Add(singleItem)
+		if c.iconErr != nil {
+			return nil, c.iconErr
+		}
+		data = c.icons
+	case network.CatalogListings:
+	default:
+		return nil, github.ErrCatalog
+	}
+	status := http.StatusOK
+	if data == nil {
+		status = http.StatusNotFound
+	}
+	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(string(data)))}, nil
 }
 
 func (c *catalogHTTP) Do(r *http.Request) (*http.Response, error) {
@@ -61,18 +97,18 @@ func (c *catalogHTTP) Do(r *http.Request) (*http.Response, error) {
 		}
 	}
 	switch {
+	case r.URL.Host == githubHost && network.IsMarketRequest(r.Context()):
+		var parent struct {
+			ID    int64
+			Owner struct{ ID int64 }
+			Name  string `json:"full_name"`
+		}
+		if err := json.Unmarshal([]byte(c.parent), &parent); err != nil {
+			return nil, err
+		}
+		body = fmt.Sprintf(marketBranchPage, parent.ID, parent.Owner.ID, parent.Name, strings.Repeat(c.sha, shaLength))
 	case strings.HasSuffix(r.URL.Path, sampleRefTail):
 		body = sampleRef + strings.Repeat(c.sha, shaLength) + sampleEnd
-	case strings.HasSuffix(r.URL.Path, sampleIconIndex):
-		status = http.StatusNotFound
-	case strings.HasSuffix(r.URL.Path, sampleIconsTail):
-		if r.URL.RawQuery != marketRefQuery+strings.Repeat(c.sha, shaLength) || r.Header.Get(marketAccept) != github.CatalogMedia {
-			return nil, github.ErrCatalog
-		}
-		if c.icons == nil {
-			status = http.StatusNotFound
-		}
-		body = string(c.icons)
 	case strings.HasSuffix(r.URL.Path, sampleFileTail):
 		body = string(c.data)
 	case !strings.HasSuffix(r.URL.Path, github.ProjectCatalog):

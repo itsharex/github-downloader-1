@@ -24,7 +24,7 @@ func (d *catalogUI) addMarket(i *app.CatalogItem) {
 	v.window.CloseToast(keyMarketRefreshFailed)
 	// Capture the title before membership and metadata are refreshed.
 	var m marketFlight
-	if el := d.anchors[-id]; el.Valid() && !el.Shown().Empty() && !v.window.Preferences().ReduceMotion {
+	if el := d.anchors[-id]; d.item.Peek() == nil && el.Valid() && !el.Shown().Empty() && !v.window.Preferences().ReduceMotion {
 		// Only lift the title strip. The original buttons and versions stay visible.
 		m.name = i.Package.Name
 		m.card, m.scale = d.marketCardData(i, nil), fullProgress
@@ -52,11 +52,8 @@ func (d *catalogUI) addMarket(i *app.CatalogItem) {
 				d.feedback(key)
 				return
 			}
-			if v.page.Peek() != pageMarket {
+			if v.page.Peek() != pageMarket || d.item.Peek() != nil {
 				return
-			}
-			if d.item.Peek() == i {
-				d.item.Set(nil)
 			}
 			if !v.window.Preferences().ReduceMotion && !m.box.Empty() && m.compact == v.compactMarket() {
 				d.flight.Set(&m)

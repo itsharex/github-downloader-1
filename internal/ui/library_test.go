@@ -77,6 +77,44 @@ func TestLibraryDetailDownloadUsesCurrentRelease(t *testing.T) {
 	if got.RepositoryID != next.RepositoryID || got.ReleaseID != next.Latest.ID || got.Tag != next.Latest.Tag || got.AssetID != asset.ID || file != asset.Name {
 		t.Fatal(got, file)
 	}
+	next.History = []store.History{{TaskID: testA, Tag: next.Latest.Tag, ReleaseID: next.Latest.ID, AssetID: asset.ID, Size: asset.Size, Path: testCDownloadsAppExe}}
+	v.cards.Set([]library.Card{next})
+	tt.Frame()
+	if !tt.HasExactText(v.tr(keyDownloadAgain)()) || tt.HasExactText(v.tr(keyOpenDir)()) || tt.HasExactText(v.tr(keyAssetDownloaded)()) {
+		t.Fatal(tt.Texts())
+	}
+	menuPreview(t, tt, t.Name()+hyphen+keyDownloadAgain)
+	var picks []downloader.Selection
+	v.downloadBatch = func(items []downloader.Selection) { picks = items }
+	click(t, tt, v.tr(keyDownloadAgain)())
+	if len(picks) != singleItem || !picks[firstIndex].Redownload || picks[firstIndex].Resource != got || picks[firstIndex].Name != asset.Name {
+		t.Fatal(picks)
+	}
+	task := downloader.Task{ID: testB, State: downloader.StateDownloading, Resource: got, Transferred: asset.Size / sampleCount2}
+	v.tasks.Set([]downloader.Task{task})
+	checkInline(t, tt, v, testDIP50, t.Name())
+	sibling := task
+	sibling.ID, sibling.Resource.ReleaseID, sibling.Resource.Tag = testC, sampleID1, testOlderRelease
+	checkDetailCancel(t, tt, v, task, sibling, testDIP50, keyDownloadAgain)
+	task.State = downloader.StatePaused
+	v.tasks.Set([]downloader.Task{task})
+	tt.Frame()
+	var resumed string
+	v.resume = func(id string) { resumed = id }
+	click(t, tt, v.tr(keyResume)())
+	if resumed != task.ID {
+		t.Fatal(resumed)
+	}
+	task.State = downloader.StateFailed
+	v.tasks.Set([]downloader.Task{task})
+	tt.Frame()
+	if !tt.HasExactText(v.tr(keyAssetRetry)()) || tt.HasExactText(v.tr(keyAssetDownloaded)()) {
+		t.Fatal(tt.Texts())
+	}
+	click(t, tt, v.tr(keyReleaseAssets)())
+	if !tt.HasExactText(v.tr(keyOpenDownload)()) || !tt.HasExactText(v.tr(keyAssetDownloaded)()) || !tt.HasExactText(v.tr(keyAssetRetry)()) {
+		t.Fatal(tt.Texts())
+	}
 }
 
 func TestLibraryCheckFailureKeepsCardInformation(t *testing.T) {
@@ -836,7 +874,69 @@ func TestAppDetailToggleFeedback(t *testing.T) {
 	}
 }
 
-func TestLibraryOrderAndRemovalPrompt(t *testing.T) {
+func TestLibraryCardExit(t *testing.T) {
+	for _, compact := range []bool{false, true} {
+		tt, v := categoryFixture(t, false)
+		cards := sampleCards(cardCount1)
+		v.cards.Set(cards)
+		tt.Frame()
+		if compact {
+			click(t, tt, v.tr(keyGridShowCompact)())
+		}
+		tt.Advance(time.Second)
+		tt.SetReduceMotion(false)
+		id := cards[firstIndex].ID
+		box := v.categories.cardAnchors[id].Bounds()
+		if box.Empty() {
+			t.Fatal(box)
+		}
+		v.cards.Set(nil)
+		tt.Frame()
+		tt.Advance(cardExitDuration / centerDivisor)
+		tt.Frame()
+		mid := v.categories.cardAnchors[id].Bounds()
+		if mid.Empty() || mid.W >= box.W || tt.HasExactText(v.tr(keyEmptyLibrary)()) {
+			t.Error(box, mid, tt.Texts())
+		}
+		menuPreview(t, tt, fmt.Sprintf(cardExitPreview, compact))
+		tt.Advance(cardExitDuration)
+		tt.Frame()
+		if v.categories.cardAnchors[id].Valid() || !tt.HasExactText(v.tr(keyEmptyLibrary)()) {
+			t.Fatal(tt.Texts())
+		}
+	}
+}
+
+const cardExitPreview = "card-exit-%t"
+
+func TestLibraryDirectRemoval(t *testing.T) {
+	for _, fromMenu := range []bool{true, false} {
+		tt, v, db, run := categoryDBFixture(t)
+		card := v.categories.filtered()[firstIndex]
+		if fromMenu {
+			click(t, tt, fmt.Sprintf(v.tr(keyCategoryMore)(), card.Name()))
+		} else {
+			v.inspecting.Set(appInspection{id: card.ID})
+			tt.Frame()
+		}
+		click(t, tt, v.tr(keyRemoveApp)())
+		if fromMenu && v.inspecting.Peek().id != unsetID {
+			t.Fatal(v.inspecting.Peek())
+		}
+		run()
+		entries, err := db.Library(t.Context())
+		if err != nil || len(entries) != len(v.cards.Peek())-singleItem || v.inspecting.Peek().id != unsetID {
+			t.Fatal(err, entries, v.inspecting.Peek())
+		}
+		for _, entry := range entries {
+			if entry.ID == card.ID {
+				t.Fatal(entry)
+			}
+		}
+	}
+}
+
+func TestLibraryOrderAndTracking(t *testing.T) {
 	tt, v := shellFixture(t)
 	tt.SetReduceMotion(true)
 	tt.Resize(testDIP820, testDIP600)
@@ -857,19 +957,10 @@ func TestLibraryOrderAndRemovalPrompt(t *testing.T) {
 	if !tt.HasExactText(v.tr(keyStopTracking)()) {
 		t.Fatal(tt.Texts())
 	}
-	click(t, tt, wantRemoveApp)
-	if !tt.HasText(v.tr(keyRemoveAppHint)()) || !tt.HasText(v.tr(keyConfirmRemove)()) {
-		t.Fatal(tt.Texts())
-	}
-	click(t, tt, v.tr(keyCancel)())
-	if !tt.HasText(wantRemoveApp) || tt.HasText(v.tr(keyConfirmRemove)()) {
-		t.Fatal(tt.Texts())
-	}
-	click(t, tt, wantRemoveApp)
 	click(t, tt, v.tr(keyReleaseNotes)())
 	click(t, tt, v.tr(keyAppDetails)())
-	if !tt.HasText(wantRemoveApp) || tt.HasText(v.tr(keyConfirmRemove)()) {
-		t.Fatal(msgRemovalStillArmedAfterSwitchingTabs)
+	if !tt.HasExactText(wantRemoveApp) {
+		t.Fatal(tt.Texts())
 	}
 	paused := append([]library.Card(nil), cards...)
 	paused[secondIndex].Tracking = false
@@ -1068,7 +1159,6 @@ const (
 	msgMissingPinnedCardHeader                    = "missing pinned card header"
 	msgMissingVersion                             = "missing version"
 	msgMovingFocusChangedSelection                = "moving focus changed selection"
-	msgRemovalStillArmedAfterSwitchingTabs        = "removal still armed after switching tabs"
 	msgSDarkVGridPaintedTheCard                   = "%s dark=%v: grid painted the card gutter (delta %d)"
 	msgSearchFieldVDidNotReceiveThe               = "search field %v did not receive the caret %v"
 	msgSearchLostFocusOrDidNotFilter              = "search lost focus or did not filter cards: %v"

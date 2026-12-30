@@ -31,7 +31,7 @@ func NewDraft(tree catalog.Tree) AuthorDraft {
 		panic(err)
 	}
 	tree.ID = uuid.NewString()
-	tree.Schema, tree.Match = catalog.SchemaVersion, catalog.MatchVersion
+	tree.Schema, tree.Match = catalog.LegacySchemaVersion, catalog.MatchVersion
 	return AuthorDraft{Tree: tree}
 }
 func (a *App) OpenDraft(ctx context.Context, id int64) (AuthorDraft, error) {

@@ -16,16 +16,17 @@ const (
 )
 
 type Observation struct {
-	Fingerprint string     `json:"assets_fingerprint,omitempty"`
-	ID          string     `json:"package_id"`
-	Repository  Repository `json:"repository"`
-	Policy      Policy     `json:"policy"`
-	Observed    string     `json:"observed_at"`
-	Status      Status     `json:"status"`
-	Complete    bool       `json:"complete"`
-	Release     *Release   `json:"release,omitempty"`
-	Assets      []Asset    `json:"assets"`
-	Issue       Issue      `json:"issue,omitempty"`
+	Stats       *RepositoryStats `json:"stats,omitempty"`
+	Fingerprint string           `json:"assets_fingerprint,omitempty"`
+	ID          string           `json:"package_id"`
+	Repository  Repository       `json:"repository"`
+	Policy      Policy           `json:"policy"`
+	Observed    string           `json:"observed_at"`
+	Status      Status           `json:"status"`
+	Complete    bool             `json:"complete"`
+	Release     *Release         `json:"release,omitempty"`
+	Assets      []Asset          `json:"assets"`
+	Issue       Issue            `json:"issue,omitempty"`
 }
 type Facts struct {
 	ID           string        `json:"catalog_id"`
@@ -68,16 +69,34 @@ func (t Tree) Resolve(f Facts, old Catalog) (Resolution, error) {
 			return Resolution{}, fmt.Errorf(fieldError, p.ID, err)
 		}
 		row.PackageHash = p.PublishedHash()
-		if row.Issue == Retry && defs[p.ID] == row.PackageHash {
-			row.Display = display[p.ID]
+		if defs[p.ID] == row.PackageHash {
+			row.retainObservations(display[p.ID])
 		}
 		row.DisplayHash = row.Display.Hash()
 		v.Rows = append(v.Rows, row)
 	}
 	return v, nil
 }
+
+// Only the same package definition can reuse previously verified facts.
+// Missing topics do not prove the repository removed its topics.
+func (row *Row) retainObservations(previous Display) {
+	if row.Issue == Changed {
+		return
+	}
+	stats := row.Display.Stats
+	if row.Issue == Retry {
+		row.Display = previous
+	}
+	if stats != nil {
+		row.Display.Stats = stats
+	} else {
+		row.Display.Stats = previous.Stats
+	}
+}
+
 func (p Package) resolve(o Observation) (Row, error) {
-	row := Row{Display: Display{ID: p.ID, Observed: o.Observed, Status: o.Status, Profiles: []Result{}}}
+	row := Row{Display: Display{ID: p.ID, Observed: o.Observed, Status: o.Status, Profiles: []Result{}, Stats: o.Stats}}
 	switch o.Status {
 	case NoRelease:
 		if !o.Complete || o.Issue != empty || p.Policy.Mode == Pinned || o.Release != nil || len(o.Assets) != zero {

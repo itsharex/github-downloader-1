@@ -195,6 +195,7 @@ func TestRawRepositoryFileBoundaries(t *testing.T) {
 	read(s.RawCatalog(ctx, discoveryGood, registryCommit, CatalogList))
 	read(s.RawCatalog(ctx, ProjectCatalog, registryCommit, CatalogLegacyIcons))
 	read(s.RawCatalog(ctx, ProjectCatalog, registryCommit, CatalogListings))
+	read(s.RawCatalog(ctx, ProjectCatalog, registryCommit, CatalogStats))
 	reader := RegistryCatalogReader{Reader: r}
 	read(reader.RawCatalog(ctx, ProjectCatalog, registryCommit, CatalogList))
 	read(r.Discover(ctx, DiscoveryRawReadme, []string{discoveryGood}))
@@ -213,11 +214,14 @@ func TestRawRepositoryFileBoundaries(t *testing.T) {
 	if _, err := s.RawCatalog(ctx, discoveryGood, registryCommit, CatalogListings); !errors.Is(err, ErrAccountEndpoint) {
 		t.Fatal(err)
 	}
+	if _, err := s.RawCatalog(ctx, discoveryGood, registryCommit, CatalogStats); !errors.Is(err, ErrAccountEndpoint) {
+		t.Fatal(err)
+	}
 	if _, err := s.RawCatalog(ctx, discoveryGood, registryBranch, CatalogList); !errors.Is(err, ErrAccountEndpoint) {
 		t.Fatal(err)
 	}
 	base := rawRepositoryBase + discoveryGood + slash
-	want := []string{base + registryCommit + slash + marketCatalog, marketRawBase + registryCommit + slash + string(CatalogLegacyIcons), marketRawBase + registryCommit + slash + string(CatalogListings), marketRawBase + registryCommit + slash + marketCatalog, base + discoveryHead + slash + readmeFilename, base + discoveryHead + slash + discoveryLicenseFile}
+	want := []string{base + registryCommit + slash + marketCatalog, marketRawBase + registryCommit + slash + string(CatalogLegacyIcons), marketRawBase + registryCommit + slash + string(CatalogListings), marketRawBase + registryCommit + slash + string(CatalogStats), marketRawBase + registryCommit + slash + marketCatalog, base + discoveryHead + slash + readmeFilename, base + discoveryHead + slash + discoveryLicenseFile}
 	if !slices.Equal(urls, want) {
 		t.Fatal(urls)
 	}

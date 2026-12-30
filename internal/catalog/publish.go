@@ -66,7 +66,20 @@ func (t Tree) publishedPackages() []Package {
 	slices.SortFunc(items, func(a, b Package) int { return cmp.Compare(a.ID, b.ID) })
 	return items
 }
-func (d Display) Hash() string { d.Observed = empty; return hash(d) }
+func (d Display) Hash() string {
+	d.Observed = empty
+	if d.Stats != nil {
+		stats := *d.Stats
+		stats.Checked = empty
+		d.Stats = &stats
+	}
+	return hash(d)
+}
+
+func (d Display) releaseHash() string {
+	d.Stats = nil
+	return d.Hash()
+}
 func (c Catalog) Report(b []byte) Report {
 	r := c.DefinitionReport(len(b))
 	r.SHA = Digest(b)
@@ -171,7 +184,7 @@ func (t Tree) Build(v Resolution, old Catalog, updated string) (Catalog, []byte,
 			return Catalog{}, nil, fmt.Errorf(fieldError, p.ID, ErrChanged)
 		}
 		d := row.Display
-		if prev[p.ID] == row.PackageHash && display[p.ID].Hash() == row.DisplayHash {
+		if prev[p.ID] == row.PackageHash && display[p.ID].releaseHash() == d.releaseHash() {
 			d.Observed = display[p.ID].Observed
 		}
 		c.Display = append(c.Display, d)

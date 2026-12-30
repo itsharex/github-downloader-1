@@ -413,6 +413,42 @@ func TestMarketAutoLookupConfirmedEmpty(t *testing.T) {
 	}
 }
 
+func TestLibrarySnapshotRedownload(t *testing.T) {
+	ctx := t.Context()
+	a, _, choice := openMarketCase(t, marketReader(t))
+	view, err := a.MarketView(ctx, MarketCached)
+	mustCatalog(t, err)
+	plan, err := a.PreviewMarketDownload(ctx, choice)
+	mustCatalog(t, err)
+	asset := plan.Files[firstIndex].Asset
+	body := useLocalMarketAsset(t, a, asset)
+	dir := t.TempDir()
+	first, err := a.EnqueueCatalog(ctx, plan, []int64{asset.ID}, dir)
+	mustCatalog(t, err)
+	original := first.Added[firstIndex]
+	mustCatalog(t, a.Downloads.RunQueued(ctx, original.ID, nil))
+	pick := downloader.Selection{Resource: ReleaseResource(plan.RepoID, plan.release(), asset), Name: asset.Name}
+	reused, err := a.EnqueueRelease(ctx, dir, []downloader.Selection{pick}, &view)
+	mustCatalog(t, err)
+	if len(reused.Reused) != singleItem || len(reused.Added) != emptyCount {
+		t.Fatal(reused)
+	}
+	pick.Redownload = true
+	again, err := a.EnqueueRelease(ctx, dir, []downloader.Selection{pick}, &view)
+	mustCatalog(t, err)
+	if len(again.Added) != singleItem || again.Added[firstIndex].Path == original.Path || again.Added[firstIndex].CatalogOrigin == emptyString {
+		t.Fatal(again)
+	}
+	mustCatalog(t, a.Downloads.RunQueued(ctx, again.Added[firstIndex].ID, nil))
+	for _, path := range []string{original.Path, again.Added[firstIndex].Path} {
+		data, err := os.ReadFile(path)
+		mustCatalog(t, err)
+		if string(data) != body {
+			t.Fatal(path)
+		}
+	}
+}
+
 func TestMarketDownloadWithoutOfficialMetadata(t *testing.T) {
 	ctx := t.Context()
 	a, _, choice := openMarketCase(t, marketReader(t))
@@ -1316,7 +1352,7 @@ func TestMarketDownloadBookmarkBeforeCompletion(t *testing.T) {
 	dialog, cancel := context.WithCancel(ctx)
 	defer cancel()
 	dir := t.TempDir()
-	result, err := a.EnqueueMarket(dialog, plan, ids, dir, true)
+	result, err := a.EnqueueMarket(dialog, plan, ids, dir, MarketDownloadAndBookmark)
 	cancel()
 	mustCatalog(t, err)
 	mustCatalog(t, result.BookmarkErr)
@@ -1347,12 +1383,12 @@ func TestMarketDownloadBookmarkRequiresAdmission(t *testing.T) {
 	dir := t.TempDir()
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	if result, err := a.EnqueueMarket(canceled, plan, ids, dir, true); err == nil || len(result.Added) != emptyCount {
+	if result, err := a.EnqueueMarket(canceled, plan, ids, dir, MarketDownloadAndBookmark); err == nil || len(result.Added) != emptyCount {
 		t.Fatal(result, err)
 	}
-	first, err := a.EnqueueMarket(ctx, plan, ids, dir, false)
+	first, err := a.EnqueueMarket(ctx, plan, ids, dir, MarketDownload)
 	mustCatalog(t, err)
-	again, err := a.EnqueueMarket(ctx, plan, ids, dir, true)
+	again, err := a.EnqueueMarket(ctx, plan, ids, dir, MarketDownloadAndBookmark)
 	mustCatalog(t, err)
 	entries, err := a.Store.Library(ctx)
 	mustCatalog(t, err)
@@ -1371,7 +1407,7 @@ func BenchmarkMarketDownloadBookmark(b *testing.B) {
 	ids := []int64{asset.ID}
 	b.ReportAllocs()
 	for b.Loop() {
-		result, err := a.EnqueueMarket(ctx, plan, ids, dir, true)
+		result, err := a.EnqueueMarket(ctx, plan, ids, dir, MarketDownloadAndBookmark)
 		if err != nil || result.BookmarkErr != nil || len(result.Added) != singleItem {
 			b.Fatal(result, err)
 		}

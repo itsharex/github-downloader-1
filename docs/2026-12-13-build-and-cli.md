@@ -170,7 +170,7 @@ go test ./tests -run TestOfficialDownloadResume -v -count=1
 
 ## 附件回退
 
-第三方通道默认关闭。在「应用设置 → 网络优化」中开启后，可在「下载通道」调整顺序。内置通道和实测结果见 [DevSidecar 通道融合](2026-12-11-devsidecar-proxies.md)。在「下载通道 → 添加自定义通道」中填写名称和 HTTPS 地址。新项默认关闭。CLI 的 `fallback` 按保存顺序列出所有服务，`sources` 中的 `enabled` 表示单项开关。复制对应 `id`，用 `relay-test <id>` 检测单个服务。显式检测允许测试关闭的通道，不修改开关。`fallback on/off` 只修改总开关。
+桌面端和 CLI 对新用户默认开启第三方通道，升级保留原设置。可在「应用设置 → 网络优化」中关闭，在「下载通道」调整顺序。内置通道和实测结果见 [DevSidecar 通道融合](2026-12-11-devsidecar-proxies.md)。在「下载通道 → 添加自定义通道」中填写名称和 HTTPS 地址。新项默认关闭。CLI 的 `fallback` 按保存顺序列出所有服务，`sources` 中的 `enabled` 表示单项开关。复制对应 `id`，用 `relay-test <id>` 检测单个服务。显式检测允许测试关闭的通道，不修改开关。`fallback on/off` 只修改总开关。
 
 ```powershell
 build/github-downloader-cli.exe fallback

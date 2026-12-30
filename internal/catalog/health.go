@@ -198,7 +198,7 @@ func ReadHealth(r io.Reader) (CheckState, error) {
 	return v, e
 }
 func (s CheckState) usable(in CheckInput, checker string, now time.Time) bool {
-	return s.Version == HealthVersion && s.Checker == checker && s.Replay == (in.Mode == ReplayCheck) && s.Source == in.Source && s.Owner == in.Owner && s.ID == in.CatalogID && s.Schema == SchemaVersion && s.Match == MatchVersion && s.Started <= s.Finished && s.Finished <= now.Unix() && s.Started >= now.Add(-maxStateAge).Unix() && s.Revision <= in.Revision && (s.Revision != in.Revision || s.Snapshot == in.Snapshot) && len(s.Entries) <= MaxPackages
+	return s.Version == HealthVersion && s.Checker == checker && s.Replay == (in.Mode == ReplayCheck) && s.Source == in.Source && s.Owner == in.Owner && s.ID == in.CatalogID && (s.Schema == LegacySchemaVersion || s.Schema == SchemaVersion) && s.Match == MatchVersion && s.Started <= s.Finished && s.Finished <= now.Unix() && s.Started >= now.Add(-maxStateAge).Unix() && s.Revision <= in.Revision && (s.Revision != in.Revision || s.Snapshot == in.Snapshot) && len(s.Entries) <= MaxPackages
 }
 func (s CheckState) Bytes() ([]byte, error) {
 	b, e := json.Marshal(s)
@@ -294,7 +294,7 @@ func (c Catalog) Check(ctx context.Context, in CheckInput, checker string, prev 
 	entries := map[string]HealthEntry{}
 	published, cool := rotation.restore(in.Source, c, now)
 	poll.Cooldown = max(poll.Cooldown, cool, in.Cooldown)
-	if prev.usable(in, checker, now) {
+	if prev.Schema == c.Schema && prev.usable(in, checker, now) {
 		poll.Cooldown = max(poll.Cooldown, prev.Cooldown)
 		for _, v := range prev.Entries {
 			if v.Checked <= prev.Finished && v.Due <= now.Add(maxStateAge).Unix() && v.Failures >= zero && v.Failures <= maxFailures {

@@ -13,12 +13,16 @@ import (
 
 	"github.com/lifei6671/github-downloader/internal/downloader"
 	"github.com/lifei6671/github-downloader/internal/network"
+	"github.com/lifei6671/github-downloader/internal/readme"
 )
 
 const logLimit = 1 << 20
 
 const (
 	eventRoute             = "network_route"
+	eventReadme            = "readme_load"
+	fieldReadme            = "readme"
+	codeReadmeRecovered    = "recovered"
 	fieldRoute             = "route"
 	eventOAuthConnect      = "oauth_connect"
 	eventAccountAPIConnect = "account_api_connect"
@@ -42,6 +46,7 @@ func (a *App) RecordEvent(operation string, cause error) {
 	code := codeOK
 	var status *network.StatusError
 	tlsReason := network.TLSReason(cause)
+	addressReason := network.AddressReason(cause)
 	switch {
 	case cause == nil:
 	case errors.Is(cause, context.Canceled):
@@ -50,6 +55,8 @@ func (a *App) RecordEvent(operation string, cause error) {
 		code = codeRateLimited
 	case tlsReason != emptyString:
 		code = string(tlsReason)
+	case addressReason != emptyString:
+		code = addressReason
 	case errors.Is(cause, network.ErrSyntheticDNS):
 		code = codeSyntheticDNS
 	case errors.Is(cause, downloader.ErrDiskSpace):
@@ -65,6 +72,14 @@ func (a *App) RecordEvent(operation string, cause error) {
 		level = slog.LevelWarn
 	}
 	a.logEvent(operation, level, code)
+}
+
+func (a *App) recordReadme(report readme.LoadReport) {
+	level, code := slog.LevelInfo, codeReadmeRecovered
+	if report.Error != emptyString {
+		level, code = slog.LevelWarn, report.Error
+	}
+	a.logEvent(eventReadme, level, code, slog.Any(fieldReadme, report))
 }
 
 func (a *App) recordRoute(event network.RouteEvent) {

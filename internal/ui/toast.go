@@ -113,6 +113,9 @@ func errorText(lang string, err error, update bool) string {
 	if reason := network.TLSReason(err); reason != emptyString {
 		return tr(string(reason))
 	}
+	if reason := network.AddressReason(err); reason != emptyString {
+		return tr(reason)
+	}
 	switch {
 	case errors.Is(err, network.ErrRelayRange):
 		return tr(keyRelayUnsupported)

@@ -73,3 +73,26 @@ func TestCustomRelayPreferences(t *testing.T) {
 		t.Fatal(msgRelayPreferences)
 	}
 }
+
+func TestMarketDiscardLegacyAPIRelay(t *testing.T) {
+	const apiHost = "api.github.com"
+	const root = "/"
+	ctx := t.Context()
+	dir := t.TempDir()
+	a, err := Open(ctx, dir, false)
+	mustCatalog(t, err)
+	ep, err := network.ParseRelayEndpoint(testRelayURL, network.RelayURL)
+	mustCatalog(t, err)
+	want := append([]network.RelayChoice{(network.RelayChoice{}).Edit(testRelayName, ep, true)}, network.DefaultRelays()...)
+	want[secondIndex].Enabled = false
+	bad := (network.RelayChoice{}).Edit(testRelayName, network.RelayEndpoint{Host: apiHost, Prefix: root, Format: network.RelayURL}, true)
+	relays := append([]network.RelayChoice{bad}, want...)
+	mustCatalog(t, a.Store.Put(ctx, preferencesKey, map[string]any{testRelaySettings: relays}))
+	mustCatalog(t, a.Close())
+	a, err = Open(ctx, dir, false)
+	mustCatalog(t, err)
+	defer a.Close()
+	if p := a.Preferences(); !reflect.DeepEqual(p.Relays, want) {
+		t.Fatal(p.Relays)
+	}
+}

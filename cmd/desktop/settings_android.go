@@ -46,6 +46,10 @@ func (p *phone) applySettings(pref app.Preferences) {
 	p.lang.Set(pref.Language)
 	p.market.Set(pref.Recommendations)
 	if !p.market.Get() {
+		if p.cancelArtwork != nil {
+			p.cancelArtwork()
+			p.cancelArtwork = nil
+		}
 		if p.cancelMarket != nil {
 			p.cancelMarket()
 			p.cancelMarket = nil

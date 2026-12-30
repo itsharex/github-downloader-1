@@ -112,7 +112,7 @@ func TestMixedProbeSingleAndSubscription(t *testing.T) {
 		}
 		return nil
 	})
-	if err != nil || a.calls != singleItem || a.repos != singleItem || a.releases != singleItem || !client.PreviewFresh(ctx, card.Latest.Owner, card.Latest.Repo, before) {
+	if err != nil || a.calls != singleItem || a.repos != wantCount2 || a.releases != singleItem || !client.PreviewFresh(ctx, card.Latest.Owner, card.Latest.Repo, before) {
 		t.Fatal(a, err)
 	}
 	cards, err := l.Cards(ctx, p)
@@ -123,7 +123,7 @@ func TestMixedProbeSingleAndSubscription(t *testing.T) {
 		t.Fatal(err, a)
 	}
 	a.response = strings.ReplaceAll(mixedTestOK, testV100, testV200)
-	if err := l.Check(ctx, p, true, unsetID, nil); err != nil || a.calls != wantCount2 || a.releases != wantCount2 || a.repos != wantCount2 {
+	if err := l.Check(ctx, p, true, unsetID, nil); err != nil || a.calls != wantCount2 || a.releases != wantCount2 || a.repos != wantCount3 {
 		t.Fatal(err, a)
 	}
 	edit, e := l.db.Refresh(ctx, card.ID, store.MixedEditRefresh)

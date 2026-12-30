@@ -349,12 +349,16 @@ func view(ctx context.Context, a *app.App, win **mygo.Window, workers *sync.Wait
 		},
 		pause: func(id string) { v.stopTask(id, func() error { return a.Downloads.Stop(id) }) },
 		cancel: func(id string) {
-
 			for _, t := range v.tasks.Peek() {
 				if t.ID != id {
 					continue
 				}
-				v.stopTask(id, func() error { return a.Downloads.CancelSnapshot(ctx, t) })
+				v.stopTask(id, func() error {
+					if t.InProgress() {
+						return a.Downloads.CancelTransfer(ctx, t)
+					}
+					return a.Downloads.CancelSnapshot(ctx, t)
+				})
 				return
 			}
 		},
@@ -401,9 +405,25 @@ const (
 )
 
 func (v *desktopShell) enqueueDownloads(items []downloader.Selection, origin uint64, view *app.CatalogView) {
+	var assetID int64
+	if len(items) == singleItem {
+		assetID = items[firstIndex].Resource.AssetID
+	}
+	if assetID != unsetID {
+		if v.admitting.PeekHas(assetID) {
+			return
+		}
+		v.admitting.Add(assetID)
+	}
+	finishAdmission := func() {
+		if assetID != unsetID {
+			v.admitting.Delete(assetID)
+		}
+	}
 	v.work(func() {
 		dir, err := downloadDirectory(v.app.Preferences().Directory)
 		if err != nil {
+			v.post(finishAdmission)
 			v.report(err)
 			return
 		}
@@ -411,6 +431,8 @@ func (v *desktopShell) enqueueDownloads(items []downloader.Selection, origin uin
 		result, err := v.app.EnqueueRelease(v.ctx, dir, items, view)
 		added := result.Added
 		v.post(func() {
+			finishAdmission()
+			v.assetFiles.restored(result.Reused)
 			v.refreshTasks(false)
 			if v.navigation != origin && len(added) > emptyCount && err == nil && result.Skipped == emptyCount {
 				v.window.AddToast(ui.Toast{Title: fmt.Sprintf(v.tr(keyAddedTasks)(), len(added)), Action: v.tr(keyViewTask)(), OnAction: v.showDownloads})

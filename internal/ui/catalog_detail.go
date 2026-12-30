@@ -7,14 +7,7 @@ import (
 
 	"github.com/lifei6671/github-downloader/internal/app"
 	"github.com/lifei6671/github-downloader/internal/catalog"
-	"github.com/lifei6671/github-downloader/internal/github"
 )
-
-type catalogHistory struct {
-	rows []github.Release
-	page int
-	more bool
-}
 
 const catalogSeparator = ", "
 

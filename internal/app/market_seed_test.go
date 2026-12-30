@@ -2,6 +2,7 @@ package app
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -9,7 +10,6 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/fstest"
@@ -28,6 +28,10 @@ const (
 
 type offlineMarket struct{ calls atomic.Int32 }
 
+func (r *offlineMarket) RawCatalog(context.Context, string, string, network.CatalogResource) (*http.Response, error) {
+	r.calls.Add(singleItem)
+	return nil, errors.New(seedOfflineError)
+}
 func (r *offlineMarket) Do(*http.Request) (*http.Response, error) {
 	r.calls.Add(singleItem)
 	return nil, errors.New(seedOfflineError)
@@ -45,9 +49,10 @@ func seedFixture(t testing.TB) (fstest.MapFS, *catalogHTTP) {
 	var err error
 	r.icons, err = json.Marshal(pack)
 	mustCatalog(t, err)
-	data, err := PrepareMarketSeed(t.Context(), github.CatalogReader{HTTP: r})
+	data, err := PrepareMarketSeed(t.Context(), fixtureReader(r))
 	mustCatalog(t, err)
 	r.calls.Store(emptyCount)
+	r.iconRequests.Store(emptyCount)
 	return fstest.MapFS{MarketSeedFile: {Data: data}}, r
 }
 
@@ -65,11 +70,12 @@ func TestReleaseMarketOffline(t *testing.T) {
 	a.catalog.reader = offline
 	a.SetMarketSeed(os.DirFS(dir))
 	mustCatalog(t, a.refreshMarket(ctx))
-	decoded := a.catalog.artwork
-	view, err := a.MarketView(ctx, MarketStart)
+	initial, err := a.MarketList(ctx, MarketStart)
 	mustCatalog(t, err)
-	if decoded == nil || a.catalog.artwork != decoded || len(view.Icons) == emptyCount || len(decoded.icons) != len(view.Icons) {
-		t.Fatal(len(view.Icons))
+	view := a.AwaitMarketArtwork(ctx, &initial)
+	decoded := a.catalog.artwork
+	if initial.Icons != nil || view == nil || decoded == nil || len(view.Icons) == emptyCount || len(decoded.icons) != len(view.Icons) {
+		t.Fatal(initial.ArtworkReady, len(initial.Icons))
 	}
 	var apps int
 	for _, item := range view.Items {
@@ -125,6 +131,54 @@ func TestBundledMarketOfflineStart(t *testing.T) {
 	mustCatalog(t, a.refreshMarket(ctx))
 	if online.calls.Load() == emptyCount {
 		t.Fatal(online.calls.Load())
+	}
+}
+
+func TestBundledMarketArtworkIndependent(t *testing.T) {
+	ctx := t.Context()
+	seed, online := seedFixture(t)
+	data := seed[MarketSeedFile].Data
+	repaired := fstest.MapFS{MarketSeedFile: {Data: bytes.Clone(data)}}
+	z, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	mustCatalog(t, err)
+	for _, f := range z.File {
+		if f.Name == seedIcons {
+			off, err := f.DataOffset()
+			mustCatalog(t, err)
+			data[off+int64(f.CompressedSize64>>singleItem)] ^= singleItem
+		}
+	}
+	if err = ValidateMarketSeed(data); err == nil {
+		t.Fatal(catalog.ErrInvalid)
+	}
+	dir := t.TempDir()
+	offline := new(offlineMarket)
+	open := func(seed fstest.MapFS) *App {
+		t.Helper()
+		a, err := Open(ctx, dir, false)
+		mustCatalog(t, err)
+		a.catalog.reader = offline
+		a.SetMarketSeed(seed)
+		return a
+	}
+	a := open(seed)
+	initial, err := a.MarketList(ctx, MarketStart)
+	mustCatalog(t, err)
+	if initial.Binding.Hash != catalog.Digest(online.data) || len(initial.Items) != singleItem ||
+		initial.ArtworkReady == nil || a.AwaitMarketArtwork(ctx, &initial) != nil || offline.calls.Load() != emptyCount {
+		t.Fatal(initial.Binding, offline.calls.Load())
+	}
+	mustCatalog(t, a.Close())
+	// A restart must still recover matching bundled artwork without a network
+	// request when the first import did not persist it.
+	a = open(repaired)
+	defer a.Close()
+	reopened, err := a.MarketList(ctx, MarketStart)
+	mustCatalog(t, err)
+	ready := a.AwaitMarketArtwork(ctx, &reopened)
+	if reopened.Icons != nil || reopened.Binding.ID != initial.Binding.ID || ready == nil ||
+		len(ready.Icons) != singleItem || ready.Items[firstIndex].Market.ID == emptyString || offline.calls.Load() != emptyCount {
+		t.Fatal(reopened.Binding, offline.calls.Load(), ready)
 	}
 }
 
@@ -214,7 +268,7 @@ func TestPrepareMarketSeedRejectsInconsistentData(t *testing.T) {
 	_, r := seedFixture(t)
 	check := func(want error) {
 		t.Helper()
-		data, err := PrepareMarketSeed(t.Context(), github.CatalogReader{HTTP: r})
+		data, err := PrepareMarketSeed(t.Context(), fixtureReader(r))
 		if !errors.Is(err, want) || data != nil {
 			t.Fatal(err, len(data))
 		}
@@ -250,7 +304,7 @@ func TestMarketSeedMissingResources(t *testing.T) {
 		data, err := json.Marshal(part)
 		mustCatalog(t, err)
 		r.icons = data
-		got, err := PrepareMarketSeed(t.Context(), github.CatalogReader{HTTP: r})
+		got, err := PrepareMarketSeed(t.Context(), fixtureReader(r))
 		if !errors.Is(err, catalog.ErrInvalid) || got != nil {
 			t.Error(len(part.Icons), len(part.Apps), len(got), err)
 		}
@@ -297,28 +351,27 @@ func TestMobileMarketCacheRefresh(t *testing.T) {
 	if err != nil || changed || online.calls.Load() != emptyCount {
 		t.Fatal(err, changed, online.calls.Load())
 	}
-	// A new catalog is available but its artwork request fails.
+	// The replacement catalog is accepted even when its optional artwork
+	// fails. Carry the old image but never carry APK records across commits.
 	online.sha = nextHashChar
 	now = now.Add(time.Second)
-	a.catalog.reader = fakeAPI(func(req *http.Request) (*http.Response, error) {
-		if strings.HasSuffix(req.URL.Path, sampleIconsTail) {
-			return nil, context.DeadlineExceeded
-		}
-		return online.Do(req)
-	})
-	failed, err := a.MarketView(ctx, MarketRefresh)
-	if err == nil || failed.Binding.Commit != start.Binding.Commit || !failed.Binding.Success.Equal(start.Binding.Success) ||
-		len(failed.Icons) != singleItem || failed.Items[firstIndex].Market.ID == emptyString {
-		t.Fatal(err, failed.Binding.Commit, failed.Binding.Success)
+	online.iconErr = context.DeadlineExceeded
+	fresh, err := a.MarketList(ctx, MarketRefresh)
+	if err != nil || fresh.Binding.Commit == start.Binding.Commit || !fresh.Binding.Success.After(start.Binding.Success) ||
+		len(fresh.Icons) != singleItem || fresh.Items[firstIndex].Market.ID != emptyString ||
+		fresh.ArtworkReady == nil || a.AwaitMarketArtwork(ctx, &fresh) != nil || online.iconRequests.Load() != singleItem {
+		t.Fatal(err, fresh.Binding.Commit, fresh.Binding.Success)
 	}
 	mustCatalog(t, a.Close())
+	online.iconErr = nil
 	a = open()
 	defer a.Close()
 	before := online.calls.Load()
 	restored, err := a.MarketView(ctx, MarketStart)
 	mustCatalog(t, err)
 	changed, err = a.RefreshMobileMarket(ctx, restored.Binding)
-	if err != nil || changed || online.calls.Load() != before || restored.Binding.Commit != start.Binding.Commit || len(restored.Icons) != singleItem {
+	if err != nil || changed || online.calls.Load() == before || restored.Binding.Commit != fresh.Binding.Commit ||
+		len(restored.Icons) != singleItem || restored.Items[firstIndex].Market.ID == emptyString {
 		t.Fatal(err, changed, restored.Binding.Commit, online.calls.Load())
 	}
 	updated, err := a.MarketView(ctx, MarketRefresh)

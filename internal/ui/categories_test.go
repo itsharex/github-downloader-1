@@ -742,6 +742,28 @@ func TestCardSpacingAfterThreeLines(t *testing.T) {
 	}
 }
 
+const screenshotCategory = "截图与录屏"
+
+func TestCardCategoryUsesRemainingWidth(t *testing.T) {
+	tt, v := categoryFixture(t, false)
+	card := v.cards.Peek()[firstIndex]
+	card.Metadata.Language = sampleTypeScript
+	card.Checked = time.Time{}
+	card.Candidate = emptyString
+	card.Latest.PublishedAt = time.Time{}
+	v.categories.list.Set([]store.Category{{ID: card.CategoryID, Name: screenshotCategory}})
+	v.cards.Set([]library.Card{card})
+	tt.Resize(testDIP940, testDIP850)
+	tt.Frame()
+	tt.Frame()
+	menuPreview(t, tt, t.Name())
+	label, ok := tt.Find(screenshotCategory)
+	lang, found := tt.Find(sampleTypeScript)
+	if !ok || !found || label.W < testDIP60 || label.X < lang.X+lang.W {
+		t.Fatal(label, lang)
+	}
+}
+
 func TestCardCategorySharesMetadataRow(t *testing.T) {
 	tt, v := categoryFixture(t, false)
 	card := v.cards.Peek()[firstIndex]

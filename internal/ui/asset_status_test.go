@@ -1,6 +1,9 @@
 package ui
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -364,6 +367,69 @@ func TestPathOnlyReleaseStatusUsesEnqueuedRepository(t *testing.T) {
 	}
 }
 
+func TestRecentCopiesWithoutAssetID(t *testing.T) {
+	_, v := shellFixture(t)
+	v.ctx = t.Context()
+	v.background = func(f func()) { f() }
+	v.post = func(f func()) { f() }
+	dir := t.TempDir()
+	sum := sha256.Sum256([]byte(sampleOk))
+	r := github.Release{Owner: testO, Repo: testR, Tag: testV2, ID: sampleID8, RepositoryID: sampleID1}
+	archives := sourceArchives(r)
+	zip := archives[firstIndex].Asset
+	last := store.History{TaskID: testA, Path: filepath.Join(dir, testA), ReleaseID: r.ID, Tag: r.Tag, OriginalURL: zip.URL,
+		Size: sampleBytes2, FinalSHA256: hex.EncodeToString(sum[:]), CompletedAt: time.Now()}
+	older := last
+	older.TaskID, older.Path, older.CompletedAt = testB, filepath.Join(dir, testB), last.CompletedAt.Add(-time.Hour)
+	if err := os.WriteFile(older.Path, []byte(sampleOk), privateFileMode); err != nil {
+		t.Fatal(err)
+	}
+	c := library.Card{Entry: store.Entry{RepositoryID: r.RepositoryID, Repo: testOR, History: []store.History{last, older}}}
+	for _, change := range []func(*store.History){
+		func(h *store.History) { h.OriginalURL = archives[secondIndex].Asset.URL },
+		func(h *store.History) { h.OriginalURL = emptyString },
+		func(h *store.History) { h.FinalSHA256 = testB },
+		func(h *store.History) { h.Size++ },
+		func(h *store.History) { h.ReleaseID++ },
+		func(h *store.History) { h.Tag = testA },
+	} {
+		other := older
+		other.TaskID = testC
+		change(&other)
+		c.History = append(c.History, other)
+	}
+	copies := recentCopies(c)
+	v.inspectAssetFiles(copies, false)
+	if got := copies.best(&v.assetFiles); len(copies) != wantCount2 || got.path != older.Path {
+		t.Error(got, copies)
+	}
+	// The task list can be cleared while the history still owns the file.
+	c.History = []store.History{older}
+	if got := releaseStatuses(r, []github.Asset{zip}, nil, []library.Card{c})[zip]; len(got) != singleItem || got[firstIndex].id != older.TaskID {
+		t.Error(got)
+	}
+}
+
+func TestRecentCopiesAcrossWebAndAPI(t *testing.T) {
+	sum := sha256.Sum256([]byte(sampleOk))
+	api := store.History{TaskID: testA, Path: testA, Tag: testV2, OriginalURL: urlGithubComORReleasesDownloadAssetStatus,
+		AssetID: sampleID1, ReleaseID: sampleID8, Size: sampleBytes2, FinalSHA256: hex.EncodeToString(sum[:]), DigestSource: sourceOfficialAPI}
+	web := api
+	web.TaskID, web.Path, web.ReleaseID, web.AssetID, web.DigestSource = testB, testB, unsetID, unsetID, sourceOfficialWeb
+	c := library.Card{Entry: store.Entry{Repo: testOR, RepositoryID: sampleID1}}
+	for _, history := range [][]store.History{{web, api}, {api, web}} {
+		c.History = history
+		if got := recentCopies(c); len(got) != wantCount2 || got[secondIndex].path != history[secondIndex].Path {
+			t.Error(history, got)
+		}
+	}
+	web.ReleaseID = sampleID2
+	c.History = []store.History{web, api}
+	if got := recentCopies(c); len(got) != singleItem {
+		t.Fatal(got)
+	}
+}
+
 func TestAssetStatusAfterMetadataEdit(t *testing.T) {
 	tt, v := shellFixture(t)
 	tt.SetReduceMotion(true)
@@ -381,6 +447,62 @@ func TestAssetStatusAfterMetadataEdit(t *testing.T) {
 	cards := []library.Card{{Entry: store.Entry{Repo: testOR, History: []store.History{h}}}}
 	if got := releaseStatuses(r, r.Assets, nil, cards)[a]; len(got) != singleItem || got[firstIndex].id != h.TaskID {
 		t.Fatal(got)
+	}
+}
+
+func TestClearedTaskHistoryKeepsFileDigest(t *testing.T) {
+	_, v := shellFixture(t)
+	v.ctx = t.Context()
+	v.background = func(f func()) { f() }
+	v.post = v.background
+	path := filepath.Join(t.TempDir(), testWinX64Zip)
+	sum := sha256.Sum256([]byte(sampleOk))
+	digest := hex.EncodeToString(sum[:])
+	for _, tc := range []struct{ official, legacy bool }{{true, false}, {false, false}, {true, true}} {
+		a := github.Asset{ID: sampleID2, Name: testWinX64Zip, Size: sampleBytes2}
+		r := github.Release{Owner: testO, Repo: testR, Tag: testV2, ID: sampleID8, Provider: sourceOfficialAPI}
+		h := store.History{TaskID: testA, ReleaseID: r.ID, AssetID: a.ID, Size: a.Size, Path: path}
+		if tc.official {
+			a.Digest = sampleSha256 + digest
+			if !tc.legacy {
+				h.SHA256, h.DigestSource = digest, sourceOfficialAPI
+			}
+		} else {
+			a.CatalogSHA256, h.ExpectedSHA256 = digest, digest
+		}
+		card := library.Card{Entry: store.Entry{Repo: testOR, History: []store.History{h}}}
+		copies := releaseStatuses(r, []github.Asset{a}, nil, []library.Card{card})[a]
+		if len(copies) != singleItem || !tc.legacy && recentCopies(card)[firstIndex].digest != digest {
+			t.Error(tc, copies)
+			continue
+		}
+		if err := os.WriteFile(path, []byte(sampleOk), privateFileMode); err != nil {
+			t.Fatal(err)
+		}
+		v.inspectAssetFiles(copies, false)
+		_, saved := copies.taskAndCopy(&v.assetFiles)
+		if saved.path != path {
+			t.Fatal(tc, saved)
+		}
+		// Replace the file after inspection, before the explicit open action.
+		if err := os.WriteFile(path, []byte(testA+testB), privateFileMode); err != nil {
+			t.Fatal(err)
+		}
+		open := func(path string) error { t.Error(path); return nil }
+		if err := app.OpenDownload(v.ctx, saved.openTask(nil), open, open); !errors.Is(err, app.ErrDownloadChanged) {
+			t.Fatal(tc, err)
+		}
+		if saved.digest != digest {
+			t.Fatal(tc, saved.digest)
+		}
+		v.inspectAssetFiles(copies, false)
+		if tc.legacy {
+			// Recent downloads can inspect the same task without release metadata.
+			v.inspectAssetFiles(recentCopies(card), false)
+		}
+		if !v.assetFiles.missing.PeekHas(h.TaskID) {
+			t.Fatal(tc, saved)
+		}
 	}
 }
 
@@ -489,6 +611,28 @@ func TestAssetReloadRechecksFilesWithoutPollingOnProgress(t *testing.T) {
 	}
 }
 
+func TestAssetFileCheckOrder(t *testing.T) {
+	_, v := shellFixture(t)
+	var results []func()
+	v.background = func(f func()) { f() }
+	v.post = func(f func()) { results = append(results, f) }
+	path := filepath.Join(t.TempDir(), testWinX64Zip)
+	files := []assetStatus{{id: testA, path: path, bytes: sampleBytes2, state: downloader.StateCompleted}}
+	v.inspectAssetFiles(files, false)
+	if err := os.WriteFile(path, []byte(sampleOk), privateFileMode); err != nil {
+		t.Fatal(err)
+	}
+	v.inspectAssetFiles(files, false)
+	if len(results) != sampleCount2 {
+		t.Fatal(len(results))
+	}
+	results[len(results)-singleItem]()
+	results[firstIndex]()
+	if v.assetFiles.missing.PeekHas(testA) || len(v.assetFiles.pending) != emptyCount {
+		t.Fatal(v.assetFiles.pending)
+	}
+}
+
 func TestAssetRedownloadUsesValidCopy(t *testing.T) {
 	tt, v := shellFixture(t)
 	tt.SetReduceMotion(true)
@@ -528,6 +672,49 @@ func TestAssetRedownloadUsesValidCopy(t *testing.T) {
 	if !tt.HasText(v.tr(keyOpenDir)()) || tt.HasText(v.tr(keyAssetMissing)()) {
 		t.Fatal(tt.Texts())
 	}
+}
+
+func TestAssetRetryKeepsExistingCopyOnFocus(t *testing.T) {
+	tt, v := shellFixture(t)
+	tt.SetReduceMotion(true)
+	v.background = func(f func()) { f() }
+	v.post = v.background
+	a := github.Asset{ID: sampleID2, Name: testWinX64Zip, Size: sampleBytes2}
+	r := github.Release{Owner: testO, Repo: testR, Tag: testV2, Assets: []github.Asset{a}}
+	path := filepath.Join(t.TempDir(), a.Name)
+	done := downloader.Task{ID: testA, State: downloader.StateCompleted, Path: path, Resource: downloader.Resource{AssetID: a.ID, Size: a.Size}}
+	failed := done
+	failed.ID, failed.State, failed.Path = testB, downloader.StateFailed, filepath.Join(t.TempDir(), testNewZip)
+	v.showTestRelease(r)
+	v.tasks.Set([]downloader.Task{failed, done})
+	var retried string
+	v.resume = func(id string) { retried = id }
+	check := func(saved bool) {
+		t.Helper()
+		tt.Frame()
+		if tt.HasExactText(v.tr(keyAssetDownloaded)()) != saved || !tt.HasExactText(v.tr(keyAssetRetry)()) {
+			t.Fatal(saved, tt.Texts())
+		}
+	}
+	check(false)
+	tt.SetWindowActive(false)
+	tt.Frame()
+	if err := os.WriteFile(path, []byte(sampleOk), privateFileMode); err != nil {
+		t.Fatal(err)
+	}
+	tt.SetWindowActive(true)
+	check(true)
+	click(t, tt, v.tr(keyAssetRetry)())
+	if retried != failed.ID {
+		t.Fatal(retried)
+	}
+	tt.SetWindowActive(false)
+	tt.Frame()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	tt.SetWindowActive(true)
+	check(false)
 }
 
 func TestReleaseControlScreens(t *testing.T) {

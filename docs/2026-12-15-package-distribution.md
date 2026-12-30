@@ -124,7 +124,10 @@ Registry CLI 解析、聚合、比较 → 发布作业写入 catalog 分支的 c
 
 ```
     lifei6671/github-downloader-registry/ (catalog)
-      catalog.json                 # v1 目录
+      catalog.json                 # 固定 v1 基础清单
+      catalog-index.json           # 清单摘要及可选扩展描述
+      stats.json                   # 仓库统计，独立版本和摘要
+      listings.json                # 收录时间
       icons.json                   # 官方商城图标及应用资料，旧版兼容
       icons-index.json             # 大包索引，小包省略
       icons-0.part                 # 按编号递增的原始字节分片
@@ -312,6 +315,12 @@ GitHub 仓库 ID 使用字符串传输，避免第三方编辑器或其他 JSON 
 | 展示差异 | display_hash | 对单包展示结果排除 observed_at 后计算，区分发行版或附件变化与人工规则修改 |
 
 schema_version 与 match_version 采用整数版本而非应用版本字符串，客户端维护明确的支持组合矩阵，例如首版只支持 (1, 1)。以后如支持 (2, 1)、(2, 2)，须分别实现并测试对应解码与匹配，不将「整数更小」视为必然兼容，也不凭最低客户端版本推断实际能力。min_client_version 应由发布者使用实际已发行的客户端版本及可信兼容矩阵填写/校验；示例值不代表当前项目已发布该版本。没有必要时可省略。客户端版本比较使用规范化版本及既有确定比较能力，不按字符串大小排序；预发布或开发版本不能凭名称猜测支持能力。
+
+官方发布固定使用 (1, 1)。旧客户端会拒绝未知基础字段，禁止将 `display[].stats` 或其他扩展写入 `catalog.json`。客户端保留对实验性 (2, 1) 文件的读取能力。新增可选功能时，独立定义扩展版本和固定文件名，通过 `catalog-index.json` 的 `extensions` 声明。扩展仅影响支持该能力的客户端，不改变包身份、版本选择、附件匹配或信任边界。
+
+`extensions.stats` 声明 `version`、`size` 和 `sha256`。`stats.json` 版本 1 绑定 `catalog_id` 和基础清单原始字节的 `snapshot_hash`。每条记录以 `package_id` 和 `repository` 匹配。可选的 `stars`、`language` 和 `topics` 分别表示 Star 数、主要语言和最多 20 个仓库 Topics，独立于软件源的 `packages[].tags`。缺失表示未知，零、空字符串和空数组表示已确认的值。默认时间为 UTC `checked_at`，部分更新保留旧字段的 `stars_at`、`language_at` 或 `topics_at`。仅统计改变时发布新提交，复用基础清单原字节和修订号。
+
+Registry CLI 复用每轮公开仓库响应，通过 `REGISTRY_STATS_DATA` 导出本轮观察。条件缓存绑定字段集合，重用时保留 Topics。仓库查询成功、发行查询失败时仍更新已确认的统计。旧工具输出没有 Topics 时，保留原有资料及其真实采集时间。发布前必须用已发布客户端校验旧清单到候选清单的刷新、图标包读取、附件预览和入队，失败时停止发布。
 
 首版严格定义一个固定协议二元组，后续演进采用以下策略：
 

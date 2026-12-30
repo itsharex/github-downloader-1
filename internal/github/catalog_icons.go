@@ -5,70 +5,75 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/lifei6671/github-downloader/internal/network"
 )
 
-const (
-	catalogIconsFile  = "/contents/icons.json?ref="
-	catalogIconIndex  = "/contents/icons-index.json?ref="
-	catalogListings   = "/contents/listings.json?ref="
-	catalogPartPrefix = "/contents/icons-"
-	catalogPartSuffix = ".part?ref="
-)
-
-// Request raw bytes while retaining the smaller metadata limit in CatalogReader.read.
-type iconContents struct{ HTTPDoer }
-
-func (c iconContents) Do(req *http.Request) (*http.Response, error) {
-	req.Header.Set(headerAccept, CatalogMedia)
-	return c.HTTPDoer.Do(req)
-}
-
 // MarketIcons reads the legacy single-file pack at the verified commit.
 func (c CatalogReader) MarketIcons(ctx context.Context, commit string) ([]byte, error) {
 	ctx = network.WithRouteStage(ctx, network.MarketIcons)
-	return c.marketMetadata(ctx, commit, network.CatalogLegacyIcons, catalogIconsFile)
+	if c.Proof.Commit == commit && c.Proof.Icons != nil {
+		return c.metadataFile(ctx, commit, network.CatalogLegacyIcons, *c.Proof.Icons)
+	}
+	return c.marketMetadata(ctx, commit, network.CatalogLegacyIcons)
 }
 
 // MarketListings is optional on publications predating the listing index.
-// Always read the official file at the already verified catalog commit.
+// Only a matching catalog descriptor authorizes forwarding it.
 func (c CatalogReader) MarketListings(ctx context.Context, commit string) ([]byte, error) {
-	return c.marketMetadata(network.MarketRequest(ctx), commit, network.CatalogListings, catalogListings)
-}
-
-func (c CatalogReader) marketMetadata(ctx context.Context, commit string, kind network.CatalogResource, file string) ([]byte, error) {
-	if c.Raw != nil && ValidCommit(commit) {
-		data, err := c.rawJSON(ctx, ProjectCatalog, commit, kind, catalogMetadataLimit)
-		if !marketFileCanRetry(ctx, err) {
-			return data, err
-		}
-		network.RouteFallback(ctx, err)
+	ctx = network.WithRouteStage(ctx, network.MarketListings)
+	if c.Proof.Commit == commit && c.Proof.Listings != nil {
+		return c.metadataFile(ctx, commit, network.CatalogListings, *c.Proof.Listings)
 	}
-	return c.optionalMarketFile(ctx, file, commit)
+	return c.marketMetadata(ctx, commit, network.CatalogListings)
 }
 
-func marketFileCanRetry(ctx context.Context, err error) bool {
-	return network.RawFallback(ctx, err) && !errors.Is(err, ErrCatalogIdentity) && !errors.Is(err, ErrCatalog)
+func (c CatalogReader) marketMetadata(ctx context.Context, commit string, kind network.CatalogResource) ([]byte, error) {
+	if c.Raw == nil || !ValidCommit(commit) {
+		return nil, ErrCatalog
+	}
+	data, err := c.rawJSON(network.MarketRequest(ctx), ProjectCatalog, commit, kind, catalogMetadataLimit)
+	return optionalRaw(ctx, data, err)
+}
+
+// Only a missing optional file denotes a legacy publication. A transfer
+// failure must not overwrite a verified cache or start an API request.
+func optionalRaw(ctx context.Context, data []byte, err error) ([]byte, error) {
+	var status *network.StatusError
+	if errors.As(err, &status) && status.Status == http.StatusNotFound && network.RawFallback(ctx, err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return data, nil
 }
 
 func (c CatalogReader) MarketIconIndex(ctx context.Context, commit string) (result []byte, resultErr error) {
 	start := time.Now()
 	defer func() { network.RouteStep(ctx, network.MarketIndexDone, start, resultErr) }()
-	ctx = network.WithRouteStage(ctx, network.MarketIndex)
-	if c.Market != nil && ValidCommit(commit) {
-		data, err := c.Market.Index(ctx, commit)
-		if err == nil && !json.Valid(data) {
-			err = network.ErrMarketFile
-		}
-		if !marketFileCanRetry(ctx, err) {
-			return data, err
-		}
-		network.RouteFallback(ctx, err)
+	if !ValidCommit(commit) {
+		return nil, ErrCatalog
 	}
-	return c.optionalMarketFile(ctx, catalogIconIndex, commit)
+	if c.Market == nil {
+		return nil, nil
+	}
+	ctx = network.WithRouteStage(network.MarketRequest(ctx), network.MarketIndex)
+	if c.Proof.Commit == commit {
+		if c.Proof.IconsIndex != nil {
+			return c.metadataFile(ctx, commit, network.CatalogIconIndex, *c.Proof.IconsIndex)
+		}
+		if c.Proof.Icons != nil {
+			// A publisher declaring only icons.json has a complete single pack.
+			return nil, nil
+		}
+	}
+	data, err := c.Market.Index(ctx, commit)
+	if err == nil && !json.Valid(data) {
+		return nil, network.ErrMarketFile
+	}
+	return optionalRaw(ctx, data, err)
 }
 
 // A manifest can never supply a URL, pathname or ref. Missing parts are errors.
@@ -77,27 +82,8 @@ func (c CatalogReader) MarketIconPart(ctx context.Context, commit string, index 
 		return nil, ErrCatalog
 	}
 	ctx = network.WithRouteStage(ctx, network.MarketIcons)
-	if c.Market != nil {
-		data, err := c.Market.IconPart(ctx, commit, index, digest)
-		if !marketFileCanRetry(ctx, err) {
-			return data, err
-		}
-		network.RouteFallback(ctx, err)
-	}
-	c.HTTP = iconContents{c.HTTP}
-	data, _, err := c.read(ctx, ProjectCatalog, catalogPartPrefix+strconv.Itoa(index)+catalogPartSuffix+commit, CatalogBinding{})
-	return data, err
-}
-
-func (c CatalogReader) optionalMarketFile(ctx context.Context, file, commit string) ([]byte, error) {
-	if !ValidCommit(commit) {
+	if c.Market == nil {
 		return nil, ErrCatalog
 	}
-	c.HTTP = iconContents{c.HTTP}
-	b, _, err := c.read(ctx, ProjectCatalog, file+commit, CatalogBinding{})
-	var status *network.StatusError
-	if errors.As(err, &status) && status.Status == http.StatusNotFound {
-		return nil, nil
-	}
-	return b, err
+	return c.Market.IconPart(ctx, commit, index, digest)
 }

@@ -13,7 +13,7 @@ const (
 	capacityLog  = "packages=%d bytes=%d warning=%t rejected=%t"
 	nestedHeader = `{"future":`
 	nestedClose  = "]"
-	nestedTail   = `,"schema_version":2,"match_version":1}`
+	nestedTail   = `,"schema_version":3,"match_version":1}`
 )
 
 func TestDepth(t *testing.T) {

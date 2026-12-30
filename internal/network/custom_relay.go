@@ -74,7 +74,7 @@ func ParseRelayEndpoint(raw string, format RelayFormat) (RelayEndpoint, error) {
 // Both pasted templates and stored settings use the same canonical fields.
 func (ep RelayEndpoint) normalized(prefix string) (RelayEndpoint, error) {
 	ep.Host = strings.ToLower(strings.TrimSuffix(ep.Host, dot))
-	if _, err := netip.ParseAddr(ep.Host); err == nil || !strings.Contains(ep.Host, dot) || !domainPattern.MatchString(ep.Host) {
+	if _, err := netip.ParseAddr(ep.Host); err == nil || ep.Host == apiHost || !strings.Contains(ep.Host, dot) || !domainPattern.MatchString(ep.Host) {
 		return RelayEndpoint{}, ErrRelayAddress
 	}
 	if ep.Format == RelayQuery {
@@ -147,6 +147,11 @@ type RelayChoice struct {
 	Enabled  bool
 	Name     string        `json:",omitempty"`
 	Endpoint RelayEndpoint `json:",omitzero"`
+}
+
+// Older preferences allowed an API endpoint as a custom relay.
+func (c RelayChoice) TargetsGitHubAPI() bool {
+	return IsCustomRelay(c.ID) && isAPIHost(c.Endpoint.Host)
 }
 
 func (c RelayChoice) Source() RelaySource {

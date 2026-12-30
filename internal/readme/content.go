@@ -349,6 +349,7 @@ func fallback(err error) bool {
 type round struct {
 	s          *Service
 	b          Book
+	report     LoadReport
 	api        bool
 	candidates int
 }
@@ -435,34 +436,44 @@ func (r *round) text(ctx context.Context, file string, primary, refresh bool) (p
 		}
 		r.candidates++
 	}
+	stage, apiStage := stageLanguageRaw, stageLanguageAPI
+	if primary {
+		stage, apiStage = stageRaw, stageAPI
+	}
+	start := time.Now()
 	p, err := r.fetch(ctx, network.ReadmeRaw, file, old, maxText)
 	if r.api && missing(err) {
+		r.failure(stage, file, start, err)
 		// A Raw miss alone cannot retire a known document. Another file
 		// already consumed this round's only API confirmation.
 		return page{}, ErrStale
 	}
 	if err != nil && fallback(err) && !r.api && ctx.Err() == nil {
+		r.failure(stage, file, start, err)
 		r.api = true
 		src := network.ReadmeFile
 		if primary {
 			src = network.ReadmeDefault
 		}
+		stage, start = apiStage, time.Now()
 		p, err = r.fetch(ctx, src, file, old, maxJSON)
 	}
-	if err == nil && len(bytes.TrimSpace(p.Data)) == first {
-		err = ErrMissing
+	if err == nil {
+		switch {
+		case len(bytes.TrimSpace(p.Data)) == first:
+			err = ErrMissing
+		case len(p.Data) > maxText:
+			err = ErrLarge
+		case !utf8.Valid(p.Data) || bytes.IndexByte(p.Data, first) >= first:
+			err = ErrInvalid
+		}
 	}
 	if err != nil {
+		r.failure(stage, file, start, err)
 		if missing(err) {
 			s.discardPage(ctx, b, pageKey, file)
 		}
 		return page{}, err
-	}
-	if len(p.Data) > maxText {
-		return page{}, ErrLarge
-	}
-	if !utf8.Valid(p.Data) || bytes.IndexByte(p.Data, first) >= first {
-		return page{}, ErrInvalid
 	}
 	target := s.file(b.ID, pageKey, b.Repo, b.Ref, p.Path)
 	s.put(ctx, b.ID, b.stamp, target, p)
@@ -479,12 +490,15 @@ func (r *round) directories(ctx context.Context, list []Option) ([]Option, error
 		dirs = append(dirs, dir)
 	}
 	for _, d := range dirs {
+		start := time.Now()
 		p, err := r.fetch(ctx, network.ReadmeDirectory, d, page{}, maxJSON)
 		if err != nil {
+			r.failure(stageDirectory, empty, start, err)
 			return list, err
 		}
 		var entries []fileResponse
 		if json.Unmarshal(p.Data, &entries) != nil {
+			r.failure(stageDirectory, empty, start, ErrInvalid)
 			return list, ErrInvalid
 		}
 		for _, e := range entries {

@@ -153,6 +153,7 @@ func requestResource(ctx context.Context) apiResource {
 }
 
 type requestBudget struct {
+	apiLog       func(RouteEvent)
 	mu           sync.Mutex
 	primary      map[int64]Quota
 	search       map[int64]Quota
@@ -283,20 +284,38 @@ func limitUntil(res *http.Response, now time.Time) time.Time {
 	return resourceLimitUntil(res, now, apiResource(res.Header.Get(headerXRateLimitResource)))
 }
 
+func retryAfterTime(value string, now time.Time) time.Time {
+	if value == emptyString {
+		return time.Time{}
+	}
+	if sec, err := strconv.ParseUint(value, decimalBase, retryBits); err == nil {
+		return now.Add(time.Duration(sec) * time.Second)
+	}
+	date, _ := http.ParseTime(value)
+	return date
+}
+
 func resourceLimitUntil(res *http.Response, now time.Time, resource apiResource) time.Time {
 	h := res.Header
 	retry := h.Get(headerRetryAfter)
 	exhausted := h.Get(headerXRateLimitRemaining) == zeroText
 	unavailable := res.StatusCode == http.StatusServiceUnavailable
+	// Raw edges and relays can attach a wait to any failed market read,
+	// including a temporary 404. Never turn an explicit zero into a delay.
+	quotaLimited := exhausted && (res.StatusCode == http.StatusForbidden || res.StatusCode == http.StatusTooManyRequests)
+	if retry != emptyString && res.StatusCode >= http.StatusBadRequest && !quotaLimited &&
+		res.Request != nil && IsMarketRequest(res.Request.Context()) {
+		if at := retryAfterTime(retry, now); !at.IsZero() {
+			if at.After(now) {
+				return at
+			}
+			return time.Time{}
+		}
+	}
 	if !unavailable && res.StatusCode != http.StatusTooManyRequests && !(res.StatusCode == http.StatusForbidden && (retry != emptyString || exhausted)) {
 		return time.Time{}
 	}
-	var until time.Time
-	if sec, err := strconv.ParseUint(retry, decimalBase, retryBits); err == nil {
-		until = now.Add(time.Duration(sec) * time.Second)
-	} else if date, err := http.ParseTime(retry); err == nil {
-		until = date
-	}
+	until := retryAfterTime(retry, now)
 	if unavailable || res.StatusCode == http.StatusForbidden && !exhausted {
 		// Only a future Retry-After establishes a shared service cooldown.
 		if !until.After(now) {
@@ -395,20 +414,38 @@ func secondaryLimit(res *http.Response) bool {
 	return err == nil && json.Unmarshal(data, &problem) == nil && strings.Contains(strings.ToLower(problem.Message), textSecondaryRateLimit)
 }
 
+func isAPIHost(host string) bool {
+	return strings.EqualFold(strings.TrimSuffix(host, dot), apiHost)
+}
+
 func (t budgetTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	host := strings.ToLower(req.URL.Hostname())
 	ctx := req.Context()
+	// Block every hop before acquiring quota, even if a provider changes its URL.
+	if IsMarketRequest(ctx) && isAPIHost(host) {
+		t.budget.traceAPI(req, ErrMarketAPI)
+		return nil, ErrMarketAPI
+	}
 	release, err := t.budget.acquire(ctx, host)
 	if err != nil {
 		return nil, err
 	}
 	if err := t.budget.take(ctx, host, time.Now()); err != nil {
 		release()
+		if host == apiHost {
+			t.budget.traceAPI(req, err)
+		}
 		return nil, err
 	}
 	if a, ok := ctx.Value(allowanceKey{}).(*MetadataAllowance); ok && a.used.Add(sendStep) > a.limit {
 		release()
+		if host == apiHost {
+			t.budget.traceAPI(req, ErrRoundLimit)
+		}
 		return nil, ErrRoundLimit
+	}
+	if host == apiHost {
+		req = t.budget.traceAPI(req, nil)
 	}
 	res, err := t.next.RoundTrip(req)
 	if err != nil {

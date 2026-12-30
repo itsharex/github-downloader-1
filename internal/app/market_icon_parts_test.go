@@ -1,14 +1,14 @@
 package app
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/lifei6671/github-downloader/internal/network"
-	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,19 +34,32 @@ type marketPartsReader struct {
 	requests atomic.Int32
 }
 
-func (r *marketPartsReader) Do(req *http.Request) (*http.Response, error) {
-	for path, body := range r.files {
-		if !strings.HasSuffix(req.URL.Path, path) {
-			continue
-		}
-		if req.URL.RawQuery != marketRefQuery+strings.Repeat(r.sha, shaLength) ||
-			req.Header.Get(marketAccept) != github.CatalogMedia || req.Method != http.MethodGet {
-			return nil, github.ErrCatalog
-		}
-		r.requests.Add(singleItem)
-		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body))}, nil
+func (r *marketPartsReader) CatalogIndex(context.Context, string) ([]byte, error) {
+	return []byte(fmt.Sprintf(marketIndexOnly, catalog.Digest(r.data))), nil
+}
+func (r *marketPartsReader) Catalog(_ context.Context, commit, digest string) ([]byte, error) {
+	if commit != strings.Repeat(r.sha, shaLength) || catalog.Digest(r.data) != digest {
+		return nil, github.ErrCatalog
 	}
-	return r.catalogHTTP.Do(req)
+	return r.data, nil
+}
+func (r *marketPartsReader) Index(_ context.Context, commit string) ([]byte, error) {
+	if commit != strings.Repeat(r.sha, shaLength) {
+		return nil, github.ErrCatalog
+	}
+	r.requests.Add(singleItem)
+	return r.files[sampleIconIndex], nil
+}
+func (r *marketPartsReader) IconPart(_ context.Context, commit string, n int, digest string) ([]byte, error) {
+	if commit != strings.Repeat(r.sha, shaLength) {
+		return nil, github.ErrCatalog
+	}
+	r.requests.Add(singleItem)
+	data := r.files[[...]string{sampleFirstPart, sampleSecondPart}[n]]
+	if catalog.Digest(data) != digest {
+		return nil, network.ErrMarketFile
+	}
+	return data, nil
 }
 
 func TestMarketIconPartsAtomicCache(t *testing.T) {
@@ -80,7 +93,7 @@ func TestMarketIconPartsAtomicCache(t *testing.T) {
 	}
 	// An icons-only publication still works online, but is incomplete for
 	// offline distribution. The next commit adds the missing release data.
-	if data, err := PrepareMarketSeed(ctx, github.CatalogReader{HTTP: r}); err != catalog.ErrInvalid || data != nil {
+	if data, err := PrepareMarketSeed(ctx, fixtureReader(r)); err != catalog.ErrInvalid || data != nil {
 		t.Fatal(err, len(data))
 	}
 	before = r.requests.Load()
@@ -96,11 +109,12 @@ func TestMarketIconPartsAtomicCache(t *testing.T) {
 	mustCatalog(t, err)
 	var stored marketIconCache
 	mustCatalog(t, a.Store.Get(ctx, marketIconCacheKey, &stored))
-	if len(failed.Icons) != emptyCount || len(failed.Items) != singleItem || stored.Commit != view.Binding.Commit ||
+	if len(failed.Icons) != singleItem || failed.Icons[repo.NumericID()] != icon ||
+		len(failed.Items) != singleItem || failed.Items[firstIndex].Market.ID != emptyString || stored.Commit != view.Binding.Commit ||
 		!bytes.Equal(stored.Data, bundle) || r.requests.Load() != before+samplePartCount {
 		t.Fatal(failed.Icons, stored.Commit, r.requests.Load())
 	}
-	if data, err := PrepareMarketSeed(ctx, github.CatalogReader{HTTP: r}); err == nil || data != nil {
+	if data, err := PrepareMarketSeed(ctx, fixtureReader(r)); err == nil || data != nil {
 		t.Fatal(err, len(data))
 	}
 	before = r.requests.Load()
@@ -110,13 +124,14 @@ func TestMarketIconPartsAtomicCache(t *testing.T) {
 	if retry.Icons[repo.NumericID()] != icon || r.requests.Load() != before+samplePartCount {
 		t.Fatal(r.requests.Load())
 	}
-	data, err := PrepareMarketSeed(ctx, github.CatalogReader{HTTP: r})
+	data, err := PrepareMarketSeed(ctx, fixtureReader(r))
 	mustCatalog(t, err)
-	preview, err := readMarketSeed(data, a.catalogNow())
+	z, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	mustCatalog(t, err)
-	mustCatalog(t, json.Unmarshal(preview.seedArtwork.data, &stored))
-	if !bytes.Equal(stored.Data, append(padding, updated...)) {
-		t.Fatal(len(stored.Data))
+	art, err := readSeedFile(z, seedIcons, catalog.MaxIconsBytes)
+	mustCatalog(t, err)
+	if !bytes.Equal(art, append(padding, updated...)) {
+		t.Fatal(len(art))
 	}
 }
 
@@ -146,11 +161,8 @@ type pausedArtwork struct {
 	unblock    chan struct{}
 }
 
-func (r *pausedArtwork) Do(req *http.Request) (*http.Response, error) {
-	if req.URL.Host == githubHost {
-		return nil, network.TLSTimeout
-	}
-	return r.catalogHTTP.Do(req)
+func (*pausedArtwork) CatalogIndex(context.Context, string) ([]byte, error) {
+	return nil, nil
 }
 func (r *pausedArtwork) Index(context.Context, string) ([]byte, error) {
 	r.callsIndex.Add(singleItem)
@@ -211,7 +223,7 @@ func TestMarketDownloadAfterBackgroundArtwork(t *testing.T) {
 		if a.CatalogChanges() == view.Changes || len(view.Items[firstIndex].Market.Assets) != emptyCount {
 			t.Fatal(view.Changes, a.CatalogChanges())
 		}
-		result, err := a.EnqueueMarket(ctx, plan, []int64{file.Asset.ID}, t.TempDir(), false)
+		result, err := a.EnqueueMarket(ctx, plan, []int64{file.Asset.ID}, t.TempDir(), MarketDownload)
 		if conflict {
 			if !errors.Is(err, catalog.ErrChanged) || len(result.Added) != emptyCount {
 				t.Error(result, err)
@@ -247,7 +259,7 @@ func TestMarketListPublishesBeforeArtwork(t *testing.T) {
 		view, err := a.MarketList(ctx, MarketRefresh)
 		cancel()
 		mustCatalog(t, err)
-		if len(view.Items) != singleItem || len(view.Icons) != emptyCount {
+		if len(view.Items) != singleItem || len(view.Icons) != emptyCount || view.ArtworkReady == nil {
 			t.Fatal(view.Icons)
 		}
 		seen := make(map[int]bool)
@@ -262,8 +274,11 @@ func TestMarketListPublishesBeforeArtwork(t *testing.T) {
 		if len(seen) != samplePartCount || r.callsIndex.Load() != singleItem {
 			t.Fatal(seen, r.callsIndex.Load())
 		}
-		_, err = a.MarketList(t.Context(), MarketCached)
+		waiting, err := a.MarketList(t.Context(), MarketCached)
 		mustCatalog(t, err)
+		if waiting.ArtworkReady != view.ArtworkReady || a.AwaitMarketArtwork(ctx, &view) != nil {
+			t.Fatal(view.Changes)
+		}
 		if disable {
 			p := a.Preferences()
 			p.Recommendations = false
@@ -276,10 +291,14 @@ func TestMarketListPublishesBeforeArtwork(t *testing.T) {
 			t.Fatal(r.entered, view.Icons)
 		}
 		if disable {
-			if a.Store.ArtworkRevision() != emptyCount {
+			if a.Store.ArtworkRevision() != emptyCount || a.AwaitMarketArtwork(t.Context(), &view) != nil {
 				t.Fatal(a.Store.ArtworkRevision())
 			}
 			continue
+		}
+		delivered := a.AwaitMarketArtwork(t.Context(), &view)
+		if delivered == nil || delivered.Icons[repo.NumericID()] != icon || delivered.ArtworkReady != nil || len(view.Icons) != emptyCount {
+			t.Fatal(view.Changes)
 		}
 		next, err := a.MarketList(t.Context(), MarketCached)
 		mustCatalog(t, err)

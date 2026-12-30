@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/lifei6671/github-downloader/internal/catalog"
@@ -37,9 +38,10 @@ func newProjectName(s string) projectName {
 }
 
 type projectRecord struct {
-	item  Project
-	names []projectName
-	text  string
+	item                Project
+	names               []projectName
+	text                string
+	starsAt, languageAt time.Time
 }
 
 // LocalProjects is an immutable projection of the selected sources. It owns no
@@ -62,13 +64,16 @@ func (a *App) LocalProjects(ctx context.Context, cards []library.Card) (LocalPro
 			continue
 		}
 		r := github.SearchResult{ID: c.RepositoryID, Owner: owner, Repo: repo, Stars: github.SearchStarsUnknown}
+		var stats MarketStats
 		if c.Metadata.ID == c.RepositoryID {
+			stats = stats.WithLibrary(c.Metadata)
 			r.Description, r.Language, r.Archived = c.Metadata.Description, c.Metadata.Language, c.Metadata.Archived
 			if c.Metadata.Stars != nil {
 				r.Stars = int(*c.Metadata.Stars)
 			}
 		}
-		local.add(Project{SearchResult: r, EntryID: c.ID, Owned: r.ID > unsetID}, nil)
+		row := local.add(Project{SearchResult: r, EntryID: c.ID, Owned: r.ID > unsetID}, nil)
+		row.starsAt, row.languageAt = stats.StarsAt, stats.LanguageAt
 	}
 	if !a.Preferences().Recommendations || a.Store == nil {
 		return local, ctx.Err()
@@ -97,14 +102,35 @@ func (a *App) LocalProjects(ctx context.Context, cards []library.Card) (LocalPro
 	for _, d := range snapshot.Display {
 		displays[d.ID] = d
 	}
+	items := make([]CatalogItem, len(snapshot.Packages))
+	for j, p := range snapshot.Packages {
+		items[j] = CatalogItem{Package: p, Display: displays[p.ID]}
+		items[j].useDisplayStats()
+	}
+	if err := a.loadMarketStats(ctx, items); err != nil {
+		return local, err
+	}
+	owned := make(map[int64]github.Repository, len(cards))
+	for _, c := range cards {
+		if c.Metadata.ID == c.RepositoryID && c.Problem != library.IdentityChanged {
+			owned[c.RepositoryID] = c.Metadata
+		}
+	}
 	local.rows = slices.Grow(local.rows, len(snapshot.Packages))
-	for _, p := range snapshot.Packages {
+	for j, p := range snapshot.Packages {
 		repo := p.Repository
 		r := github.SearchResult{ID: repo.NumericID(), Owner: repo.Owner, Repo: repo.Name, Description: p.Description, Stars: github.SearchStarsUnknown}
 		if r.ID <= unsetID {
 			continue
 		}
-		local.add(Project{SearchResult: r, Name: p.Name, Market: true, Platforms: projectPlatforms(p, displays[p.ID])}, p.Tags)
+		meta := items[j].Stats().WithLibrary(owned[r.ID])
+		r.Language = meta.Language
+		if meta.Stars != nil {
+			r.Stars = int(*meta.Stars)
+		}
+		tags := append(slices.Clip(p.Tags), meta.Topics...)
+		row := local.add(Project{SearchResult: r, Name: p.Name, Market: true, Platforms: projectPlatforms(p, displays[p.ID])}, tags)
+		row.starsAt, row.languageAt = meta.StarsAt, meta.LanguageAt
 	}
 	return local, nil
 }
@@ -127,7 +153,7 @@ func projectPlatforms(p catalog.Package, d catalog.Display) []catalog.Platform {
 	return platforms
 }
 
-func (local *LocalProjects) add(p Project, tags []string) {
+func (local *LocalProjects) add(p Project, tags []string) *projectRecord {
 	idx, found := local.byID[p.ID]
 	if !found {
 		idx = len(local.rows)
@@ -139,6 +165,7 @@ func (local *LocalProjects) add(p Project, tags []string) {
 	row := &local.rows[idx]
 	if found && p.Market {
 		row.item.Market = true
+		row.item.Stars, row.item.Language = p.Stars, p.Language
 		row.item.Name = p.Name
 		row.item.Platforms = p.Platforms
 		if row.item.Description == emptyString {
@@ -154,6 +181,7 @@ func (local *LocalProjects) add(p Project, tags []string) {
 		row.names = append(row.names, n)
 		row.text += searchSpace + n.split
 	}
+	return row
 }
 
 type projectRank uint8
@@ -253,16 +281,17 @@ func (local LocalProjects) Match(input SearchInput, pages []github.SearchPage, e
 			seen[r.ID] = true
 			p := Project{SearchResult: r, Online: true}
 			if idx, ok := local.byID[r.ID]; ok {
-				localItem := local.rows[idx].item
+				row := &local.rows[idx]
+				localItem := row.item
 				p.EntryID, p.Name = localItem.EntryID, localItem.Name
 				p.Owned, p.Market, p.Platforms = localItem.Owned, localItem.Market, localItem.Platforms
 				if p.Description == emptyString {
 					p.Description = localItem.Description
 				}
-				if p.Language == emptyString {
+				if row.languageAt.After(page.FetchedAt) || p.Language == emptyString && page.FetchedAt.IsZero() {
 					p.Language = localItem.Language
 				}
-				if p.Stars < emptyCount {
+				if p.Stars < emptyCount || row.starsAt.After(page.FetchedAt) {
 					p.Stars = localItem.Stars
 				}
 			}

@@ -46,6 +46,23 @@ type dnsRejections struct {
 func (d *dnsRejections) Error() string { return errNoUsableDNSCandidates.Error() }
 func (d *dnsRejections) Unwrap() error { return errNoUsableDNSCandidates }
 
+const (
+	AddressCooling = "address_cooling"
+	NoAddress      = string(registryNoAddress)
+)
+
+// AddressReason is safe for persisted task errors and localized feedback.
+func AddressReason(err error) string {
+	var rejected *dnsRejections
+	if errors.As(err, &rejected) && rejected.cooling > emptyCount {
+		return AddressCooling
+	}
+	if errors.Is(err, errNoUsableDNSCandidates) {
+		return NoAddress
+	}
+	return emptyString
+}
+
 func rejectedDNSAnswers(ips []netip.Addr, untried func(netip.Addr) bool) *dnsRejections {
 	d := &dnsRejections{answers: len(ips)}
 	for _, ip := range ips {

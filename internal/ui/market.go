@@ -20,6 +20,7 @@ import (
 
 func (v *desktopShell) marketplace() {
 	d := v.market
+	d.watchArtwork()
 	// The observer reads immutable catalog data off the UI thread.
 	ui.Watch(d.view.Get, func(view, _ *app.CatalogView) {
 		v.marketView.Store(view)
@@ -60,6 +61,7 @@ func (v *desktopShell) marketplace() {
 		d.serial++
 		d.busy.Set(false)
 		clear(d.live)
+		clear(d.stats)
 		d.snapshots = nil
 		d.item.Set(nil)
 		d.quick.Set(nil)
@@ -81,7 +83,6 @@ func (v *desktopShell) marketplace() {
 		panel.Style(detailFrame)
 		d.marketDetail(i)
 	})
-	ui.DialogFor(d.quick, func(q *marketDownload, panel ui.Element) { q.dialog(panel) })
 	ui.Watch(d.quick.Get, func(next, prev *marketDownload) {
 		if prev != nil && next == nil {
 			d.stopMarketWork()
@@ -159,7 +160,7 @@ func sameMarketView(old, next *app.CatalogView) bool {
 	}
 	a, b := old.Binding, next.Binding
 	return a.ID == b.ID && a.Commit == b.Commit && a.Hash == b.Hash &&
-		a.Revision == b.Revision && a.Reason == b.Reason &&
+		a.Revision == b.Revision && a.Reason == b.Reason && old.ArtworkReady == next.ArtworkReady &&
 		reflect.DeepEqual(old.Items, next.Items) && reflect.DeepEqual(old.Icons, next.Icons) &&
 		reflect.DeepEqual(old.Repositories, next.Repositories) && reflect.DeepEqual(old.Listed, next.Listed)
 }
@@ -379,28 +380,49 @@ func applicationIcon(name string, side float32, art func() *ui.Bitmap) {
 	})
 }
 func (d *catalogUI) repository(id int64) app.RepositoryCache {
-	if r, ok := d.known[id]; ok {
-		return r
-	}
+	known := d.known[id]
 	if view := d.view.Peek(); view != nil {
-		return view.Repositories[id]
+		if cached := view.Repositories[id]; known.EntryID == unsetID || cached.Metadata.FetchedAt.After(known.Metadata.FetchedAt) {
+			return cached
+		}
 	}
-	return app.RepositoryCache{}
+	return known
 }
 
 func (d *catalogUI) sharedCard(i *app.CatalogItem, c library.Card) library.Card {
 	d.refreshed.Get()
-	c = i.SharedCard(c)
-	if r := d.live[i.Package.ID]; r != nil && !r.checkedAt.Before(c.Metadata.FetchedAt) && !r.checkedAt.Before(i.MarketChecked()) {
-		meta := r.plan.Repository()
-		if meta.Stars != nil {
-			c.Metadata.Stars = meta.Stars
-		}
-		if meta.Language != emptyString {
-			c.Metadata.Language = meta.Language
+	return i.SharedCardWithStats(c, d.stats[i.Package.ID])
+}
+
+// A repository read can succeed even if its release later fails. Keep it
+// independent of d.live and of the lifetime of the requesting dialog.
+func (d *catalogUI) observeMarketStats(ctx context.Context) context.Context {
+	return app.WithMarketStats(ctx, func(id string, stats app.MarketStats) {
+		d.v.post(func() {
+			if d.view.Peek() == nil {
+				return
+			}
+			d.stats[id] = d.stats[id].Merge(stats)
+			d.refreshed.Set(d.refreshed.Peek() + singleItem)
+		})
+	})
+}
+
+func (d *catalogUI) applyArtwork(view *app.CatalogView) {
+	previous := d.view.Peek()
+	d.artwork.Set(view)
+	changed := false
+	for n := range view.Items {
+		item := &view.Items[n]
+		if item.Display.Stats == nil && !reflect.DeepEqual(previous.Items[n].Stats(), item.Stats()) {
+			id := item.Package.ID
+			d.stats[id] = d.stats[id].Merge(item.Stats())
+			changed = true
 		}
 	}
-	return c
+	if changed {
+		d.refreshed.Set(d.refreshed.Peek() + singleItem)
+	}
 }
 
 func (d *catalogUI) marketCardData(i *app.CatalogItem, owned *library.Card) library.Card {
@@ -412,11 +434,21 @@ func (d *catalogUI) marketCardData(i *app.CatalogItem, owned *library.Card) libr
 		c.Snapshot = nil
 	} else {
 		c.Metadata = d.repository(c.RepositoryID).Metadata
+		if entry, ok := d.removedDownloads.Get()[c.RepositoryID]; ok && i.MatchesCard(library.Card{Entry: entry}) {
+			c.History = entry.History
+		}
 	}
 	c = d.sharedCard(i, c)
-	tracked := owned != nil && i.MatchesCard(c) && i.MatchesTracking(d.v.prefs.Get().Library.IncludePrereleases) &&
+	c = d.marketHead(i, c, owned != nil && i.MatchesTracking(d.v.prefs.Get().Library.IncludePrereleases))
+	c.State = d.marketReleaseState(i, c)
+	return c
+}
+
+func (d *catalogUI) marketHead(i *app.CatalogItem, c library.Card, tracking bool) library.Card {
+	d.refreshed.Get()
+	tracked := tracking && i.MatchesCard(c) &&
 		c.Latest.RepositoryID == c.RepositoryID && c.Latest.Tag != emptyString && !c.Latest.LegacyOrder
-	if r := d.live[p.ID]; r != nil && (!tracked || !r.checkedAt.Before(c.Checked)) {
+	if r := d.live[i.Package.ID]; r != nil && (!tracked || !r.checkedAt.Before(c.Checked)) {
 		c.Latest = github.Release{ID: r.plan.ReleaseID, Tag: r.tag, Prerelease: r.plan.Prerelease, PublishedAt: r.publishedAt}
 		c.Checked = r.checkedAt
 	} else if !tracked {
@@ -426,7 +458,6 @@ func (d *catalogUI) marketCardData(i *app.CatalogItem, owned *library.Card) libr
 			c.Latest.Tag, c.Latest.Prerelease = r.Tag, r.Prerelease
 		}
 	}
-	c.State = d.marketReleaseState(i, c)
 	return c
 }
 
@@ -438,28 +469,22 @@ func (d *catalogUI) marketTitle(name, repo string, open func()) (title, path ui.
 	return title, path
 }
 
-// Market profiles can recommend a different build from the library.
-func (d *catalogUI) compactMarketBytes(i *app.CatalogItem, r github.Release) int64 {
-	var files []marketFile
+// Resolve the profiles for the displayed head, including tracked releases.
+func (d *catalogUI) cardRelease(i *app.CatalogItem, r github.Release) *marketRelease {
 	if r.RepositoryID != unsetID {
 		tracked := d.tracked[d.published()[r.RepositoryID]]
 		if tracked == nil || tracked.release.ID != r.ID || tracked.release.Tag != r.Tag {
-			return emptyCount
+			// Even without profile matches the card and picker must stay
+			// bound to this release, never the catalog's older snapshot.
+			return &marketRelease{tracked: &r, tag: r.Tag, body: r.Body, publishedAt: r.PublishedAt, checkedAt: r.FetchedAt}
 		}
-		files = tracked.matched.files
-	} else {
-		current := d.releaseFor(i)
-		if current == nil || current.tag != r.Tag || r.ID != unsetID && (current.plan == nil || current.plan.ReleaseID != r.ID) {
-			return emptyCount
-		}
-		files = current.files
+		return &tracked.matched
 	}
-	for _, file := range files {
-		if file.recommended {
-			return file.Size
-		}
+	current := d.releaseFor(i)
+	if current == nil || current.tag != r.Tag || r.ID != unsetID && (current.plan == nil || current.plan.ReleaseID != r.ID) {
+		return nil
 	}
-	return emptyCount
+	return current
 }
 
 // Compare the displayed release, which can differ from the tracked head.
@@ -518,9 +543,59 @@ func (d *catalogUI) marketCard(i *app.CatalogItem, owned func() *library.Card, p
 		}
 	})
 	open := func() { d.openMarket(i) }
-	// The library or search may have published a newer release since the
-	// last visit. Only an open detail dialog owns an explicit selection.
-	download := func() { d.startQuick(i, nil, nil) }
+	card := ui.NewMemoFunc(func() library.Card {
+		return d.marketCardData(i, owned())
+	}, nil).Get
+	shown := ui.NewMemo(func() *marketRelease { return d.cardRelease(i, card().Latest) }).Get
+	installer := ui.NewMemo(func() github.Asset { return shown().installer() }).Get
+	files := ui.NewMemoFunc(func() []github.Asset {
+		if r := shown(); v.compactMarket() && r != nil {
+			return r.displayAssets()
+		}
+		if file := installer(); file.Name != emptyString {
+			return []github.Asset{file}
+		}
+		return nil
+	}, nil).Get
+	matches := v.observeAssetMatches(pageMarket, func() github.Release {
+		if r := shown(); r != nil {
+			return r.identity(i)
+		}
+		return github.Release{}
+	}, files)
+	state := ui.NewMemo(func() assetStatus {
+		return matches()[installer()].status(&v.assetFiles)
+	}).Get
+	transfer := func() progressSample {
+		return v.marketTransfer(i, shown(), nil)
+	}
+	compactDetails := func() bool {
+		return v.compactMarket() && (shown().noFiles() || v.compactOpensDetails(matches()))
+	}
+	chooseFile := func() {
+		// Only a tracked head needs an explicit version. Ordinary previews
+		// must recheck cache freshness when opening the picker.
+		source := shown()
+		if source != nil && source.tracked == nil {
+			source = nil
+		}
+		d.startQuick(i, source, nil)
+	}
+	download := func() {
+		if compactDetails() {
+			open()
+			return
+		}
+		file := installer()
+		st := state()
+		if file.Name == emptyString {
+			chooseFile()
+			return
+		}
+		if st.canStart() {
+			d.downloadRecommended(i, shown(), file, st)
+		}
+	}
 	pending := func() bool { return d.pending.Has(id) }
 	menu := func(m *ui.MenuParts) {
 		if card := owned(); card != nil {
@@ -528,44 +603,44 @@ func (d *catalogUI) marketCard(i *app.CatalogItem, owned func() *library.Card, p
 			return
 		}
 		menuAction(m, v.tr(keyAppDetails)(), iconInformation).Disabled(d.busy).OnClick(open)
-		menuAction(m, v.tr(keyMarketDownload)(), keyDownload).Disabled(d.busy).OnClick(download)
+		menuAction(m, v.tr(keyMarketDownload)(), keyDownload).Disabled(d.busy).OnClick(chooseFile)
 		menuAction(m, v.tr(keyMarketSave)(), iconAdd).Disabled(pending).OnClick(func() { d.addMarket(i) })
 	}
 	libraryMenu(ui.ContextMenuBase(panel, ui.NewSignal(false)), menu)
-	card := ui.NewMemoFunc(func() library.Card {
-		return d.marketCardData(i, owned())
-	}, nil).Get
-	primary := func(compact *library.Card) {
-		progress := inlineCard
-		if compact != nil {
-			progress = compactProgress
-		}
-		v.inlineDownload(func() progressSample {
-			r := card().Latest
-			if r.ID == unsetID {
-				return v.marketTransfer(i, d.releaseFor(i), nil)
-			}
-			return v.releaseTransfer(id, marketRepo(p), r.Tag, r.ID, nil)
-		}, progress, open, func() {
-			if compact != nil {
-				v.compactVersionButton(*compact, keyMarketDownload, download).Disabled(d.busy)
+	compactPrimary := func(c library.Card) {
+		ui.Show(compactDetails, func() {
+			v.compactVersionButton(c, keyAppDetails, open).Disabled(d.busy)
+		}, func() {
+			waiting := func() bool { return v.admitting.Has(installer().ID) }
+			v.compactVersionAction(c, keyMarketDownload, download, waiting).
+				Style(s.Pressed(s.Scale(ratio0p985))).Disabled(func() bool { return d.busy.Get() || waiting() })
+		})
+	}
+	primary := func() {
+		progress := s.Of(inlineCard, s.Radius(dip10))
+		style := s.Of(gridDownload, s.MinWidth(dip108), s.Padding(dip0, dip12), s.Gap(dip6), s.Shrink(dip0),
+			s.When(active, marketActionActive), s.Disabled(s.Opacity(dip1)))
+		ui.DynamicOn(installer, func(file github.Asset) {
+			if file.Name != emptyString {
+				v.recommendedDownload(state, progress, open, func(st assetStatus, icon, label string) ui.Element {
+					return v.recommendedButton(file, icon, label, d.busy.Get, download).Style(style)
+				})
 				return
 			}
-			v.ioAction(keyDownload, v.tr(keyMarketDownload), download).Style(
-				gridDownload, s.MinWidth(dip108), s.Padding(dip0, dip12), s.Gap(dip6), s.Shrink(dip0),
-				s.When(active, marketActionActive), s.Disabled(s.Opacity(dip1)),
-			).Disabled(d.busy)
+			v.inlineDownload(transfer, progress, open, func() {
+				v.ioAction(keyDownload, v.tr(keyMarketDownload), download).Style(style).Disabled(d.busy)
+			})
 		})
 	}
 	compactCard := ui.NewMemoFunc(func() library.Card {
 		c := card()
 		if v.compactMarket() {
-			c.RecommendedBytes = d.compactMarketBytes(i, c.Latest)
+			c.RecommendedBytes = installer().Size
 		}
 		return c
 	}, nil).Get
 	bindGridCardGlass(panel, active, func() (s.Color, s.Color) {
-		return gridCardColors(card())
+		return gridCardBase, gridCardHover
 	})
 	ui.Show(v.compactMarket, func() {
 		ui.Dynamic(func() {
@@ -575,7 +650,7 @@ func (d *catalogUI) marketCard(i *app.CatalogItem, owned func() *library.Card, p
 				art:      func() { gridCardArt(p.Name, d.marketBitmap(i, owned()), true) },
 				corner:   func() { d.marketLibraryButton(i, owned(), compactCorner) },
 				category: func() { gridCategoryBadge(d.itemSymbol(p.Category).icon, d.marketCategory(p), compactCategoryStyle) },
-				action:   func() { primary(&c) },
+				action:   func() { compactPrimary(c) },
 			})
 		})
 	}, func() {
@@ -606,7 +681,7 @@ func (d *catalogUI) marketCard(i *app.CatalogItem, owned func() *library.Card, p
 			ui.Column().Style(flexible, s.Gap(dip1)).Children(func() {
 				ui.DynamicOn(func() time.Time { return card().Latest.PublishedAt }, d.marketTime)
 			})
-			primary(nil)
+			primary()
 			v.cardInfo(open).Disabled(d.busy)
 		})
 	})
@@ -642,7 +717,7 @@ func (d *catalogUI) marketMetadata(i *app.CatalogItem, c library.Card) {
 		}
 		ui.Dynamic(func() {
 			mark := d.itemSymbol(i.Package.Category)
-			gridCategoryBadge(mark.icon, mark.name(), s.Of(s.Shrink(flexUnit), s.MinWidth(dip0), s.MaxWidth(dip172)))
+			gridCategoryBadge(mark.icon, mark.name(), standardCategoryStyle)
 		})
 	})
 }

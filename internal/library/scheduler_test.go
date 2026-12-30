@@ -243,6 +243,7 @@ const (
 	checkLatestURL   = checkRepoURL + "/releases/latest"
 	checkMixedURL    = checkRepoURL + "/releases?per_page=20&page=1"
 	checkRepoBody    = `{"id":42,"full_name":"o/r","private":false,"language":"Rust","stargazers_count":42,"default_branch":"main"}`
+	checkRepoCleared = `{"id":42,"full_name":"o/r","private":false,"language":null,"stargazers_count":0,"default_branch":"main","topics":[]}`
 	checkReleaseBody = `{"id":1,"tag_name":"v1.0.0","published_at":"2026-12-15T11:00:00Z","assets":[]}`
 	checkMixedBody   = "[" + checkReleaseBody + "]"
 	checkAPIProvider = "official-api"
@@ -476,6 +477,8 @@ func TestFirstReleaseSharesAddedRepository(t *testing.T) {
 		account.repos != wantCount1 || account.releases != wantCount1 {
 		t.Fatal(cards, account, err)
 	}
+	// The next explicit refresh rechecks statistics even with a fresh tag.
+	account.repoBody = checkRepoCleared
 	before := time.Now()
 	if err := l.CheckWithSubscriptions(ctx, schedule, CheckRequest{ID: id, Manual: true}, nil, func(ctx context.Context) error {
 		head, err := client.ProbeSubscriptionHead(ctx, q.Owner, q.Repo, sampleID42, false)
@@ -483,11 +486,14 @@ func TestFirstReleaseSharesAddedRepository(t *testing.T) {
 			t.Fatal(head, err)
 		}
 		return nil
-	}); err != nil || account.repos != wantCount1 || account.releases != wantCount1 || account.probes != singleItem {
+	}); err != nil || account.repos != wantCount2 || account.releases != wantCount1 || account.probes != singleItem {
 		t.Fatal(account, err)
 	}
 	updated, err := l.Cards(ctx, schedule)
 	if err != nil || len(updated) != singleItem || updated[firstIndex].Checked.Before(before) ||
+		updated[firstIndex].Metadata.Stars == nil || *updated[firstIndex].Metadata.Stars != emptyCount ||
+		updated[firstIndex].Metadata.Language != emptyString || updated[firstIndex].Metadata.Topics == nil ||
+		len(updated[firstIndex].Metadata.Topics) != emptyCount || updated[firstIndex].Metadata.FetchedAt.Before(before) ||
 		!updated[firstIndex].Latest.FetchedAt.Equal(cards[firstIndex].Latest.FetchedAt) ||
 		!client.PreviewFresh(ctx, q.Owner, q.Repo, before) {
 		t.Fatal(updated, err)

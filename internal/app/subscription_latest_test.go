@@ -390,9 +390,12 @@ func TestManualSubscriptionRespectsPriorWebCooldown(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := f.calls
-	var probes int
+	var probes, parents int
 	f.a.GitHub.HTTP = fakeAPI(func(req *http.Request) (*http.Response, error) {
 		if req.Method != http.MethodHead || req.URL.Host != githubHost {
+			if req.URL.Path == pathReposExampleClient {
+				parents++
+			}
 			return f.Do(req)
 		}
 		probes++
@@ -403,10 +406,13 @@ func TestManualSubscriptionRespectsPriorWebCooldown(t *testing.T) {
 		err := f.a.Library.CheckWithSubscriptions(f.ctx, policy, library.CheckRequest{Manual: true, ID: f.s.EntryID}, func(p library.Progress) { result = p }, func(ctx context.Context) error {
 			return f.a.CheckSubscriptions(ctx, f.s.EntryID, true, SubscriptionRunner{}, time.Now())
 		})
-		if err != nil || result.Waiting != singleItem || probes != singleItem || f.calls != before {
-			t.Fatal(err, result, probes, before, f.calls)
+		// Only the first manual check verifies the public parent. Neither
+		// attempt may fetch a release or scan a subscription during cooldown.
+		if err != nil || result.Waiting != singleItem || probes != singleItem || parents != singleItem || f.calls != before+parents {
+			t.Fatal(err, result, probes, parents, before, f.calls)
 		}
 	}
+	before = f.calls
 	if result := f.check(t, true, time.Now().Add(time.Hour+time.Minute)); result.EntryID != f.s.EntryID || f.calls == before {
 		t.Fatal(result, before, f.calls)
 	}

@@ -21,7 +21,7 @@
 | 3 | gh-proxy-edgeone | edgeone.gh-proxy.org | gh-proxy | 同上 |
 | 4 | ghproxy-net | ghproxy.net | ghproxy-net | [公开使用页](https://ghproxy.net/) |
 
-统一构造 `https://<host>/<原始公开 GitHub Release 附件 URL>`，保留路径编码。全部处于已有持久化 `attachment_fallback` 开关控制下，默认关闭。检测无需先启用自动回退，也不会改变该开关。
+统一构造 `https://<host>/<原始公开 GitHub Release 附件 URL>`，保留路径编码。全部处于已有持久化 `attachment_fallback` 开关控制下，桌面端和 CLI 新用户默认开启，升级保留原设置。检测无需先启用自动回退，也不会改变该开关。
 
 名称 CDN / EdgeOne 沿用参考脚本标签，不代表独立网络。当天公开 DNS 显示这两个入口最终解析到与主入口相同的一组地址，因此三个入口共用一个并发槽和运营方冷却。GHProxy.net 使用独立运营方组；没有公开可核验的 SLA 或固定大小/请求限额声明，不将未知限制写成无限制。沿用引擎 20 GiB 上限，但本轮只完整实测约 1.96 MB。
 

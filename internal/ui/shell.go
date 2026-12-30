@@ -94,6 +94,8 @@ type desktopShell struct {
 	busy                          *ui.Signal[bool]
 	release                       *ui.Signal[github.Release]
 	resultInput                   *ui.Signal[string]
+	assetFiles                    assetFileChecks
+	admitting                     *ui.Set[int64]
 	tasks                         *ui.Signal[[]downloader.Task]
 	transfers                     func() []downloader.Task
 	rates                         map[string]transferRate
@@ -162,6 +164,12 @@ func (v *desktopShell) render() {
 		v.prefs = ui.NewSignalFunc(app.Defaults(), nil)
 	}
 	v.cards = ui.NewSignalFunc([]library.Card{}, nil)
+	v.admitting = ui.NewSet[int64]()
+	v.assetFiles = assetFileChecks{
+		missing: ui.NewSet[string](), unreadable: ui.NewSet[string](),
+		rechecking: ui.NewSet[string](), pending: make(map[string]uint64),
+		digests: make(map[string]string),
+	}
 	var transfers []downloader.Task
 	v.transfers = ui.NewMemoFunc(func() []downloader.Task {
 		transfers = inlineTasks(v.tasks.Get(), transfers)
@@ -211,9 +219,11 @@ func (v *desktopShell) render() {
 		}
 		if (prev == pageLibrary || prev == pageMarket) && page != prev {
 			v.inspecting.Set(appInspection{})
-			if prev == pageMarket && v.market != nil {
+			if v.market != nil {
 				v.market.quick.Set(nil)
-				v.market.item.Set(nil)
+				if prev == pageMarket {
+					v.market.item.Set(nil)
+				}
 			}
 		}
 		if page == pageLibrary && v.app != nil {
@@ -276,6 +286,7 @@ func (v *desktopShell) render() {
 			page(pageLibrary, v.applicationGrid)
 			v.details(v.categories.cardAnchors)
 			page(pageMarket, v.marketplace)
+			ui.DialogFor(v.market.quick, func(q *marketDownload, panel ui.Element) { q.dialog(panel) })
 			page(pageDiagnostics, func() {
 				v.checkHeader(pageDiagnostics)
 				scrollView().Style(v.scrollArea(false)).Children(v.diagnostics)

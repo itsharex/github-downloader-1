@@ -178,3 +178,94 @@ func TestMultiSourceUpgrade(t *testing.T) {
 		t.Fatal(list)
 	}
 }
+
+func TestMarketProofAndCatalogAtomic(t *testing.T) {
+	ctx := t.Context()
+	db := openLibrary(t, filepath.Join(t.TempDir(), sampleTestDb))
+	c := CatalogSource{RepoID: MarketRepository, OwnerID: MarketOwner, UUID: MarketCatalog, Hash: catalogHashA, Commit: catalogHashA, Snapshot: []byte(sampleEmptyObject)}
+	c.MarketProof = []byte(sampleEmptyObject)
+	_, err := db.db.Exec(strings.Replace(failMarketArtwork, MarketArtworkKey, MarketProofKey, singleRow))
+	requireOK(t, err)
+	if err = db.ReplaceCatalog(ctx, c, nil); err == nil {
+		t.Fatal(ErrCatalogStale)
+	}
+	if _, err = db.CatalogSource(ctx); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal(err)
+	}
+	// An older publication can gain a descriptor without changing commit.
+	c.MarketProof = nil
+	requireOK(t, db.ReplaceCatalog(ctx, c, nil))
+	current, err := db.CatalogSource(ctx)
+	requireOK(t, err)
+	current.MarketProof = []byte(sampleEmptyObject)
+	if err = db.CheckCatalog(ctx, current); err == nil {
+		t.Fatal(ErrCatalogStale)
+	}
+	_, err = db.db.Exec(allowMarketArtwork)
+	requireOK(t, err)
+	requireOK(t, db.CheckCatalog(ctx, current))
+	var saved map[string]any
+	requireOK(t, db.Get(ctx, MarketProofKey, &saved))
+}
+
+func TestMarketProofAndArtworkRejectionAtomic(t *testing.T) {
+	ctx := t.Context()
+	db := openLibrary(t, filepath.Join(t.TempDir(), sampleTestDb))
+	c := CatalogSource{RepoID: MarketRepository, OwnerID: MarketOwner, UUID: MarketCatalog, Hash: catalogHashA, Commit: catalogHashA, Snapshot: []byte(sampleEmptyObject)}
+	requireOK(t, db.ReplaceCatalog(ctx, c, nil))
+	requireOK(t, db.Put(ctx, MarketArtworkKey, catalogHashA))
+	requireOK(t, db.Put(ctx, MarketLegacyStatsKey, catalogHashA))
+	rev := db.ArtworkRevision()
+	current, err := db.CatalogSource(ctx)
+	requireOK(t, err)
+	current.MarketProof = []byte(sampleEmptyObject)
+	current.RejectedArtwork = []byte(sampleEmptyObject)
+	_, err = db.db.Exec(failMarketArtwork)
+	requireOK(t, err)
+	if err := db.CheckCatalog(ctx, current); err == nil {
+		t.Fatal(ErrCatalogStale)
+	}
+	var old string
+	for _, key := range []string{MarketArtworkKey, MarketLegacyStatsKey} {
+		requireOK(t, db.Get(ctx, key, &old))
+		if old != catalogHashA {
+			t.Fatal(key, old)
+		}
+	}
+	var marker map[string]any
+	if err := db.Get(ctx, MarketProofKey, &marker); !errors.Is(err, sql.ErrNoRows) || db.ArtworkRevision() != rev {
+		t.Fatal(err, db.ArtworkRevision())
+	}
+	_, err = db.db.Exec(allowMarketArtwork)
+	requireOK(t, err)
+	requireOK(t, db.CheckCatalog(ctx, current))
+	requireOK(t, db.Get(ctx, MarketProofKey, &marker))
+	requireOK(t, db.Get(ctx, MarketArtworkKey, &marker))
+	if err := db.Get(ctx, MarketLegacyStatsKey, &old); !errors.Is(err, sql.ErrNoRows) || db.ArtworkRevision() != rev+oneRow {
+		t.Fatal(err, db.ArtworkRevision())
+	}
+}
+
+func TestMarketReleaseAndCatalogAtomic(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), sampleTestDb)
+	db := openLibrary(t, path)
+	c := CatalogSource{RepoID: MarketRepository, OwnerID: MarketOwner, UUID: MarketCatalog, Hash: catalogHashA, Commit: catalogHashA, Snapshot: []byte(sampleEmptyObject)}
+	c.MarketRelease = &MarketRelease{Head: sampleEmptyObject, Commit: c.Commit, Index: []byte(catalogHashB)}
+	_, err := db.db.Exec(strings.Replace(failMarketArtwork, MarketArtworkKey, MarketReleaseKey, singleRow))
+	requireOK(t, err)
+	if err = db.ReplaceCatalog(ctx, c, nil); err == nil {
+		t.Fatal(ErrCatalogStale)
+	}
+	if _, err = db.CatalogSource(ctx); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal(err)
+	}
+	_, err = db.db.Exec(allowMarketArtwork)
+	requireOK(t, err)
+	requireOK(t, db.ReplaceCatalog(ctx, c, nil))
+	var saved MarketRelease
+	requireOK(t, db.Get(ctx, MarketReleaseKey, &saved))
+	if saved.Commit != c.Commit || string(saved.Index) != catalogHashB || saved.Head != sampleEmptyObject {
+		t.Fatal(saved)
+	}
+}

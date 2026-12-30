@@ -15,6 +15,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/apptest"
+	"github.com/egoist/mygo/ui"
 	"github.com/lifei6671/github-downloader/internal/app"
 	"github.com/lifei6671/github-downloader/internal/catalog"
 	"github.com/lifei6671/github-downloader/internal/downloader"
@@ -25,16 +26,81 @@ import (
 )
 
 const (
-	fixtureTag      = `{"id":234567,"tag_name":"v1.2.3","published_at":"2026-12-14T10:00:00Z"}`
-	fixtureTagName  = "v1.2.3"
-	fixtureReleases = "[" + fixtureTag + "]"
-	fixtureFiles    = `[{"id":345678,"name":"windows-x64.zip","size":1,"state":"uploaded","browser_download_url":"https://github.com/example-owner/example-app/releases/download/v1.2.3/windows-x64.zip"}]`
-	fixtureBytes    = "x"
-	fixtureSingle   = fixtureHistory + "/234567"
-	fixtureAssets   = fixtureSingle + "/assets"
+	fixtureOlderTag   = `,{"id":%d,"tag_name":"v0.0.%d","published_at":"2026-12-13T10:00:00Z"}`
+	fixtureMacName    = "example-macos-arm64.dmg"
+	fixtureMacAsset   = `,{"id":345680,"name":"` + fixtureMacName + `","size":99,"state":"uploaded","browser_download_url":"https://github.com/example-owner/example-app/releases/download/v1.2.4/` + fixtureMacName + `"}]`
+	fixtureMenuNarrow = "market-versions-narrow"
+	fixtureUnowned    = "market-removed-download"
+	fixtureRestored   = "market-restored-download"
+	fixtureFilter     = "market-restored-filter"
+	fixtureBytes      = "x"
+	fixtureCopy       = "windows-x64 (1).zip"
 )
 
 func TestMain(m *testing.M) { os.Exit(apptest.Run(m)) }
+func TestAssetRevealStopsAtNewestCopy(t *testing.T) {
+	_, v := shellWithTheme(t, false)
+	v.ctx = t.Context()
+	v.background = func(job func()) { job() }
+	v.post = v.background
+	dir := t.TempDir()
+	old := assetStatus{id: testA, state: downloader.StateCompleted, path: filepath.Join(dir, fixtureBinary), bytes: sampleBytes2}
+	newer := assetStatus{id: testB, state: downloader.StateCompleted, path: filepath.Join(dir, fixtureCopy), bytes: sampleBytes2, completedAt: time.Now()}
+	if err := os.WriteFile(newer.path, []byte(sampleOk), privateFileMode); err != nil {
+		t.Fatal(err)
+	}
+	files := assetMatches{old, newer}
+	before := len(apptest.Revealed())
+	v.inspectAssetFiles(files, true)
+	got := apptest.Revealed()
+	if len(got) != before+singleItem || got[before] != newer.path || files[firstIndex] != old || v.assetFiles.missing.PeekHas(old.id) {
+		t.Fatal(got, files)
+	}
+}
+
+func TestLibraryDetailReveal(t *testing.T) {
+	tt, v := shellWithTheme(t, false)
+	tt.SetReduceMotion(true)
+	tt.Resize(testDIP1440, testDIP900)
+	v.ctx = t.Context()
+	v.background = func(job func()) { job() }
+	v.post = v.background
+	path := filepath.Join(t.TempDir(), fixtureCopy)
+	if err := os.WriteFile(path, []byte(fixtureBytes), privateFileMode); err != nil {
+		t.Fatal(err)
+	}
+	cards := sampleCards(singleItem)
+	c := &cards[firstIndex]
+	c.RepositoryID = sampleID42
+	c.Latest.Owner, c.Latest.Repo, _ = strings.Cut(c.Repo, pathSlash)
+	file := github.Asset{ID: sampleID1, Name: fixtureBinary, Size: int64(len(fixtureBytes))}
+	c.Latest.Assets = []github.Asset{file}
+	c.History = []store.History{{TaskID: testA, Tag: c.Latest.Tag, ReleaseID: c.Latest.ID, AssetID: file.ID, Size: file.Size, Path: path}}
+	v.cards.Set(cards)
+	v.page.Set(pageLibrary)
+	tt.Frame()
+	tt.Advance(time.Second)
+	before := len(apptest.Revealed())
+	click(t, tt, v.tr(keyLibraryDownloaded)())
+	if got := apptest.Revealed(); len(got) != before+singleItem || got[before] != path || v.inspecting.Peek().id != unsetID {
+		t.Fatal(got, path, v.inspecting.Peek())
+	}
+	v.inspecting.Set(appInspection{id: c.ID})
+	tt.Frame()
+	tt.Advance(time.Second)
+	menuPreview(t, tt, pageLibrary+hyphen+keyShowFile)
+	for _, key := range []string{keyLibraryDownloaded, keyAssetDownloaded} {
+		if key == keyAssetDownloaded {
+			click(t, tt, v.tr(keyReleaseAssets)())
+		}
+		before := len(apptest.Revealed())
+		click(t, tt, v.tr(key)())
+		if got := apptest.Revealed(); len(got) != before+singleItem || got[before] != path {
+			t.Fatal(key, got, path)
+		}
+	}
+}
+
 func TestCatalogConfirmDialog(t *testing.T) {
 	ctx := t.Context()
 	a, err := app.Open(ctx, t.TempDir(), true)
@@ -57,6 +123,11 @@ func TestCatalogConfirmDialog(t *testing.T) {
 	p := c.Packages[firstIndex]
 	saveMarketFixture(t, a, c)
 	queries := emptyCount
+	history := fixtureReleases
+	for n := visibleReleaseRows; n > emptyCount; n-- {
+		history += fmt.Sprintf(fixtureOlderTag, n, n)
+	}
+	history += fixtureListEnd
 	transport := releaseHTTPFunc(func(req *http.Request) (*http.Response, error) {
 		if !strings.HasSuffix(req.URL.Path, fixtureBinary) {
 			queries++
@@ -68,11 +139,11 @@ func TestCatalogConfirmDialog(t *testing.T) {
 		case fixtureLatest:
 			body = fixtureLiveRelease
 		case fixtureLiveAssets:
-			body = fixtureLiveFiles
+			body = strings.TrimSuffix(fixtureLiveFiles, fixtureListEnd) + fixtureMacAsset
 		case fixtureSingle:
 			body = fixtureTag
 		case fixtureHistory:
-			body = fixtureReleases
+			body = history
 		case fixtureAssets:
 			body = fixtureFiles
 		default:
@@ -94,6 +165,10 @@ func TestCatalogConfirmDialog(t *testing.T) {
 	tt.Resize(testDIP1440, testDIP900)
 	v.page.Set(pageSettings)
 	tt.Frame()
+	target := t.TempDir()
+	prefs := v.prefs.Peek()
+	prefs.Directory = target
+	v.prefs.Set(prefs)
 	v.app = a
 	v.ctx = ctx
 	v.win = new(*mygo.Window)
@@ -108,7 +183,7 @@ func TestCatalogConfirmDialog(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	hit := func(key string) { click(t, tt, v.tr(key)()); tt.Frame() }
+	hit := func(key string) { t.Helper(); click(t, tt, v.tr(key)()); tt.Frame() }
 	view, err := a.MarketView(ctx, app.MarketCached)
 	if err != nil {
 		t.Fatal(err)
@@ -167,10 +242,14 @@ func TestCatalogConfirmDialog(t *testing.T) {
 	if lease == nil || lease.image.Peek() == nil || !tt.HasExactText(testGo) || !tt.HasExactText(starCount(&stars)) || len(art.paths) != emptyCount {
 		t.Fatal(tt.Texts(), art.paths)
 	}
+	detail := v.market.item.Peek()
+	hit(keyReleaseAssets)
+	tt.SetReduceMotion(false)
 	hit(keyMarketSave)
-	if v.market.item.Peek() != nil || v.market.flight.Peek() != nil {
-		t.Fatal(keyMarketSave)
+	if v.market.item.Peek() != detail || v.market.flight.Peek() != nil {
+		t.Fatal(keyMarketSave, v.market.item.Peek() == detail)
 	}
+	tt.SetReduceMotion(true)
 	cards, err = a.Library.Cards(ctx, v.prefs.Peek().Library)
 	if err != nil || len(cards) != singleItem {
 		t.Fatal(cards, err)
@@ -180,16 +259,20 @@ func TestCatalogConfirmDialog(t *testing.T) {
 	}
 	v.cards.Set(cards)
 	tt.Frame()
-	hit(keyMarketDownload)
-	if q := v.market.quick.Peek(); q == nil || q.release.Peek() == nil || queries != emptyCount {
-		t.Fatal(tt.Texts(), queries)
+	if v.market.item.Peek() != detail || !tt.HasExactText(v.tr(keyMarketUnsave)()) || !tt.HasExactText(fixtureBinary) {
+		t.Fatal(tt.Texts())
 	}
-	target := t.TempDir()
-	apptest.AnswerOpen([]string{target})
-	hit(keyTaskChangeDir)
-	hit(keyDownload)
+	hit(keyMarketBack)
+	direct := marketDeviceTarget(catalog.Windows, catalog.X64)
+	hit(keyMarketDownload)
+	if !direct {
+		if q := v.market.quick.Peek(); q == nil || q.release.Peek() == nil || queries != emptyCount {
+			t.Fatal(tt.Texts(), queries)
+		}
+		hit(keyDownload)
+	}
 	tasks := a.Downloads.Tasks()
-	if v.page.Peek() != pageMarket || v.market.quick.Peek() == nil || len(v.tasks.Peek()) != singleItem {
+	if v.page.Peek() != pageMarket || (v.market.quick.Peek() == nil) != direct || len(v.tasks.Peek()) != singleItem {
 		t.Fatal(v.page.Peek(), v.tasks.Peek())
 	}
 	if queries != emptyCount || len(tasks) != singleItem || tasks[firstIndex].State != downloader.StateCompleted || tasks[firstIndex].Path != filepath.Join(target, fixtureBinary) {
@@ -197,16 +280,224 @@ func TestCatalogConfirmDialog(t *testing.T) {
 	}
 	v.refreshTasks(false)
 	tt.Frame()
-	if !tt.HasText(v.tr(keyOpenDir)()) || !tt.HasText(v.tr(keyAssetDownloaded)()) {
-		t.Fatal(tt.Texts())
+	if direct {
+		if !tt.HasExactText(v.tr(keyDownloadAgain)()) {
+			t.Fatal(tt.Texts())
+		}
+		menuPreview(t, tt, pageMarket+hyphen+keyDownloadAgain)
+		// Restore the file while the window stays active. Admission is the
+		// first observer to see the valid copy again.
+		path := tasks[firstIndex].Path
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		tt.SetWindowActive(false)
+		tt.Frame()
+		tt.SetWindowActive(true)
+		tt.Frame()
+		if !tt.HasExactText(v.tr(keyMarketDownload)()) {
+			t.Fatal(tt.Texts())
+		}
+		if err := os.WriteFile(path, []byte(fixtureBytes), privateFileMode); err != nil {
+			t.Fatal(err)
+		}
+		hit(keyMarketDownload)
+		if len(a.Downloads.Tasks()) != singleItem || !tt.HasExactText(v.tr(keyDownloadAgain)()) {
+			t.Fatal(tt.Texts())
+		}
+		v.window.CloseToast(keyAlreadyQueued)
+		tt.Frame()
+		hit(keyDownloadAgain)
+		v.refreshTasks(false)
+		tt.Frame()
+		if len(a.Downloads.Tasks()) != sampleCount2 || v.market.quick.Peek() != nil || !tt.HasExactText(v.tr(keyDownloadAgain)()) {
+			t.Fatal(a.Downloads.Tasks(), tt.Texts())
+		}
+		for _, name := range []string{fixtureBinary, fixtureCopy} {
+			if data, err := os.ReadFile(filepath.Join(target, name)); err != nil || string(data) != fixtureBytes {
+				t.Fatal(name, err)
+			}
+		}
+	} else {
+		if !tt.HasText(v.tr(keyAssetDownloaded)()) || !tt.HasText(v.tr(keyOpenDir)()) {
+			t.Fatal(tt.Texts())
+		}
+		hit(keyDismiss)
 	}
-	hit(keyDismiss)
 	if err = a.Downloads.ClearCompleted(ctx); err != nil {
 		t.Fatal(err)
 	}
 	v.refreshTasks(false)
-	tt.Frame()
+	syncCards := func(want int) {
+		t.Helper()
+		cards, err := a.Library.Cards(ctx, v.prefs.Peek().Library)
+		if err != nil || len(cards) != want {
+			t.Fatal(err, cards)
+		}
+		removed, err := a.RemovedMarketDownloads(ctx, &view)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v.market.removedDownloads.Set(removed)
+		v.cards.Set(cards)
+		tt.Frame()
+	}
+	syncCards(singleItem)
+	expectedFile := fixtureBinary
+	if direct {
+		expectedFile = fixtureCopy
+	}
+	checkReveal := func(key string) {
+		t.Helper()
+		before := len(apptest.Revealed())
+		hit(key)
+		got := apptest.Revealed()
+		want := filepath.Join(target, expectedFile)
+		if len(got) != before+singleItem || got[before] != want {
+			t.Fatal(key, got, want)
+		}
+	}
+	checkReveal(keyLibraryDownloaded)
+	if direct {
+		// A different file now occupies the newest path. All three
+		// entry points must choose the same remaining copy.
+		newest := filepath.Join(target, fixtureCopy)
+		if err := os.WriteFile(newest, []byte(testB), privateFileMode); err != nil {
+			t.Fatal(err)
+		}
+		after := v.cards.Peek()[firstIndex].Last().CompletedAt.Add(-time.Hour)
+		if err := os.Chtimes(newest, after, after); err != nil {
+			t.Fatal(err)
+		}
+		expectedFile = fixtureBinary
+		tt.SetWindowActive(false)
+		tt.SetWindowActive(true)
+		checkReveal(keyLibraryDownloaded)
+		click(t, tt, p.Name)
+		checkReveal(keyLibraryDownloaded)
+		hit(keyReleaseAssets)
+		checkReveal(keyAssetDownloaded)
+		hit(keyMarketBack)
+		if err := os.WriteFile(newest, []byte(fixtureBytes), privateFileMode); err != nil {
+			t.Fatal(err)
+		}
+		expectedFile = fixtureCopy
+		tt.SetWindowActive(false)
+		tt.SetWindowActive(true)
+		compact := v.prefs.Peek()
+		compact.CompactMarket = true
+		v.prefs.Set(compact)
+		tt.Frame()
+		tag, hasTag := tt.Find(fixtureTagName)
+		language, hasLanguage := tt.Find(testGo)
+		if !hasTag || !hasLanguage || tag.Y+tag.H > language.Y || tt.HasExactText(v.tr(keyDownloadAgain)()) {
+			t.Fatal(keyGridShowCompact, tt.Texts())
+		}
+		menuPreview(t, tt, keyGridShowCompact+hyphen+keyDownloadAgain)
+		click(t, tt, fixtureTagName)
+		if v.market.item.Peek() == nil || v.market.quick.Peek() != nil || !tt.HasExactText(v.tr(keyDownloadAgain)()) || len(a.Downloads.Tasks()) != emptyCount {
+			t.Fatal(a.Downloads.Tasks(), tt.Texts())
+		}
+		hit(keyMarketBack)
+		compact.CompactMarket = false
+		v.prefs.Set(compact)
+		tt.Frame()
+	}
+	menuPreview(t, tt, pageMarket+hyphen+keyShowFile)
 	click(t, tt, p.Name)
+	checkReveal(keyLibraryDownloaded)
+	menuPreview(t, tt, keyAppDetails+hyphen+keyShowFile)
+	hit(keyReleaseAssets)
+	checkDownloaded := func() {
+		t.Helper()
+		if !tt.HasExactText(v.tr(keyAssetDownloaded)()) || !tt.HasExactText(v.tr(keyOpenDir)()) || tt.HasExactText(v.tr(keyDownload)()) {
+			t.Fatal(tt.Texts())
+		}
+	}
+	checkDownloaded()
+	checkReveal(keyAssetDownloaded)
+	if direct {
+		// Clearing the task list left two history records. A third attempt
+		// must keep the newest usable copy accessible alongside retry.
+		failed := tasks[firstIndex]
+		failed.ID, failed.State, failed.Path = testC, downloader.StateFailed, filepath.Join(target, testNewZip)
+		v.tasks.Set([]downloader.Task{failed})
+		tt.Frame()
+		if !tt.HasExactText(v.tr(keyAssetDownloaded)()) || !tt.HasExactText(v.tr(keyAssetRetry)()) || !tt.HasExactText(v.tr(downloader.StateFailed)()) {
+			t.Error(keyAssetRetry, tt.Texts())
+		} else {
+			checkReveal(keyAssetDownloaded)
+		}
+		menuPreview(t, tt, keyAssetDownloaded+hyphen+keyAssetRetry)
+		v.tasks.Set(nil)
+		tt.Frame()
+	}
+	hit(keyMarketUnsave)
+	syncCards(emptyCount)
+	checkDownloaded()
+	checkReveal(keyAssetDownloaded)
+	menuPreview(t, tt, fixtureUnowned)
+	if !tt.HasExactText(v.tr(keyMarketSave)()) || v.market.marketCardData(v.market.item.Peek(), nil).Last().Tag != fixtureTagName {
+		t.Fatal(tt.Texts())
+	}
+	hit(keyAppDetails)
+	if tt.HasExactText(v.tr(keyNotDownloaded)()) {
+		t.Fatal(tt.Texts())
+	}
+	if direct && !tt.HasExactText(v.tr(keyDownloadAgain)()) {
+		t.Fatal(tt.Texts())
+	}
+	hit(keyMarketBack)
+	if direct && !tt.HasExactText(v.tr(keyDownloadAgain)()) {
+		t.Fatal(tt.Texts())
+	}
+	openPicker := func() {
+		v.market.startQuick(&view.Items[firstIndex], nil, nil)
+		tt.Frame()
+	}
+	openPicker()
+	checkDownloaded()
+	hit(keyDismiss)
+	click(t, tt, p.Name)
+	hit(keyMarketSave)
+	syncCards(singleItem)
+	hit(keyReleaseAssets)
+	checkDownloaded()
+	menuPreview(t, tt, fixtureRestored)
+	if len(v.market.removedDownloads.Peek()) != emptyCount || v.cards.Peek()[firstIndex].Last().Tag != fixtureTagName {
+		t.Fatal(v.cards.Peek())
+	}
+	// Move both copies so no history entry points at an existing file.
+	if direct {
+		if err := os.Rename(filepath.Join(target, fixtureCopy), filepath.Join(t.TempDir(), fixtureCopy)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Rename(filepath.Join(target, fixtureBinary), filepath.Join(t.TempDir(), fixtureBinary)); err != nil {
+		t.Fatal(err)
+	}
+	hit(keyMarketBack)
+	click(t, tt, p.Name)
+	hit(keyReleaseAssets)
+	if !tt.HasExactText(v.tr(keyAssetMissing)()) || !tt.HasExactText(v.tr(keyDownload)()) {
+		t.Fatal(tt.Texts())
+	}
+	hit(keyAppDetails)
+	if direct {
+		hit(keyMarketBack)
+		if !tt.HasExactText(v.tr(keyMarketDownload)()) || tt.HasExactText(v.tr(keyDownloadAgain)()) {
+			t.Error(keyAssetMissing, tt.Texts())
+		}
+		menuPreview(t, tt, pageMarket+hyphen+keyAssetMissing)
+		before := len(apptest.Revealed())
+		hit(keyLibraryDownloaded)
+		if len(apptest.Revealed()) != before || !tt.HasText(v.tr(keyAssetMissing)()) {
+			t.Fatal(apptest.Revealed(), tt.Texts())
+		}
+		v.window.CloseToast(keyAssetMissing)
+		tt.Frame()
+		click(t, tt, p.Name)
+	}
 	published := func(at time.Time) string { return fmt.Sprintf(v.tr(keyMarketPublished)(), date(at)) }
 	original, err := time.Parse(time.RFC3339, c.Display[firstIndex].Release.Published)
 	if err != nil {
@@ -219,27 +510,109 @@ func TestCatalogConfirmDialog(t *testing.T) {
 	if !tt.HasExactText(v.tr(keyMarketSnapshot)()) || !tt.HasText(published(original)) {
 		t.Fatal(tt.Texts())
 	}
-	hit(keyMarketDownload)
+	if direct {
+		// A directory below an existing file must fail admission in place.
+		prefs := v.prefs.Peek()
+		prefs.Directory = filepath.Join(t.TempDir(), fixtureBinary)
+		if err := os.WriteFile(prefs.Directory, []byte(fixtureBytes), privateFileMode); err != nil {
+			t.Fatal(err)
+		}
+		v.prefs.Set(prefs)
+		hit(keyMarketDownload)
+		if v.market.quick.Peek() != nil || !tt.HasExactText(v.tr(keyFileFailed)()) || len(a.Downloads.Tasks()) != emptyCount {
+			t.Fatal(tt.Texts())
+		}
+		menuPreview(t, tt, keyFileFailed)
+		prefs.Directory = target
+		v.prefs.Set(prefs)
+		var jobs []func()
+		v.background = func(job func()) { jobs = append(jobs, job) }
+		hit(keyMarketDownload)
+		hit(keyMarketDownload)
+		tt.Advance(time.Second)
+		pending, ok := tt.AccessByRole(ui.RoleButton, v.tr(keyMarketDownload)())
+		if !ok || !pending.Busy || len(jobs) != singleItem || v.market.quick.Peek() != nil {
+			t.Fatal(pending, len(jobs), tt.Texts())
+		}
+		hit(keyReleaseAssets)
+		if row, found := tt.AccessByRole(ui.RoleButton, v.tr(keyDownload)()); found && !row.Disabled || !tt.HasExactText(v.tr(keyWaitingIo)()) {
+			t.Error(keyWaitingIo, tt.Texts())
+		}
+		menuPreview(t, tt, keyReleaseAssets+hyphen+keyWaitingIo)
+		hit(keyAppDetails)
+		v.background = v.post
+		jobs[firstIndex]()
+		v.refreshTasks(false)
+		tt.Frame()
+		tasks = v.tasks.Peek()
+		if v.market.quick.Peek() != nil || v.market.item.Peek() == nil || len(tasks) != singleItem ||
+			tasks[firstIndex].Path != filepath.Join(target, fixtureBinary) || tasks[firstIndex].State != downloader.StateCompleted ||
+			!tt.HasExactText(v.tr(keyDownloadAgain)()) {
+			t.Fatal(tt.Texts(), tasks)
+		}
+		menuPreview(t, tt, keyDownloadAgain)
+		if err := os.Rename(tasks[firstIndex].Path, filepath.Join(t.TempDir(), fixtureBinary)); err != nil {
+			t.Fatal(err)
+		}
+		if err = a.Downloads.ClearCompleted(ctx); err != nil {
+			t.Fatal(err)
+		}
+		v.refreshTasks(false)
+		tt.Frame()
+	}
+	hit(keyReleaseAssets)
+	hit(keyDownload)
 	hit(catLive)
 	if q := v.market.quick.Peek(); q == nil || !q.changed || q.selected.Len() != emptyCount || !q.release.Peek().publishedAt.Equal(latest) {
 		t.Fatal(tt.Texts())
 	}
 	hit(keyDismiss)
-	if !tt.HasExactText(v.tr(keyMarketLive)()) || !tt.HasText(published(latest)) {
+	if v.market.quick.Peek() != nil || !tt.HasExactText(v.tr(keyMarketLive)()) || !tt.HasText(published(latest)) {
 		t.Fatal(tt.Texts())
 	}
-	hit(keyMarketDownload)
+	hit(keyDownload)
 	if q := v.market.quick.Peek(); q == nil || !q.release.Peek().publishedAt.Equal(latest) {
 		t.Fatal(tt.Texts())
 	}
 	hit(keyDismiss)
 	hit(keyMarketQuery)
-	hit(keyReleaseAssets)
 	if !tt.HasExactText(v.tr(keyMarketLive)()) || !tt.HasExactText(fixtureBinary) || !tt.HasText(published(latest)) {
 		t.Fatal(tt.Texts())
 	}
-	hit(catHistory)
-	hit(keyMarketHistory)
+	beforeMenu, found := tt.Find(fixtureBinary)
+	hit(keyReleaseVersions)
+	afterMenu, visible := tt.Find(fixtureBinary)
+	if !found || !visible || beforeMenu != afterMenu || !tt.HasExactText(fixtureTagName) ||
+		tt.HasExactText(v.tr(keyReleasePrevious)()) || tt.HasExactText(v.tr(keyReleaseNext)()) {
+		t.Fatal(beforeMenu, afterMenu, tt.Texts())
+	}
+	trailingCheck(t, tt, ui.RoleButton, fixtureCurrentTag)
+	menuPreview(t, tt, keyMarketPast)
+	tt.KeyPress(noModifiers, ui.KeyEscape)
+	tt.Resize(testDIP820, testDIP600)
+	tt.Frame()
+	hit(keyReleaseVersions)
+	trigger, found := tt.AccessByRole(ui.RoleButton, v.tr(keyReleaseVersions)())
+	option, visible := tt.AccessByRole(ui.RoleButton, fixtureTagName)
+	if !found || !visible || option.Bounds.X < trigger.Bounds.X || option.Bounds.X > trigger.Bounds.X+testDIP16 {
+		t.Fatal(trigger.Bounds, option.Bounds)
+	}
+	menuPreview(t, tt, fixtureMenuNarrow)
+	click(t, tt, fixtureTagName)
+	tt.Frame()
+	if !tt.Checked(v.tr(keyReleaseAssets)()) {
+		t.Fatal(tt.Texts())
+	}
+	tt.Resize(testDIP1440, testDIP900)
+	tt.Frame()
+	hit(keyReleaseVersions)
+	click(t, tt, fixtureCurrentTag)
+	tt.Frame()
+	if !tt.HasExactText(v.tr(keyMarketLive)()) || tt.HasExactText(v.tr(keyMarketLatest)()) || tt.HasExactText(fixtureMacName) || !tt.HasExactText(fixtureBinary) || tt.HasExactText(v.tr(keyAssetMissing)()) {
+		t.Fatal(tt.Texts())
+	}
+	menuPreview(t, tt, fixtureFilter)
+	hit(keyReleaseVersions)
 	click(t, tt, fixtureTagName)
 	tt.Frame()
 	if !tt.HasExactText(v.tr(keyMarketLatest)()) || !tt.HasText(published(original)) {
@@ -288,7 +661,34 @@ func TestCatalogConfirmDialog(t *testing.T) {
 	if !tt.HasExactText(v.tr(keyMarketPublishedTime)()) || !tt.HasExactText(latest.Local().Format(monthTimeLayout)) {
 		t.Fatal(tt.Texts())
 	}
-	hit(keyMarketDownload)
+	if direct {
+		// Simulate a newly mounted card with an older catalog snapshot
+		// than the official release already present in the local cache.
+		v.market.rememberRelease(&view.Items[firstIndex], nil)
+		tt.Frame()
+		if !tt.HasExactText(fixtureTagName) {
+			t.Fatal(tt.Texts())
+		}
+		hit(keyMarketDownload)
+		if !tt.HasExactText(fixtureCurrentTag) || !tt.HasText(v.tr(keyMarketChanged)()) || len(a.Downloads.Tasks()) != emptyCount || v.market.quick.Peek() != nil {
+			t.Fatal(fixtureCurrentTag, tt.Texts())
+		}
+		menuPreview(t, tt, keyMarketChanged+hyphen+pageMarket)
+		hit(keyMarketDownload)
+		tasks = a.Downloads.Tasks()
+		if len(tasks) != singleItem || tasks[firstIndex].Resource.Tag != fixtureCurrentTag || tasks[firstIndex].State != downloader.StateCompleted {
+			t.Fatal(tasks, tt.Texts())
+		}
+		if err := os.Remove(tasks[firstIndex].Path); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Downloads.ClearCompleted(ctx); err != nil {
+			t.Fatal(err)
+		}
+		v.refreshTasks(false)
+		tt.Frame()
+	}
+	openPicker()
 	if !tt.HasExactText(v.tr(keyDownload)()) || tt.HasText(v.tr(catInvalid)()) {
 		t.Fatal(tt.Texts())
 	}

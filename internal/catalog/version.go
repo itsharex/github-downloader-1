@@ -79,7 +79,7 @@ func checkVersion(b []byte) error {
 		if e != nil || n <= zero {
 			return ErrInvalid
 		}
-		if n != int64(want) {
+		if n != int64(want) && !(name == schemaKey && n == LegacySchemaVersion) {
 			return ErrVersion
 		}
 	}

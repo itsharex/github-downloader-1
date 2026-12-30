@@ -158,6 +158,9 @@ func collectWithTransport(ctx context.Context, input, previousPath, output strin
 	}
 	for _, p := range c.Packages {
 		if a, ok := updates[p.ID]; ok && a.Matches(p, displays[p.ID]) {
+			if displays[p.ID].Stats != nil {
+				a.Stars, a.Language = nil, empty
+			}
 			pack.Apps = append(pack.Apps, a)
 		}
 	}
@@ -224,7 +227,11 @@ func collectWithTransport(ctx context.Context, input, previousPath, output strin
 		}
 		repo := p.Repository.Owner + repoSeparator + p.Repository.Name
 		attempts++
-		data, svg, err := library.CollectIcon(collect, net, repo, paths[strings.ToLower(repo)], updates[p.ID].Language)
+		language := updates[p.ID].Language
+		if stats := displays[p.ID].Stats; stats != nil {
+			language = stats.Language
+		}
+		data, svg, err := library.CollectIcon(collect, net, repo, paths[strings.ToLower(repo)], language)
 		if collect.Err() != nil || errors.Is(err, network.ErrBudget) {
 			break
 		}

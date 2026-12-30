@@ -26,6 +26,9 @@ func taskReason(err error) string {
 	if reason := network.TLSReason(err); reason != emptyString {
 		return string(reason)
 	}
+	if reason := network.AddressReason(err); reason != emptyString {
+		return reason
+	}
 	var transport net.Error
 	var path *os.PathError
 	switch {

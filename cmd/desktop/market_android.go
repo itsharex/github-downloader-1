@@ -38,6 +38,24 @@ type project struct {
 	stars             *int64
 	choice            *app.CatalogChoice
 	icon              ui.ImageSource
+	marketSignals
+}
+
+func (pr project) image() ui.ImageSource {
+	if pr.art != nil {
+		return pr.art.Get()
+	}
+	if pr.icon != nil {
+		return pr.icon
+	}
+	return icons.Must(gitIcon)
+}
+
+func (pr project) starCount() *int64 {
+	if pr.stats != nil {
+		return pr.stats.Get().Stars
+	}
+	return pr.stars
 }
 
 type marketEntry struct {
@@ -53,7 +71,16 @@ func (e *marketEntry) matches(query string, platform catalog.Platform) bool {
 	if item.Package.Name != e.project.name {
 		item.Package.Name += space + e.project.name
 	}
-	return item.Matches(query, emptyString, platform)
+	if item.Matches(query, emptyString, platform) {
+		return true
+	}
+	if e.project.stats == nil || !item.Matches(emptyString, emptyString, platform) {
+		return false
+	}
+	needle := strings.ToLower(strings.TrimSpace(query))
+	return slices.ContainsFunc(e.project.stats.Get().Topics, func(topic string) bool {
+		return strings.Contains(strings.ToLower(topic), needle)
+	})
 }
 
 func (e *marketEntry) published() string {
@@ -64,8 +91,9 @@ func (e *marketEntry) published() string {
 }
 
 type marketList struct {
-	categories []marketCategory
-	entries    []*marketEntry
+	artworkRevocations uint64
+	categories         []marketCategory
+	entries            []*marketEntry
 }
 
 func marketIcon(icon catalog.ProjectIcon) ui.ImageSource {
@@ -83,7 +111,7 @@ func marketIcon(icon catalog.ProjectIcon) ui.ImageSource {
 }
 
 func mobileList(ctx context.Context, v app.CatalogView) *marketList {
-	list := &marketList{}
+	list := &marketList{artworkRevocations: v.ArtworkRevocations}
 	names := make(map[string]string, len(v.Source.Categories))
 	for _, category := range v.Source.Categories {
 		class, known := v.MarketClass(category)
@@ -98,12 +126,88 @@ func mobileList(ctx context.Context, v app.CatalogView) *marketList {
 		repo := pkg.Repository
 		id := repo.NumericID()
 		c := app.CatalogChoice{SourceID: v.Binding.ID, Snapshot: v.Binding.Hash, Commit: v.Binding.Commit, PackageID: pkg.ID, Hash: pkg.Hash()}
-		entry := &marketEntry{listed: v.Listed[pkg.ID], item: item, project: project{query: github.Query{Owner: repo.Owner, Repo: repo.Name}, id: id, name: projectLabel(repo.Owner+sep+repo.Name, pkg.Name), description: pkg.Description, stars: item.Market.Stars, choice: &c, icon: marketIcon(v.Icons[id])}}
+		entry := &marketEntry{listed: v.Listed[pkg.ID], item: item, project: project{query: github.Query{Owner: repo.Owner, Repo: repo.Name}, id: id, name: projectLabel(repo.Owner+sep+repo.Name, pkg.Name), description: pkg.Description, choice: &c,
+			marketSignals: marketSignals{art: ui.NewSignal[ui.ImageSource](icons.Must(iconMarket)), stats: ui.NewSignalFunc(item.Stats().WithLibrary(v.Repositories[id].Metadata), nil)}}}
 		entry.project.category = names[pkg.Category]
 		entry.apkCount = item.AndroidAPKCount()
 		list.entries = append(list.entries, entry)
 	}
 	return list
+}
+
+// A mounted card and an open detail share the same image signal. Keep the
+// picker and expanded batches in place while the background pack arrives.
+func (p *phone) setMarketList(list *marketList, view *app.CatalogView) {
+	if p.cancelArtwork != nil {
+		p.cancelArtwork()
+	}
+	revoked := p.catalog.Peek().artworkRevocations != list.artworkRevocations
+	previous := make(map[int64]marketSignals, len(p.catalog.Peek().entries))
+	for _, entry := range p.catalog.Peek().entries {
+		previous[entry.project.id] = entry.project.marketSignals
+	}
+	for _, entry := range list.entries {
+		pr := &entry.project
+		if old := previous[pr.id]; old.refresh(pr.stats.Peek(), revoked, pr.art.Peek()) {
+			pr.marketSignals = old
+		}
+	}
+	p.catalog.Set(list)
+	ctx, cancel := context.WithCancel(context.Background())
+	p.cancelArtwork = cancel
+	go func() {
+		apply := func(target *marketList, v *app.CatalogView) {
+			images := make(map[int64]ui.ImageSource, len(v.Icons))
+			for id, icon := range v.Icons {
+				if ctx.Err() != nil {
+					return
+				}
+				if v != view && view.ArtworkRevocations == v.ArtworkRevocations && view.Icons[id] == icon {
+					continue
+				}
+				images[id] = marketIcon(icon)
+			}
+			mygo.RunOnMain(func() {
+				if ctx.Err() != nil || p.catalog.Peek() != target {
+					return
+				}
+				for _, entry := range target.entries {
+					pr := entry.project
+					if src := images[pr.id]; src != nil {
+						pr.art.Set(src)
+					} else if v.Icons[pr.id].Data == emptyString && v != view {
+						pr.art.Set(icons.Must(iconMarket))
+					}
+				}
+			})
+		}
+		if len(view.Icons) > first {
+			apply(list, view)
+		}
+		if next := p.app.AwaitMarketArtwork(ctx, view); next != nil {
+			// An attachment conflict can invalidate an APK advertised by the
+			// catalog. Publish the verified records before rasterizing images.
+			updated := &marketList{artworkRevocations: next.ArtworkRevocations, categories: list.categories, entries: make([]*marketEntry, len(list.entries))}
+			for j, entry := range list.entries {
+				e := *entry
+				e.item = next.Items[j]
+				e.apkCount = e.item.AndroidAPKCount()
+				updated.entries[j] = &e
+			}
+			mygo.RunOnMain(func() {
+				if ctx.Err() != nil || p.catalog.Peek() != list {
+					return
+				}
+				revoked := updated.artworkRevocations != list.artworkRevocations
+				for _, entry := range updated.entries {
+					pr := entry.project
+					pr.refresh(entry.item.Stats().WithLibrary(next.Repositories[pr.id].Metadata), revoked, icons.Must(iconMarket))
+				}
+				p.catalog.Set(updated)
+			})
+			apply(updated, next)
+		}
+	}()
 }
 
 func (p *phone) retryNotice(key string, until time.Time) string {
@@ -112,15 +216,8 @@ func (p *phone) retryNotice(key string, until time.Time) string {
 }
 
 func (p *phone) loadMarket(mode app.MarketLoad) {
-	// The built-in catalog always uses the anonymous public API, even when
-	// release requests are signed in. Keep the current list and scroll position.
-	if mode == app.MarketRefresh && len(p.catalog.Get().entries) > first {
-		if until := p.app.Network.CoreAPIRetryAt(first); until.After(time.Now()) {
-			p.marketRefreshing.Set(false)
-			p.actionError(p.retryNotice(labelRefreshWait, until))
-			return
-		}
-	}
+	// The official Web and Raw routes have separate budgets. Let the shared
+	// network layer enforce each route's cooldown when it is actually used.
 	if p.cancelMarket != nil {
 		p.cancelMarket()
 	}
@@ -132,7 +229,7 @@ func (p *phone) loadMarket(mode app.MarketLoad) {
 		if _, err := fs.Stat(androidMarket, app.MarketSeedFile); errors.Is(err, fs.ErrNotExist) && mode == app.MarketStart {
 			mode = app.MarketCached
 		}
-		v, err := p.app.MarketView(ctx, mode)
+		v, err := p.app.MarketList(ctx, mode)
 		list := mobileList(ctx, v)
 		mygo.RunOnMain(func() {
 			if ctx.Err() != nil {
@@ -141,13 +238,14 @@ func (p *phone) loadMarket(mode app.MarketLoad) {
 			p.loading.Set(false)
 			p.marketRefreshing.Set(false)
 			if err != nil && mode == app.MarketRefresh {
-				// A failed sync may still return a partial or older snapshot.
-				// Keep the displayed list and its expanded batches intact.
-
 				message := p.failureMessage(err, labelRefreshFail)
 				if len(list.entries) > first && !v.Binding.Success.IsZero() && v.Binding.Enabled {
-					if len(p.catalog.Get().entries) == first {
-						p.catalog.Set(list)
+					var current *app.CatalogChoice
+					if entries := p.catalog.Peek().entries; len(entries) > first {
+						current = entries[first].project.choice
+					}
+					if canApplyCachedMarket(current, &v, err) {
+						p.setMarketList(list, &v)
 					}
 					message = fmt.Sprintf(p.tr(labelMarketCached), v.Binding.Success.Local().Format(checkFormat))
 				}
@@ -165,7 +263,7 @@ func (p *phone) loadMarket(mode app.MarketLoad) {
 				p.actionError(p.failureMessage(err, labelNoCatalog))
 			}
 			if len(list.entries) > first || err == nil {
-				p.catalog.Set(list)
+				p.setMarketList(list, &v)
 			}
 		})
 		changed := false
@@ -354,11 +452,7 @@ func (p *phone) marketSort(added *ui.Signal[bool], count func() int, reset func(
 }
 
 func marketLogo(pr project) {
-	src := pr.icon
-	if src == nil {
-		src = icons.Must(gitIcon)
-	}
-	ui.Image(func() ui.ImageSource { return src }).Style(s.Width(marketLogoSide), s.Height(marketLogoSide), s.Shrink(first), s.Radius(gap))
+	ui.Image(pr.image).Style(s.Width(marketLogoSide), s.Height(marketLogoSide), s.Shrink(first), s.Radius(gap))
 }
 
 func (p *phone) marketCard(e *marketEntry) {
