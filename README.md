@@ -94,7 +94,7 @@ GitTrove 是一款适用于 Windows 和 macOS 的免费开源桌面应用。粘�
 - **快速查找**　可按项目名、仓库路径或中文分类名的全拼、首字母搜索。窄窗口可从搜索框左侧切换分类。
 - **跟踪更新**　选择「有新版本」对比最近下载版本和最新发行版。自动排序时可将常用项目置顶，自定义排序时按拖动顺序排列。可暂停单个项目的检查。默认跟踪稳定版，可在「应用设置 → 下载与应用」中加入预发布版。
 
-### 备份与恢复（桌面端开发版）
+### 备份与恢复
 
 在「应用设置 → 数据与日志 → 备份与恢复」可直接导出或导入 `.gtbak` 文件。换电脑时也可以在两台电脑上配置同一个 HTTPS WebDAV 目录，在「备份记录」中选择原设备的快照。自动备份默认关闭。
 
@@ -154,12 +154,12 @@ GitTrove 是一款适用于 Windows 和 macOS 的免费开源桌面应用。粘�
 
 | 平台 | 版本 | 下载 |
 | --- | --- | --- |
-| Windows x64 | EXE 安装版（推荐） | [下载 EXE](https://github.com/lifei6671/github-downloader/releases/download/v0.4.1/github-downloader-setup-0.4.1-amd64.exe) |
-| Windows x64 | ZIP 免安装版 | [下载 ZIP](https://github.com/lifei6671/github-downloader/releases/download/v0.4.1/github-downloader-0.4.1-windows-amd64.zip) |
-| macOS | Universal DMG（Apple Silicon / Intel） | [下载 DMG](https://github.com/lifei6671/github-downloader/releases/download/v0.4.1/github-downloader-0.4.1.dmg) |
+| Windows x64 | EXE 安装版（推荐） | [下载 EXE](https://github.com/lifei6671/github-downloader/releases/download/v0.7.0/github-downloader-setup-0.7.0-amd64.exe) |
+| Windows x64 | ZIP 免安装版 | [下载 ZIP](https://github.com/lifei6671/github-downloader/releases/download/v0.7.0/github-downloader-0.7.0-windows-amd64.zip) |
+| macOS | Universal DMG（Apple Silicon / Intel） | [下载 DMG](https://github.com/lifei6671/github-downloader/releases/download/v0.7.0/github-downloader-0.7.0.dmg) |
 | Windows / macOS | 独立命令行工具 | [查看 CLI 下载](https://github.com/lifei6671/github-downloader/releases/latest) |
 
-表中的直链对应 v0.4.1。其他版本及文件校验清单 `SHA256SUMS` 请在发行页面获取。macOS 构建目标为 13.0 及以上，已在 Apple Silicon 上运行验证，Intel 实机及较低版本系统的兼容性仍待验证。
+表中的直链对应 v0.7.0。其他版本及文件校验清单 `SHA256SUMS` 请在发行页面获取。macOS 构建目标为 13.0 及以上，已在 Apple Silicon 上运行验证，Intel 实机及较低版本系统的兼容性仍待验证。
 
 ## 安装与首次打开
 
@@ -167,7 +167,7 @@ GitTrove 是一款适用于 Windows 和 macOS 的免费开源桌面应用。粘�
 
 运行 EXE 安装程序，或完整解压 ZIP 到可写目录，启动其中的 `GitHub Downloader.exe`。GitTrove 保留旧版文件名，以便原地更新。免安装版请保留解压目录内的资源文件。
 
-**Windows 便携模式（当前开发版）**
+**Windows 便携模式**
 
 完全退出 GitTrove，在 `GitHub Downloader.exe` 旁新建 `data` 文件夹，再启动程序。设置、应用库、下载记录、应用缓存和日志会保存在这个文件夹里。退出后将它改名或移走，下次启动就会使用原来的用户配置。
 
