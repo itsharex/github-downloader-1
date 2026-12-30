@@ -145,11 +145,18 @@ func TestExactProjectResult(t *testing.T) {
 				badge, ok := tt.Find(v.releaseKind(r))
 				trigger, visible := tt.AccessByRole(ui.RoleButton, v.tr(keyReleaseVersions)())
 				link, linked := tt.AccessByRole(ui.RoleButton, v.tr(keyReleaseGithub)())
-				if !found || !ok || !visible || !linked || path.W < testDIP100 || trigger.Bounds.Empty() || badge.X+badge.W > link.Bounds.X {
+				// The link and release badge share the reserved heading width.
+				// A wider localized badge consumes some of the link's space.
+				minPath := min(float32(testDIP100), dip192-testDIP4-testDIP8-badge.W)
+				if !found || !ok || !visible || !linked || path.W+testDIP0p5 < max(testDIP96, minPath) ||
+					path.X+path.W > badge.X || trigger.Bounds.Empty() || badge.X+badge.W > link.Bounds.X {
 					t.Fatal(path, badge, trigger.Bounds, link.Bounds)
 				}
 				// Only the narrow English header stacks the version selector.
 				below := trigger.Bounds.Y >= link.Bounds.Y+link.Bounds.H
+				if !below && (badge.X+badge.W > trigger.Bounds.X || trigger.Bounds.X+trigger.Bounds.W > link.Bounds.X) {
+					t.Fatal(badge, trigger.Bounds, link.Bounds)
+				}
 				if below != (lang == languageEnglish && width == testDIP820) {
 					t.Error(lang, width, trigger.Bounds, link.Bounds)
 				}

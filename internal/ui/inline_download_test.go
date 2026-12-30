@@ -997,14 +997,17 @@ func TestMarketCardRecommendedDownload(t *testing.T) {
 		tt.Frame()
 		tt.Advance(buttonTiming.Duration)
 		pressed, ok := tt.AccessByRole(ui.RoleButton, label)
-		if !ok || pressed.Bounds.W >= button.Bounds.W {
+		// The standard file picker is a plain action. The recommended
+		// download and the compact version button have a press scale.
+		direct := marketDeviceTarget(catalog.Windows, catalog.X64)
+		if !ok || pressed.Disabled || pressed.Bounds.Empty() || (direct || compact) && pressed.Bounds.W >= button.Bounds.W {
 			t.Fatal(button.Bounds, pressed.Bounds)
 		}
 		tt.Release(button.Bounds.Center())
 		tt.Frame()
 		tt.Advance(time.Second)
-		if !marketDeviceTarget(catalog.Windows, catalog.X64) {
-			if v.market.quick.Peek() == nil {
+		if !direct {
+			if v.market.quick.Peek() == nil || len(started) != emptyCount || len(a.Downloads.Tasks()) != emptyCount {
 				t.Fatal(tt.Texts())
 			}
 			continue

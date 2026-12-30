@@ -759,8 +759,15 @@ func TestCardCategoryUsesRemainingWidth(t *testing.T) {
 	menuPreview(t, tt, t.Name())
 	label, ok := tt.Find(screenshotCategory)
 	lang, found := tt.Find(sampleTypeScript)
-	if !ok || !found || label.W < testDIP60 || label.X < lang.X+lang.W {
+	// A full five-character label can be a fraction of a DIP narrower on macOS.
+	if !ok || !found || label.W+testDIP0p5 < testDIP60 || label.X < lang.X+lang.W {
 		t.Fatal(label, lang)
+	}
+	before := strings.Count(strings.Join(tt.Texts(), lineBreak), screenshotCategory)
+	tt.MoveTo(label.Center())
+	tt.Advance(time.Second)
+	if after := strings.Count(strings.Join(tt.Texts(), lineBreak), screenshotCategory); after > before {
+		t.Fatal(screenshotCategory, label)
 	}
 }
 
