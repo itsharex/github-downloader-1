@@ -4,7 +4,7 @@
 
 **本地已完成阶段 1～5、5A 和 D6-32。** [验收记录与复现方法](d6/README.md)包含 Windows 预览、两仓联调和未验证项。[分类回放](d6/classification.md)中 24/34 款自动给类（70.6%），24/24 主类一致，另有 7 款仅建议、3 款无建议。含建议覆盖率 91.2%，尚未做独立盲审。软件源在同级独立工作树 `github-downloader-registry-d6`，原工作区保留。[阶段 6 验收记录](d6/stage6.md)包含 [v0.4.6 正式发布](https://github.com/lifei6671/github-downloader/releases/tag/v0.4.6)、软件源锁升级和回放证据。上线双 report 后，[真实手动试跑 #13](https://github.com/lifei6671/github-downloader-registry/actions/runs/50636034035)通过，未投稿。首轮定时运行前，软件源已迁移 34 款应用并启用智能分类，质量评分仍为 report。[定时运行 #17](https://github.com/lifei6671/github-downloader-registry/actions/runs/50737562500) 扫描不完整，未生成对照报告或草稿 PR。D6-33 未通过，有效观察日 0。附录 A 仍待逐项核对。
 
-**正式启用条件。** 新分类器和质量排序先分别出报告，取得独立证据并获准后，才改变机器人创建的草稿 PR。人工审核和合并始终保留。
+**正式启用条件。** 新分类器和质量排序先分别出报告，取得独立证据并获准后，才改变机器人创建的草稿 PR。人工审核和合并始终保留。自动发现先执行 [D4 的 500 Star 门槛](2026-12-18-package-distribution-d4-plan.md)，低于门槛的样本仅用于离线对照。
 
 | 设计依据 | 本计划如何使用 |
 | --- | --- |
