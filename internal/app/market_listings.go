@@ -16,13 +16,13 @@ import (
 )
 
 const (
-	marketListingDatesKey   = "market/listed_at"
-	marketListingsEvent     = "market_listings"
-	listingBaselineRevision = 101
-	listingBaselineUpdated  = "2026-12-29T00:34:25Z"
-	listingBaselineHash     = "58e144a233a0651c90453e32d08faf4eeccc17c8db76b2400f8e7eb1458c11d7"
-	listingFetchTimeout     = 12 * time.Second
-	listingSaveReserve      = 2 * time.Second
+	marketListingDatesKey     = "market/listed_at"
+	marketListingsEvent       = "market_listings"
+	listingBaselineRevision   = 101
+	listingBaselineUpdated    = "2026-12-29T00:34:25Z"
+	listingBaselineHash       = "58e144a233a0651c90453e32d08faf4eeccc17c8db76b2400f8e7eb1458c11d7"
+	marketMetadataTimeout     = 12 * time.Second
+	marketMetadataSaveReserve = 2 * time.Second
 )
 
 // Replayed from the official catalog branch through b08b672. This also
@@ -85,17 +85,11 @@ func (a *App) fetchMarketListings(ctx context.Context, reader github.CatalogRead
 	if !slices.ContainsFunc(c.Packages, func(pkg catalog.Package) bool { return known[pkg.ID] == emptyCount }) {
 		return nil
 	}
-	// Raw and Contents share one optional budget. Leave the parent context
-	// alive for committing the verified catalog even if both transports stall.
-	budget := listingFetchTimeout
-	if deadline, ok := ctx.Deadline(); ok {
-		budget = min(budget, time.Until(deadline)-listingSaveReserve)
-	}
-	if budget <= emptyCount {
+	ctx, cancel := marketMetadataContext(ctx)
+	defer cancel()
+	if ctx.Err() != nil {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, budget)
-	defer cancel()
 	raw, err := reader.MarketListings(ctx, s.Commit)
 	if err == nil && raw != nil {
 		var dates map[string]int64
@@ -108,6 +102,15 @@ func (a *App) fetchMarketListings(ctx context.Context, reader github.CatalogRead
 		a.RecordEvent(marketListingsEvent, err)
 	}
 	return nil
+}
+
+// Reserve time to commit the verified catalog even if optional Raw metadata stalls.
+func marketMetadataContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	budget := marketMetadataTimeout
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = min(budget, time.Until(deadline)-marketMetadataSaveReserve)
+	}
+	return context.WithTimeout(ctx, budget)
 }
 
 // Called under catalog.mu only after the corresponding catalog write succeeds.

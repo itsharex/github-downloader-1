@@ -23,11 +23,10 @@ import (
 )
 
 const (
-	sampleIconsTail        = "/contents/icons.json"
 	sampleIconIndex        = "/contents/icons-index.json"
-	marketRefQuery         = "ref="
-	marketAccept           = "Accept"
-	marketRequests         = sourceRequests + singleItem + singleItem
+	marketListRequests     = marketIdentityAttempts + singleItem
+	marketRequests         = marketListRequests + singleItem
+	marketTimeoutAttempts  = 2
 	marketIdentityAttempts = 2
 )
 
@@ -83,7 +82,7 @@ func TestMarketMaintenanceFirstLaunch(t *testing.T) {
 	}
 	cancel()
 	<-stopped
-	if a.CatalogChanges() != singleItem || r.calls.Load() != sourceRequests {
+	if a.CatalogChanges() != singleItem || r.calls.Load() != marketListRequests {
 		t.Fatal(a.CatalogChanges(), r.calls.Load())
 	}
 	mustCatalog(t, a.refreshMarket(t.Context()))
@@ -111,7 +110,7 @@ func TestMarketStartupSharesMaintenanceBackoff(t *testing.T) {
 			t.Fatal(err)
 		}
 		view, err := a.MarketView(ctx, MarketStart)
-		if err != nil || view.Binding.ID != unsetID || calls != singleItem || a.CatalogChanges() != emptyCount {
+		if err != nil || view.Binding.ID != unsetID || calls != marketTimeoutAttempts || a.CatalogChanges() != emptyCount {
 			t.Fatal(err, view.Binding.ID, calls, a.CatalogChanges())
 		}
 		r := marketReader(t)
@@ -152,7 +151,7 @@ func TestMarketResumeSharesFirstSync(t *testing.T) {
 				t.Fatal(err)
 			}
 			view, err := a.MarketView(ctx, MarketResume)
-			if err != nil || view.Binding.ID != unsetID || calls != singleItem || !a.catalog.marketRetry.Equal(now.Add(marketFirstRetry)) {
+			if err != nil || view.Binding.ID != unsetID || calls != marketTimeoutAttempts || !a.catalog.marketRetry.Equal(now.Add(marketFirstRetry)) {
 				t.Error(err, calls, a.catalog.marketRetry)
 			}
 			continue
@@ -260,7 +259,7 @@ func TestMarketJoinedFailureHasOneReporter(t *testing.T) {
 	}
 	close(release)
 	backgroundErr, viewErr := <-maintenance, <-view
-	if backgroundErr != nil || !errors.Is(viewErr, context.DeadlineExceeded) || len(entered) != emptyCount {
+	if backgroundErr != nil || !errors.Is(viewErr, context.DeadlineExceeded) || len(entered) != marketTimeoutAttempts-singleItem {
 		t.Fatal(backgroundErr, viewErr, len(entered))
 	}
 }
@@ -488,11 +487,24 @@ func TestMarketStartupWithDailySchedule(t *testing.T) {
 	}
 }
 
-const marketIndexOnly = `{"version":1,"catalog_id":"` + store.MarketCatalog + `","snapshot_hash":"%s"}`
+const (
+	marketIndexOnly     = `{"version":1,"catalog_id":"` + store.MarketCatalog + `","snapshot_hash":"%s"}`
+	marketTestBudgetKey = "network_request_budget"
+	marketTestCore      = "core"
+	marketBranchPage    = `<meta name="octolytics-dimension-repository_id" content="%d">
+	<meta name="octolytics-dimension-user_id" content="%d">
+	<meta name="octolytics-dimension-repository_nwo" content="%s">
+	<meta name="octolytics-dimension-repository_public" content="true">
+	<script data-target="react-app.embeddedData">{"payload":{"codeViewTreeRoute":{"refInfo":{"name":"catalog","refType":"branch","currentOid":"%s"}}}}</script>`
+)
 
 type marketSnapshotReader struct {
 	github.HTTPDoer
 	indexCommit, hash string
+}
+
+func (*marketSnapshotReader) CatalogIndex(context.Context, string) ([]byte, error) {
+	return nil, nil
 }
 
 func (r *marketSnapshotReader) Index(_ context.Context, commit string) ([]byte, error) {
@@ -508,6 +520,86 @@ func (*marketSnapshotReader) IconPart(context.Context, string, int, string) ([]b
 	return nil, github.ErrCatalog
 }
 
+func TestMarketManualRefreshDuringAPICooldown(t *testing.T) {
+	ctx, dir := t.Context(), t.TempDir()
+	a, err := Open(ctx, dir, true)
+	mustCatalog(t, err)
+	a.catalog.reader = marketReader(t)
+	old, err := a.MarketView(ctx, MarketStart)
+	mustCatalog(t, err)
+	// Reproduce an older build's source-wide cooldown and persisted anonymous quota.
+	s := old.Binding
+	s.Retry = time.Now().Add(time.Hour).Truncate(time.Second)
+	s.Due = s.Success
+	s.Reason = network.ErrBudget.Error()
+	mustCatalog(t, a.Store.CheckCatalog(ctx, s))
+	budget := map[string]map[int64]network.Quota{marketTestCore: {unsetID: {Reset: s.Retry}}}
+	mustCatalog(t, a.Store.Put(ctx, marketTestBudgetKey, budget))
+	mustCatalog(t, a.Close())
+
+	a, err = Open(ctx, dir, true)
+	mustCatalog(t, err)
+	defer a.Close()
+	commit := strings.Repeat(nextHashChar, shaLength)
+	page := fmt.Sprintf(marketBranchPage, s.RepoID, s.OwnerID, s.Name, commit)
+	web, api := emptyCount, emptyCount
+	r := &marketSnapshotReader{hash: s.Hash, HTTPDoer: fakeAPI(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host == githubHost {
+			web++
+			return submissionResponse(page), nil
+		}
+		api++
+		return nil, github.ErrCatalog
+	})}
+	a.catalog.reader = r
+	mustCatalog(t, a.RefreshCatalog(ctx, false, s.ID))
+	if web != emptyCount || api != emptyCount {
+		t.Fatal(web, api)
+	}
+	mustCatalog(t, a.RefreshCatalog(ctx, true, s.ID))
+	current, err := a.Store.CatalogSource(ctx, s.ID)
+	mustCatalog(t, err)
+	if current.Commit != commit || r.indexCommit != commit || web != marketIdentityAttempts || api != emptyCount ||
+		!current.Retry.IsZero() || !a.Network.CoreAPIRetryAt(unsetID).Equal(s.Retry) {
+		t.Fatal(current.Commit, r.indexCommit, web, api, current.Retry)
+	}
+}
+
+func TestMarketMissingWebIdentityPreservesSnapshot(t *testing.T) {
+	ctx := t.Context()
+	a, err := Open(ctx, t.TempDir(), true)
+	mustCatalog(t, err)
+	defer a.Close()
+	a.catalog.reader = marketReader(t)
+	old, err := a.MarketView(ctx, MarketStart)
+	mustCatalog(t, err)
+	s := old.Binding
+	page := fmt.Sprintf(marketBranchPage, s.RepoID, s.OwnerID, s.Name, s.Commit)
+	web, api := emptyCount, emptyCount
+	a.catalog.reader = &marketSnapshotReader{HTTPDoer: fakeAPI(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host == githubHost {
+			web++
+			if web <= marketIdentityAttempts {
+				return submissionResponse(emptyString), nil
+			}
+			return submissionResponse(page), nil
+		}
+		api++
+		return nil, github.ErrCatalog
+	})}
+	err = a.RefreshCatalog(ctx, true, s.ID)
+	limited, readErr := a.Store.CatalogSource(ctx, s.ID)
+	mustCatalog(t, readErr)
+	if err == nil || api != emptyCount || !limited.Retry.IsZero() ||
+		limited.Commit != s.Commit || !limited.Success.Equal(s.Success) || limited.Hash != s.Hash {
+		t.Fatal(err, limited.Due, limited.Commit)
+	}
+	mustCatalog(t, a.RefreshCatalog(ctx, true, s.ID))
+	if web != marketIdentityAttempts+singleItem || api != emptyCount {
+		t.Fatal(web, api)
+	}
+}
+
 func TestMarketArtworkOnlyCommitReusesList(t *testing.T) {
 	ctx := t.Context()
 	a, err := Open(ctx, t.TempDir(), true)
@@ -519,10 +611,7 @@ func TestMarketArtworkOnlyCommitReusesList(t *testing.T) {
 	mustCatalog(t, err)
 	source.sha = nextHashChar
 	r := &marketSnapshotReader{hash: old.Binding.Hash, HTTPDoer: fakeAPI(func(req *http.Request) (*http.Response, error) {
-		if req.URL.Host == githubHost {
-			return nil, network.TLSTimeout
-		}
-		if strings.HasSuffix(req.URL.Path, sampleFileTail) {
+		if req.URL.Host != githubHost {
 			return nil, github.ErrCatalog
 		}
 		return source.Do(req)
@@ -551,7 +640,7 @@ func TestMarketTLSFailuresRetainSnapshot(t *testing.T) {
 		return nil, errors.Join(network.ErrProxyTargetTLS, network.TLSAuthority)
 	})}
 	view, err := a.MarketView(ctx, MarketRefresh)
-	if network.TLSReason(err) != network.TLSAuthority || calls != marketIdentityAttempts ||
+	if network.TLSReason(err) != network.TLSAuthority || calls != singleItem ||
 		view.Binding.Reason != string(network.TLSAuthority) || !view.Binding.Enabled ||
 		view.Binding.Hash != original.Binding.Hash || view.Binding.Commit != original.Binding.Commit || len(view.Items) != len(original.Items) {
 		t.Fatal(err, calls, view.Binding.Reason, len(view.Items))
@@ -575,7 +664,7 @@ func TestMarketIdentityAndIndependentSources(t *testing.T) {
 	mustCatalog(t, a.refreshMarket(ctx))
 	unchanged, err := a.Store.CatalogSource(ctx, legacy.ID)
 	mustCatalog(t, err)
-	if !unchanged.Success.Equal(legacy.Success) || !unchanged.Due.Equal(legacy.Due) || r.calls.Load() != sourceRequests {
+	if !unchanged.Success.Equal(legacy.Success) || !unchanged.Due.Equal(legacy.Due) || r.calls.Load() != marketListRequests {
 		t.Fatal(unchanged.Success, unchanged.Due, r.calls.Load())
 	}
 	view, err := a.MarketView(ctx, MarketStart)
@@ -893,6 +982,9 @@ func TestMarketSnapshotAndExplicitRefresh(t *testing.T) {
 		r.sha = nextHashChar
 		_, err = a.MarketView(ctx, MarketRefresh)
 		mustCatalog(t, err)
+		if calls != api.calls {
+			t.Fatal(signed, calls, api.calls)
+		}
 		if _, err = a.EnqueueCatalog(ctx, plan, ids, t.TempDir()); !errors.Is(err, store.ErrCatalogStale) {
 			t.Fatal(err)
 		}

@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"cmp"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -9,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/lifei6671/github-downloader/internal/app"
@@ -16,6 +19,7 @@ import (
 	"github.com/lifei6671/github-downloader/internal/github"
 	"github.com/lifei6671/github-downloader/internal/library"
 	"github.com/lifei6671/github-downloader/internal/network"
+	"github.com/lifei6671/github-downloader/internal/store"
 )
 
 type assetStatus struct {
@@ -23,24 +27,96 @@ type assetStatus struct {
 	bytes           int64
 	completedAt     time.Time
 	restart         bool
+	digest          string
+	copies          *assetMatches
 }
 
 type assetMatches []assetStatus
 
-func (matches assetMatches) best(missing map[string]bool) assetStatus {
-	var best assetStatus
+// The task controls retry and progress. Only a completed, present copy
+// supplies the path for the file manager, even during a later attempt.
+func (matches assetMatches) best(checks *assetFileChecks) assetStatus {
+	pending, saved := matches.taskAndCopy(checks)
+	if pending.state != emptyString {
+		pending.path = saved.path
+		return pending
+	}
+	return saved
+}
+
+func (matches assetMatches) taskAndCopy(checks *assetFileChecks) (pending, saved assetStatus) {
+	var unreadable assetStatus
+	var missing bool
 	for _, st := range matches {
 		if st.state != downloader.StateCompleted {
-			return st
+			if pending.state == emptyString {
+				pending = st
+			}
+			continue
 		}
-		if !missing[st.id] && (best.state == emptyString || st.completedAt.After(best.completedAt)) {
-			best = st
+		if checks != nil {
+			if checks.unreadable.Has(st.id) {
+				if unreadable.state == emptyString || st.completedAt.After(unreadable.completedAt) {
+					unreadable = st
+				}
+				continue
+			}
+			if checks.missing.Has(st.id) {
+				missing = true
+				continue
+			}
+		}
+		if saved.state == emptyString || st.completedAt.After(saved.completedAt) {
+			saved = st
 		}
 	}
-	if best.state == emptyString && len(matches) != emptyCount {
-		best.state = keyAssetMissing
+	// A sharing violation is not evidence that the file disappeared. Prefer
+	// a readable copy, otherwise retain the download record until rechecked.
+	if saved.state == emptyString {
+		if unreadable.state != emptyString {
+			saved = unreadable
+		} else if missing {
+			saved.state = keyAssetMissing
+		}
 	}
-	return best
+	return pending, saved
+}
+
+func historyDigest(h store.History) string {
+	return cmp.Or(h.FinalSHA256, h.SHA256, h.ExpectedSHA256)
+}
+
+func historyResource(repoID int64, h store.History) downloader.Resource {
+	source := h.DigestSource
+	if h.FinalSHA256 == emptyString && h.SHA256 == emptyString {
+		// A catalog checksum alone cannot prove an official metadata edit.
+		source = emptyString
+	}
+	return downloader.Resource{
+		RepositoryID: repoID, Tag: h.Tag, AssetID: h.AssetID, ReleaseID: h.ReleaseID, URL: h.OriginalURL,
+		UpdatedAt: h.UpdatedAt, SHA256: historyDigest(h), DigestSource: source, Size: h.Size,
+	}
+}
+
+func historyStatus(h store.History) assetStatus {
+	return assetStatus{id: h.TaskID, state: downloader.StateCompleted, path: h.Path, bytes: h.Size, completedAt: h.CompletedAt, digest: historyDigest(h)}
+}
+
+// The recent version may differ from the displayed release. Only other
+// copies of that exact attachment are eligible if the latest copy moved.
+func recentCopies(c library.Card) assetMatches {
+	last := c.Last()
+	files := assetMatches{historyStatus(last)}
+	if last.AssetID == unsetID && last.OriginalURL == emptyString {
+		return files
+	}
+	want := historyResource(c.RepositoryID, last)
+	for _, h := range c.History[singleItem:] {
+		if h.Tag == last.Tag && want.SameAsset(historyResource(c.RepositoryID, h)) {
+			files = append(files, historyStatus(h))
+		}
+	}
+	return files
 }
 
 func releaseStatuses(r github.Release, assets []github.Asset, tasks []downloader.Task, cards []library.Card) map[github.Asset]assetMatches {
@@ -70,14 +146,18 @@ func releaseStatuses(r github.Release, assets []github.Asset, tasks []downloader
 		for _, h := range c.History {
 			a, ok := byID[h.AssetID]
 			if !ok {
+				a, ok = byURL[h.OriginalURL]
+			}
+			if !ok {
 				continue
 			}
-			res := downloader.Resource{
-				RepositoryID: c.RepositoryID, Tag: h.Tag, AssetID: h.AssetID, ReleaseID: h.ReleaseID,
-				UpdatedAt: h.UpdatedAt, SHA256: h.FinalSHA256, DigestSource: h.DigestSource, Size: h.Size,
-			}
-			if match(a, res, h.FinalSHA256) {
-				out[a] = append(out[a], assetStatus{h.TaskID, downloader.StateCompleted, h.Path, h.Size, h.CompletedAt, false})
+			res := historyResource(c.RepositoryID, h)
+			if match(a, res, res.SHA256) {
+				saved := historyStatus(h)
+				// A later official lookup can supply the checksum missing from
+				// an old record. Use it for this attachment only.
+				saved.digest = cmp.Or(saved.digest, a.SHA256())
+				out[a] = append(out[a], saved)
 				indexed[h.TaskID] = true
 			}
 		}
@@ -93,8 +173,10 @@ func releaseStatuses(r github.Release, assets []github.Asset, tasks []downloader
 		if !ok {
 			continue
 		}
+		var digest string
 		if t.State == downloader.StateCompleted {
-			if indexed[t.ID] || a.SHA256() != emptyString && a.SHA256() != t.FinalSHA256 || !match(a, t.Resource, t.FinalSHA256) {
+			digest = t.FileDigest()
+			if indexed[t.ID] || a.SHA256() != emptyString && !strings.EqualFold(a.SHA256(), digest) || !match(a, t.Resource, digest) {
 				continue
 			}
 		} else {
@@ -103,26 +185,34 @@ func releaseStatuses(r github.Release, assets []github.Asset, tasks []downloader
 				continue
 			}
 		}
-		out[a] = append(out[a], assetStatus{t.ID, t.State, t.Path, t.Resource.Size, t.CompletedAt, t.Error == network.ErrNoRange.Error()})
+		out[a] = append(out[a], assetStatus{id: t.ID, state: t.State, path: t.Path, bytes: t.Resource.Size, completedAt: t.CompletedAt, restart: t.Error == network.ErrNoRange.Error(), digest: digest})
 	}
 	return out
 }
 
-func (v *desktopShell) observeAssets(page string, release func() github.Release, assets func() []github.Asset) func(github.Asset) assetStatus {
+func (v *desktopShell) observeAssetMatches(page string, release func() github.Release, assets func() []github.Asset) func() map[github.Asset]assetMatches {
 	states := ui.NewMemoFunc(func() map[github.Asset]assetMatches {
 		if v.page.Get() != page {
 			return nil
 		}
-		return releaseStatuses(release(), assets(), v.tasks.Get(), v.cards.Get())
+		files := assets()
+		if len(files) == emptyCount {
+			return nil
+		}
+		r, cards := release(), v.cards.Get()
+		if page == pageMarket {
+			if entry, ok := v.market.removedDownloads.Get()[r.RepositoryID]; ok && !slices.ContainsFunc(cards, func(c library.Card) bool { return c.RepositoryID == r.RepositoryID }) {
+				cards = []library.Card{{Entry: entry}}
+			}
+		}
+		return releaseStatuses(r, files, v.tasks.Get(), cards)
 	}, func(a, b map[github.Asset]assetMatches) bool {
 		return maps.EqualFunc(a, b, slices.Equal[assetMatches])
 	})
-	missing := ui.NewSignalFunc(map[string]bool{}, maps.Equal[map[string]bool, map[string]bool])
 	// A history record can outlive the task and the local file. Never stat paths
 	// on the UI thread or on every progress update.
 	if v.background != nil && v.post != nil {
-		var revision int
-		ui.OnCleanup(func() { revision++ })
+		active := v.window.WindowActive()
 		completed := ui.NewMemoFunc(func() []assetStatus {
 			if v.page.Get() != page {
 				return nil
@@ -143,36 +233,190 @@ func (v *desktopShell) observeAssets(page string, release func() github.Release,
 				return nil
 			}
 			release()
-			return completed.Get()
-		}, func(files, _ []assetStatus) {
-			revision++
-			current := revision
-			if len(files) == emptyCount {
-				missing.Set(nil)
-				return
+			files := completed.Get()
+			if len(files) == emptyCount || !active.Get() {
+				return nil
 			}
-			v.background(func() {
-				gone := make(map[string]bool)
-				for _, st := range files {
-					info, err := os.Stat(st.path)
-					if os.IsNotExist(err) || err == nil && (!info.Mode().IsRegular() || st.bytes >= emptyBytes && info.Size() != st.bytes) {
-						gone[st.id] = true
-					}
-				}
-				v.post(func() {
-					if revision == current {
-						missing.Set(gone)
-					}
-				})
-			})
+			return files
+		}, func(files, _ []assetStatus) {
+			if len(files) != emptyCount {
+				v.inspectAssetFiles(files, false)
+			}
 		}, nil)
 	}
-	return func(a github.Asset) assetStatus {
-		return states.Get()[a].best(missing.Get())
+	return states.Get
+}
+
+// Keep a stable set of candidate paths for a second check at click time.
+func (matches assetMatches) status(checks *assetFileChecks) assetStatus {
+	st := matches.best(checks)
+	if st.state == downloader.StateCompleted || st.path != emptyString {
+		st.copies = &matches
+	}
+	return st
+}
+
+func (v *desktopShell) observeAssets(page string, release func() github.Release, assets func() []github.Asset) func(github.Asset) assetStatus {
+	states := v.observeAssetMatches(page, release, assets)
+	current := ui.NewMemoFunc(func() map[github.Asset]assetStatus {
+		statuses := make(map[github.Asset]assetStatus, len(states()))
+		for a, matches := range states() {
+			statuses[a] = matches.status(&v.assetFiles)
+		}
+		return statuses
+	}, nil)
+	return func(a github.Asset) assetStatus { return current.Get()[a] }
+}
+
+// Cards, details and the picker can observe the same completed task.
+// A slow result must not overwrite a newer check from another view.
+type assetFileChecks struct {
+	missing, unreadable, rechecking *ui.Set[string]
+	pending                         map[string]uint64
+	digests                         map[string]string
+	serial                          uint64
+	copies                          downloader.LocalFiles
+}
+
+// Admission has just verified these exact completed tasks. Discard earlier
+// outstanding results so a stale negative cannot hide a restored copy.
+func (checks *assetFileChecks) restored(ids []string) {
+	for _, id := range ids {
+		delete(checks.pending, id)
+		checks.rechecking.Delete(id)
+		checks.missing.Delete(id)
+		checks.unreadable.Delete(id)
 	}
 }
 
+func (v *desktopShell) inspectAssetFiles(files assetMatches, reveal bool) {
+	checks := &v.assetFiles
+	checks.serial++
+	current := checks.serial
+	// A recent-download lookup may only have the size. Keep the digest
+	// already observed for the same completed task in the attachment list.
+	files = slices.Clone(files)
+	for n, st := range files {
+		if st.state == downloader.StateCompleted {
+			if st.digest != emptyString {
+				checks.digests[st.id] = st.digest
+			} else {
+				files[n].digest = checks.digests[st.id]
+			}
+			checks.pending[st.id] = current
+			if checks.missing.PeekHas(st.id) {
+				checks.rechecking.Add(st.id)
+			}
+		}
+	}
+	run := v.background
+	copies := &checks.copies
+	if v.app != nil && v.app.Downloads != nil {
+		copies = &v.app.Downloads.Files
+	}
+	if reveal {
+		run = v.work
+	}
+	run(func() {
+		if reveal {
+			slices.SortStableFunc(files, func(a, b assetStatus) int { return b.completedAt.Compare(a.completedAt) })
+		}
+		gone := make(map[string]bool)
+		unreadable := make(map[string]bool)
+		var newest assetStatus
+		var failure error
+		for _, st := range files {
+			if st.state != downloader.StateCompleted {
+				continue
+			}
+			ok, err := copies.Matches(v.ctx, st.path, st.bytes, st.digest)
+			if err != nil {
+				failure = err
+				unreadable[st.id] = true
+				continue
+			}
+			gone[st.id] = !ok
+			if reveal && ok {
+				newest = st
+				break
+			}
+		}
+		v.post(func() {
+			for _, st := range files {
+				if checks.pending[st.id] != current {
+					continue
+				}
+				delete(checks.pending, st.id)
+				checks.rechecking.Delete(st.id)
+				if missing, ok := gone[st.id]; ok {
+					checks.missing.Set(st.id, missing)
+					checks.unreadable.Delete(st.id)
+				} else if unreadable[st.id] {
+					checks.missing.Delete(st.id)
+					checks.unreadable.Add(st.id)
+				}
+			}
+			if reveal && newest.path == emptyString {
+				key := keyAssetMissing
+				if failure != nil {
+					key = keyFileFailed
+				}
+				v.toastError(key, v.tr(key)())
+			}
+		})
+		if reveal && newest.path != emptyString {
+			mygo.Shell.ShowItemInFolder(newest.path)
+		}
+	})
+}
+
+// A compact version represents every attachment of the displayed release.
+func (v *desktopShell) compactOpensDetails(matches map[github.Asset]assetMatches) bool {
+	for _, copies := range matches {
+		if !copies.best(&v.assetFiles).available() {
+			return true
+		}
+		for _, candidate := range copies {
+			if v.assetFiles.rechecking.Has(candidate.id) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (st assetStatus) available() bool { return st.state == emptyString || st.state == keyAssetMissing }
+
+func (v *desktopShell) withAdmission(status func(github.Asset) assetStatus) func(github.Asset) assetStatus {
+	return func(file github.Asset) assetStatus {
+		st := status(file)
+		if v.admitting.Has(file.ID) && st.canStart() && st.state != downloader.StateCompleted {
+			st.state = keyWaitingIo
+		}
+		return st
+	}
+}
+
+func (st assetStatus) recommendedAction() (label, icon string) {
+	switch st.state {
+	case downloader.StateCompleted:
+		return keyDownloadAgain, iconRestart
+	case downloader.StateFailed:
+		return st.resumeLabel(), iconRestart
+	case downloader.StatePaused:
+		return keyResume, keyDownload
+	default:
+		return keyMarketDownload, keyDownload
+	}
+}
+
+func (st assetStatus) canEnqueue() bool {
+	return st.available() || st.state == downloader.StateCompleted
+}
+
+func (st assetStatus) canStart() bool {
+	return st.canEnqueue() || st.state == downloader.StateFailed || st.state == downloader.StatePaused
+}
 
 func (v *desktopShell) selectionBar(visible, selected func() []github.Asset, checks func() map[github.Asset]*ui.Signal[bool], status func(github.Asset) assetStatus, detail bool, submit func([]github.Asset)) {
 	secondary, primary := s.Of(assetSecondary, assetActionStyle), s.Of(primaryStyle, assetActionStyle)
@@ -262,20 +506,38 @@ func (v *desktopShell) selectionBar(visible, selected func() []github.Asset, che
 }
 
 func (v *desktopShell) resumeReleaseAsset(r github.Release, asset github.Asset, st assetStatus) {
-	resource := v.releaseResource(r, asset)
-	if !app.RequiresMarketValidation(resource) {
+	pick := v.releaseSelection(r, asset)
+	if !app.RequiresMarketValidation(pick.Resource) {
 		v.resumeAsset(st)
 		return
 	}
 	view := v.cardView
-	pick := downloader.Selection{Resource: resource, Name: asset.Name}
+	if v.admitting.PeekHas(asset.ID) {
+		return
+	}
+	v.admitting.Add(asset.ID)
 	v.work(func() {
-		if err := v.app.CheckSnapshotResume(v.ctx, view, pick, st.id); err != nil {
+		err := v.app.CheckSnapshotResume(v.ctx, view, pick, st.id)
+		v.post(func() {
+			v.admitting.Delete(asset.ID)
+			if err == nil {
+				v.resumeAsset(st)
+			}
+		})
+		if err != nil {
 			v.report(err)
-			return
 		}
-		v.post(func() { v.resumeAsset(st) })
 	})
+}
+
+func (st assetStatus) resumeLabel() string {
+	if st.state == downloader.StatePaused {
+		return keyResume
+	}
+	if st.restart {
+		return keyRestartDownload
+	}
+	return keyAssetRetry
 }
 
 func (v *desktopShell) resumeAsset(st assetStatus) {
@@ -292,6 +554,16 @@ func (v *desktopShell) assetAction(status func() assetStatus, download func(), r
 		secondary = detailHeaderAction
 	}
 	ui.DynamicOn(status, func(st assetStatus) {
+		if st.state == keyWaitingIo {
+			ui.Row().Style(inlineAsset, s.Align(s.Center), s.Justify(s.Center), s.Gap(dip6)).Busy(true).Children(func() {
+				ui.Spinner().Style(s.Width(dip16), s.Height(dip16)).Label(v.tr(keyWaitingIo))
+				ui.Text(v.tr(keyWaitingIo)).Style(captionStyle)
+			})
+			return
+		}
+		if detail && st.copies != nil && (st.state == downloader.StateQueued || taskMatches(st.state, keyActive)) {
+			v.openAttachment(*st.copies, secondary)
+		}
 		if st.state == downloader.StateResolving {
 			ui.Text(func() string {
 				for _, t := range v.transfers() {
@@ -308,14 +580,19 @@ func (v *desktopShell) assetAction(status func() assetStatus, download func(), r
 			}, inlineAsset, nil, nil)
 			return
 		}
-		if st.state != emptyString {
-			label := st.state
-			if label == downloader.StateCompleted {
-				label = keyAssetDownloaded
+		badge := func(state string) s.Attr {
+			_, ink, fill := taskAppearance(state)
+			return s.Of(badgeStyle(ink, fill), s.When(func() bool { return detail }, s.BorderWidth(float32(dip0))))
+		}
+		if st.copies != nil && (st.state == downloader.StateCompleted || st.state == downloader.StateFailed || st.state == downloader.StatePaused) {
+			v.ioButton(v.tr(keyAssetDownloaded), func() { v.inspectAssetFiles(*st.copies, true) }).Tooltip(v.tr(keyShowFile)).Style(quietButtonStyle, badge(downloader.StateCompleted))
+			if detail {
+				v.openAttachment(*st.copies, secondary)
 			}
-			_, ink, fill := taskAppearance(st.state)
+		}
+		if st.state != emptyString && st.state != downloader.StateCompleted {
 			ui.Text(func() string {
-				text := v.tr(label)()
+				text := v.tr(st.state)()
 				if st.state == downloader.StatePaused {
 					for _, t := range v.tasks.Get() {
 						if t.ID == st.id {
@@ -327,24 +604,46 @@ func (v *desktopShell) assetAction(status func() assetStatus, download func(), r
 					}
 				}
 				return text
-			}).Style(badgeStyle(ink, fill), s.Shrink(dip0), s.When(func() bool { return detail }, s.BorderWidth(float32(dip0))))
+			}).Style(badge(st.state))
 		}
 		switch st.state {
 		case downloader.StateCompleted:
-			v.ioAction(iconFolder, v.tr(keyOpenDir), func() { v.showFile(st.path) }).Style(secondary)
+			v.ioAction(iconFolder, v.tr(keyOpenDir), func() { v.inspectAssetFiles(*st.copies, true) }).Style(secondary)
 		case downloader.StateFailed, downloader.StatePaused:
-			label := keyResume
-			if st.state == downloader.StateFailed {
-				label = keyAssetRetry
-				if st.restart {
-					label = keyRestartDownload
-				}
-			}
-			v.ioButton(v.tr(label), func() { resume(st) }).Style(secondary)
+			v.ioButton(v.tr(st.resumeLabel()), func() { resume(st) }).Style(secondary)
 		case emptyString, keyAssetMissing:
 			v.ioAction(keyDownload, v.tr(keyDownload), download).Style(button)
 		default:
 			ui.Button(v.tr(keyViewTask)).Style(secondary).OnClick(func() { v.showDownloads() })
 		}
 	})
+}
+
+func (saved assetStatus) openTask(tasks []downloader.Task) downloader.Task {
+	for _, t := range tasks {
+		if t.ID == saved.id && t.Path == saved.path && t.State == downloader.StateCompleted {
+			if t.FileDigest() == emptyString {
+				t.FinalSHA256 = saved.digest
+			}
+			return t
+		}
+	}
+	return downloader.Task{ID: saved.id, State: saved.state, Path: saved.path, Committed: saved.bytes, FinalSHA256: saved.digest}
+}
+
+func (v *desktopShell) openAttachment(copies assetMatches, secondary s.Attr) {
+	v.feedbackAction(iconExternalLink, v.tr(keyOpenDownload), func(done func(string)) {
+		// A retry may own the progress while an earlier copy is still usable.
+		_, saved := copies.taskAndCopy(&v.assetFiles)
+		task := saved.openTask(v.tasks.Peek())
+		v.work(func() {
+			err := v.openDownload(task)
+			v.post(func() {
+				if errors.Is(err, os.ErrNotExist) || errors.Is(err, app.ErrDownloadChanged) {
+					v.inspectAssetFiles(copies, false)
+				}
+				v.fileActionResult(err, done)
+			})
+		})
+	}).Style(secondary)
 }

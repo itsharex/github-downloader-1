@@ -156,7 +156,7 @@ func (p *phone) libraryCard(e *app.MobileEntry, selecting *ui.Signal[bool], sele
 		ui.Column().Style(glassCard, s.Padding(listInset), s.Gap(gap)).Children(func() {
 			ui.Row().Style(line, s.Gap(apkGapSM)).Children(func() {
 				ui.Row().Style(line, flex, rowPress).Role(ui.RoleButton).Label(e.Repo).OnClick(show).OnLongPress(choose).Children(func() {
-					ui.Image(func() ui.ImageSource { return resolve.Get().icon }).Style(s.Width(logoSize), s.Height(logoSize), s.Radius(gap))
+					ui.Image(func() ui.ImageSource { return resolve.Get().image() }).Style(s.Width(logoSize), s.Height(logoSize), s.Radius(gap))
 					ui.Column().Style(listIdentity).Children(func() {
 						ui.Row().Style(line, s.Gap(apkGapXS)).Children(func() {
 							ui.Text(func() string { return resolve.Get().name }).Style(appName, s.Shrink(one)).TruncateMiddle()

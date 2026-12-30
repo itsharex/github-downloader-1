@@ -63,10 +63,7 @@ func (c *Client) subscriptionSource(ctx context.Context, owner, repo string, id 
 	if verified && s.Valid() {
 		return s, nil
 	}
-	var parent struct {
-		publicRepository
-		Topics []string `json:"topics"`
-	}
+	var parent publicRepository
 	if _, err := s.get(ctx, emptyString, &parent); err != nil {
 		return nil, err
 	}
@@ -82,6 +79,7 @@ func (c *Client) subscriptionSource(ctx context.Context, owner, repo string, id 
 		return nil, err
 	}
 	s.Parent = parent.Repository
+	s.Parent.FetchedAt = time.Now().UTC()
 	s.Topics = parent.Topics
 	c.verifiedParent(ctx, s.preview)
 	return s, nil

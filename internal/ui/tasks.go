@@ -39,8 +39,9 @@ func (v *desktopShell) stopTask(id string, run func() error) {
 	v.stopping.Add(id)
 	v.work(func() {
 		err := run()
-		v.post(func() { v.stopping.Delete(id) })
+		// Publish the final task snapshot before signaling the end of the operation.
 		v.report(err)
+		v.post(func() { v.stopping.Delete(id) })
 	})
 }
 
@@ -212,6 +213,25 @@ func taskIconButton(icon string, label func() string, run func()) ui.Element {
 	})
 }
 
+func (v *desktopShell) fileActionResult(err error, done func(string)) {
+	switch {
+	case err == nil:
+		done(keyDownloadOpened)
+	case errors.Is(err, os.ErrNotExist):
+		v.alert(v.tr(keyDownloadGone)())
+	case errors.Is(err, app.ErrDownloadChanged):
+		v.alert(v.tr(keyAssetMissing)())
+	default:
+		v.alert(v.tr(keyOpenDownloadFailed)())
+	}
+}
+
+func (v *desktopShell) openDownload(t downloader.Task) error {
+	return app.OpenDownload(v.ctx, t, func(path string) error {
+		return mygo.Shell.LaunchExecutable(path, mygo.LaunchOptions{})
+	}, openLocalPath)
+}
+
 func (v *desktopShell) taskFileButton(icon, label string, run func() error) {
 	waiting := ui.NewSignal(false)
 	result, done := v.buttonResult()
@@ -222,14 +242,7 @@ func (v *desktopShell) taskFileButton(icon, label string, run func() error) {
 			err := run()
 			v.post(func() {
 				waiting.Set(false)
-				switch {
-				case err == nil:
-					done(keyDownloadOpened)
-				case errors.Is(err, os.ErrNotExist):
-					v.alert(v.tr(keyDownloadGone)())
-				default:
-					v.alert(v.tr(keyOpenDownloadFailed)())
-				}
+				v.fileActionResult(err, done)
 			})
 		})
 	}).Busy(waiting.Get).Disabled(waiting.Get).Children(func() {
@@ -637,19 +650,11 @@ const taskExitDuration = motionMillis220 * time.Millisecond
 var taskExitMotion = s.Of(ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: taskExitDuration, Ease: ui.EaseOut}}),
 	s.Exit(s.Collapse(true), s.Opacity(dip0)))
 
-type taskConfirmation uint8
-
-const (
-	noTaskConfirmation taskConfirmation = iota
-	confirmCancelTask
-	confirmDeleteRecord
-)
-
 func (v *desktopShell) taskRow(item *ui.Store[downloader.Task], expanded *ui.Signal[string]) {
 	id := item.Peek().ID
 	state := item.Select(func(t *downloader.Task) string { return t.State })
-	confirm := ui.NewSignal(noTaskConfirmation)
-	keep := func() { confirm.Set(noTaskConfirmation) }
+	confirmDelete := ui.NewSignal(false)
+	keep := func() { confirmDelete.Set(false) }
 	ui.Watch(func() bool { return v.page.Get() == pageDownloads }, func(_, _ bool) { keep() })
 	ui.Watch(func() int { return item.Get().Generation }, func(_, _ int) { keep() })
 	ui.Watch(state.Get, func(_, _ string) { keep() })
@@ -714,9 +719,7 @@ func (v *desktopShell) taskRow(item *ui.Store[downloader.Task], expanded *ui.Sig
 					if status == downloader.StateCompleted {
 						completed := item.Peek()
 						v.taskFileButton(iconExternalLink, keyOpenDownload, func() error {
-							return app.OpenDownload(completed, func(path string) error {
-								return mygo.Shell.LaunchExecutable(path, mygo.LaunchOptions{})
-							}, openLocalPath)
+							return v.openDownload(completed)
 						})
 						v.taskFileButton(iconFolder, keyShowFile, func() error {
 							err := mygo.Shell.RevealItem(completed.Path)
@@ -742,25 +745,16 @@ func (v *desktopShell) taskRow(item *ui.Store[downloader.Task], expanded *ui.Sig
 					}
 					if status != downloader.StateCompleted && status != downloader.StateCanceled {
 						taskIconButton(iconClose, v.tr(keyCancel), func() {
-							t := item.Peek()
-							if confirm.Peek() == confirmCancelTask {
-								keep()
-								return
-							}
-							if t.RequiresCancelConfirmation() {
-								confirm.Set(confirmCancelTask)
-								return
-							}
+							keep()
 							v.cancel(id)
 						}).Disabled(func() bool { return v.stopping.Has(id) }).Style(
-							s.Hover(s.TextColor(s.Palette.Danger)), s.FocusVisible(s.TextColor(s.Palette.Danger)),
-							s.When(func() bool { return confirm.Get() == confirmCancelTask }, s.TextColor(s.Palette.Danger)))
+							s.Hover(s.TextColor(s.Palette.Danger)), s.FocusVisible(s.TextColor(s.Palette.Danger)))
 					}
 					if item.Peek().CanClearRecord() {
 						taskIconButton(iconDeleteBin, v.tr(keyRemoveRecord), func() {
 							t := item.Peek()
 							if t.State == downloader.StateFailed && t.RequiresCancelConfirmation() {
-								confirm.Set(confirmDeleteRecord)
+								confirmDelete.Set(true)
 								return
 							}
 							v.clearRecords([]downloader.Task{t})
@@ -770,32 +764,17 @@ func (v *desktopShell) taskRow(item *ui.Store[downloader.Task], expanded *ui.Sig
 				taskIconControl(v.tr(keyTaskDetails), toggle).Expanded(open).Children(func() { disclosureArrow(open) })
 			})
 		})
-		ui.Show(func() bool { return confirm.Get() != noTaskConfirmation }, func() {
+		ui.Show(confirmDelete.Get, func() {
 			ui.Shortcut(noModifiers, ui.KeyEscape, keep)
 			ui.Row().Style(rowStyle, s.Padding(dip4, dip14, dip10, dip44), s.Gap(dip8)).Children(func() {
 				ui.Text(func() string {
 					t := item.Get()
-					if n := max(t.Committed, t.Transferred); n > firstIndex {
-						if confirm.Get() == confirmDeleteRecord {
-							return filepath.Base(t.Path) + doubleSpace + fmt.Sprintf(v.tr(keyDiscardFailedRecord)(), size(n))
-						}
-						return filepath.Base(t.Path) + doubleSpace + fmt.Sprintf(v.tr(keyDiscardTransfer)(), size(n))
-					}
-					return filepath.Base(t.Path) + doubleSpace + v.tr(keyDiscardInProgress)()
+					return filepath.Base(t.Path) + doubleSpace + fmt.Sprintf(v.tr(keyDiscardFailedRecord)(), size(max(t.Committed, t.Transferred)))
 				}).Style(flexible, captionStyle, s.SingleLine(true), s.TextColor(s.Palette.Danger)).TruncateMiddle().TooltipTruncated()
-				ui.Button(func() string {
-					if confirm.Get() == confirmDeleteRecord {
-						return v.tr(keyConfirmClearRecords)()
-					}
-					return v.tr(keyCancelTaskNow)()
-				}).Style(controlStyle, s.TextColor(s.Palette.Danger)).Disabled(func() bool { return v.stopping.Has(id) }).OnClick(func() {
-					action := confirm.Peek()
-					keep()
-					switch action {
-					case confirmDeleteRecord:
+				ui.Button(v.tr(keyConfirmClearRecords)).Style(controlStyle, s.TextColor(s.Palette.Danger)).Disabled(func() bool { return v.stopping.Has(id) }).OnClick(func() {
+					if confirmDelete.Peek() {
+						keep()
 						v.clearRecords([]downloader.Task{item.Peek()})
-					case confirmCancelTask:
-						v.cancel(id)
 					}
 				})
 				ui.Button(v.tr(keyKeepTask)).Style(controlStyle).AutoFocus().OnClick(keep)
@@ -925,6 +904,8 @@ func (v *desktopShell) failureReason(reason, fallback string) string {
 		return v.tr(keySyntheticDns)()
 	}
 	switch reason {
+	case network.AddressCooling, network.NoAddress:
+		return v.tr(reason)()
 	case downloader.ReasonFile:
 		return v.tr(keyFileFailed)()
 	case downloader.ReasonNetwork:
@@ -1111,6 +1092,46 @@ func animateProgress(current func() progressSample) *ui.Animated {
 	return progress
 }
 
+const (
+	downloadShinePeriod = 1800 * time.Millisecond
+	downloadShineFPS    = 30
+	downloadShineAngle  = 105
+)
+
+// Keep the moving highlight inside the measured fill. Only the visible
+// drawing requests another frame, without updating the task or its layout.
+func paintDownloadProgress(p *ui.Painter, r ui.Rect, percent, radius float32, ink s.Color, state string) {
+	r.W *= percent / percentScale
+	if r.W <= dip0 {
+		return
+	}
+	radius = min(radius, r.W/centerDivisor)
+	p.Fill(r, p.Theme().Resolve(ink), radius)
+	if state != downloader.StateDownloading || percent >= percentScale {
+		return
+	}
+	if pref := p.Preferences(); pref.ReduceMotion || pref.HighContrast {
+		return
+	}
+	p.AnimationFrameRate(downloadShineFPS)
+	now := p.Now()
+	phase := float32(now.Sub(now.Truncate(downloadShinePeriod))) / float32(downloadShinePeriod)
+	band := r
+	band.W = min(dip96, max(dip24, r.W*ratio0p5))
+	band.X += (r.W+band.W)*phase - band.W
+	peak := white.Alpha(ratio0p4)
+	if p.Theme().Dark {
+		peak = white.Alpha(ratio0p18)
+	}
+	p.Clip(r, radius, func() {
+		p.FillGradient(band, ui.LinearGradient{Angle: downloadShineAngle, Stops: []ui.GradientStop{
+			{Color: white.Alpha(dip0)},
+			{At: ratio0p5, Color: peak},
+			{At: gradientEnd, Color: white.Alpha(dip0)},
+		}}, dip0)
+	})
+}
+
 func taskBar(current func() downloader.Task) {
 	ui.Show(func() bool { _, ok := taskProgress(current()); return ok }, func() {
 		progress := displayedProgress(current)
@@ -1124,11 +1145,9 @@ func taskBar(current func() downloader.Task) {
 			return fmt.Sprintf(paddedPercentFormat, int(p))
 		}).Style(s.Width(s.Fill), s.Height(dip4), s.Shrink(dip0), s.Radius(dip2), s.Background(separatorColor))
 		bar.Draw(func(p *ui.Painter, r ui.Rect) {
-			_, ink, _ := taskAppearance(current().State)
-			r.W *= progress.Peek() / percentScale
-			if r.W > dip0 {
-				p.Fill(r, p.Theme().Resolve(ink), min(dip2, r.W/centerDivisor))
-			}
+			state := current().State
+			_, ink, _ := taskAppearance(state)
+			paintDownloadProgress(p, r, progress.Peek(), dip2, ink, state)
 		})
 		ui.Watch(progress.Get, func(_, _ float32) { bar.Repaint() })
 		ui.Watch(func() string { return current().State }, func(_, _ string) { bar.Repaint() })

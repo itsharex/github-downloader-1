@@ -28,7 +28,7 @@ type movingCard struct {
 // The source selection can be cleared before the move finishes.
 func (m movingCard) gridStyle() s.Attr {
 	// Drag windows have no page behind the card, so use an opaque face.
-	fill, _ := gridCardColors(m.card)
+	fill := gridCardBase
 	if m.selected {
 		fill = gridCardSelected
 	}

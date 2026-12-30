@@ -197,7 +197,7 @@ func (p *phone) downloadRow(row *ui.Signal[transferRow]) {
 	ui.Column().Style(glassCard, s.Padding(listInset), s.Gap(gap)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(gap), rowPress).Role(ui.RoleButton).Label(func() string { return fileName(row.Get().task) }).OnClick(open).Children(func() {
 			ui.Row().Style(line).Children(func() {
-				ui.Image(func() ui.ImageSource { return project.Get().icon }).Style(s.Width(logoSize), s.Height(logoSize), s.Radius(gap))
+				ui.Image(func() ui.ImageSource { return project.Get().image() }).Style(s.Width(logoSize), s.Height(logoSize), s.Radius(gap))
 				ui.Column().Style(listIdentity).Children(func() {
 					ui.Text(func() string { return project.Get().name }).Style(appName).TruncateMiddle()
 					ui.Text(func() string {

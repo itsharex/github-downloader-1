@@ -32,13 +32,23 @@ type marketFile struct {
 type marketRelease struct {
 	body                   string
 	plan                   *app.CatalogPlan
+	tracked                *github.Release
 	tag                    string
 	warning                string
 	publishedAt, checkedAt time.Time
 	files                  []marketFile
 }
 
-const marketUniversal = "Universal"
+// An incomplete source snapshot still needs a lookup before declaring it empty.
+func (r *marketRelease) noFiles() bool {
+	return r != nil && len(r.files) == emptyCount &&
+		(r.tracked != nil && len(r.tracked.Assets) == emptyCount || r.plan != nil && !r.checkedAt.IsZero())
+}
+
+const (
+	marketUniversal = "Universal"
+	marketExeSuffix = ".exe"
+)
 
 func newMarketFile(a github.Asset, tag, repo string) marketFile {
 	os, arch, auxiliary := assetmatch.DisplayTarget(a, tag, repo)
@@ -105,15 +115,15 @@ func deviceProfile(i *app.CatalogItem) string {
 }
 
 func releaseDeviceProfile(pkg catalog.Package, tag string, results []catalog.Result) string {
-	var candidates []string
+	var candidates []catalog.Profile
 	for _, profile := range pkg.Profiles {
 		if !marketDeviceTarget(profile.OS, profile.Arch) {
 			continue
 		}
-		candidates = append(candidates, profile.ID)
+		candidates = append(candidates, profile)
 	}
 	if len(candidates) == singleItem {
-		return candidates[firstIndex]
+		return candidates[firstIndex].ID
 	}
 	if len(candidates) == emptyCount || tag == emptyString {
 		return emptyString
@@ -121,22 +131,40 @@ func releaseDeviceProfile(pkg catalog.Package, tag string, results []catalog.Res
 	// Prefer one installer to portable variants only when the source's unique
 	// matches agree. The actual download still revalidates the same profile.
 	var installers, universal []string
+	var setups []string
+	var firstInstaller catalog.Profile
+	sameVariant := true
 	var native bool
 	for _, result := range results {
-		if !slices.Contains(candidates, result.ID) || result.Status != catalog.Matched || result.Count != singleItem || len(result.Assets) != singleItem {
+		n := slices.IndexFunc(candidates, func(p catalog.Profile) bool { return p.ID == result.ID })
+		if n < firstIndex || result.Status != catalog.Matched || result.Count != singleItem || len(result.Assets) != singleItem {
 			continue
 		}
+		profile := candidates[n]
 		sample := result.Assets[firstIndex]
 		release := github.Release{Repo: pkg.Repository.Name, Tag: tag, Assets: []github.Asset{{Name: sample.Name, Size: sample.Size}}}
 		ranked := assetmatch.Rank(release, runtime.GOOS, runtime.GOARCH)
-		if len(ranked) != singleItem || ranked[firstIndex].Kind != assetmatch.Installer {
+		file := ranked[firstIndex]
+		if file.Kind == assetmatch.Offline {
+			sameVariant = false
+		}
+		if file.Kind != assetmatch.Installer {
 			continue
 		}
-		if ranked[firstIndex].MacUniversal {
+		if file.MacUniversal {
 			universal = append(universal, result.ID)
 		} else {
+			if len(installers) == emptyCount {
+				firstInstaller = profile
+			}
+			if profile.Product != firstInstaller.Product || profile.Build != firstInstaller.Build {
+				sameVariant = false
+			}
 			installers = append(installers, result.ID)
-			native = ranked[firstIndex].Recommended
+			native = file.Recommended
+			if runtime.GOOS == systemWindows && native && !file.CLI && strings.HasSuffix(strings.ToLower(sample.Name), marketExeSuffix) {
+				setups = append(setups, result.ID)
+			}
 		}
 	}
 	// A universal DMG is a fallback for both Mac CPUs. It must not tie
@@ -146,6 +174,11 @@ func releaseDeviceProfile(pkg catalog.Package, tag string, results []catalog.Res
 	}
 	if len(installers) == emptyCount && len(universal) == singleItem {
 		return universal[firstIndex]
+	}
+	// Break a format tie only within one product and build. Keep ambiguous
+	// EXEs and distinct editions available for an explicit choice.
+	if len(installers) > singleItem && sameVariant && len(setups) == singleItem {
+		return setups[firstIndex]
 	}
 	return emptyString
 }
@@ -218,6 +251,92 @@ func prepareMarketSnapshots(ctx context.Context, view *app.CatalogView) map[*app
 	return snapshots
 }
 
+// Reuse the marketplace decision (including an ambiguous result) only for
+// the same release. Never transplant an asset URL or digest into the library.
+func (d *catalogUI) libraryRelease(c library.Card, r github.Release, includePrereleases bool) (*app.CatalogItem, *marketRelease) {
+	i := d.published()[c.RepositoryID]
+	if i == nil || !i.MatchesCard(c) || r.ID == unsetID || r.Tag == emptyString {
+		return nil, nil
+	}
+	head := d.marketHead(i, c, i.MatchesTracking(includePrereleases)).Latest
+	if head.Tag != r.Tag || head.ID != unsetID && head.ID != r.ID {
+		return nil, nil
+	}
+	m := d.cardRelease(i, head)
+	if m == nil || m.tag != r.Tag || m.identity(i).ID != r.ID || len(m.files) == emptyCount {
+		return nil, nil
+	}
+	file := m.installer()
+	if file.Name != emptyString && !slices.ContainsFunc(r.Assets, func(a github.Asset) bool {
+		return a.Name == file.Name && a.ID == file.ID && a.Size == file.Size &&
+			app.ReleaseResource(c.RepositoryID, r, a).SameAsset(app.ReleaseResource(c.RepositoryID, r, file))
+	}) {
+		return nil, nil
+	}
+	return i, m
+}
+
+// Tracked matches keep their original asset order. Only a unique profile
+// match carries the recommendation, regardless of its position.
+func (r *marketRelease) installer() github.Asset {
+	if r != nil {
+		for _, f := range r.files {
+			if !f.recommended {
+				continue
+			}
+			file := f.Asset
+			if r.plan != nil {
+				for _, candidate := range r.plan.Files {
+					if candidate.Asset.ID == file.ID && candidate.Expected != emptyString {
+						file.CatalogSHA256 = candidate.Expected
+						break
+					}
+				}
+			}
+			return file
+		}
+	}
+	return github.Asset{}
+}
+
+func (r *marketRelease) identity(i *app.CatalogItem) github.Release {
+	if r.tracked != nil {
+		return *r.tracked
+	}
+	var release github.Release
+	if r.plan != nil {
+		release = r.plan.PreviewRelease()
+	} else if snapshot := i.Display.Release; snapshot != nil && snapshot.Tag == r.tag {
+		release.ID, _ = strconv.ParseInt(snapshot.ID, decimalBase, strconv.IntSize)
+		release.Provider = app.MarketSnapshotProvider
+		release.Prerelease = snapshot.Prerelease
+	}
+	repo := i.Package.Repository
+	release.RepositoryID, release.Owner, release.Repo, release.Tag = repo.NumericID(), repo.Owner, repo.Name, r.tag
+	return release
+}
+
+// Keep catalog digests identical on compact cards and in the attachment list.
+func (r *marketRelease) displayAssets() []github.Asset {
+	expected := make(map[github.Asset]string)
+	if r.plan != nil {
+		for _, f := range r.plan.Files {
+			if f.Expected != emptyString {
+				expected[f.Asset] = f.Expected
+			}
+		}
+	}
+	assets := make([]github.Asset, len(r.files))
+	for n, file := range r.files {
+		asset := file.Asset
+		if digest := expected[asset]; digest != emptyString {
+			asset.CatalogSHA256 = digest
+		}
+		assets[n] = asset
+	}
+	return assets
+}
+
 func (d *catalogUI) releaseFor(i *app.CatalogItem) *marketRelease {
 	if live := d.live[i.Package.ID]; live != nil {
 		return live
@@ -271,11 +390,18 @@ func snapshotRelease(i *app.CatalogItem) *marketRelease {
 			continue
 		}
 		id, err := strconv.ParseInt(a.ID, decimalBase, strconv.IntSize)
-		if _, ok := index[id]; ok || err != nil {
+		if err != nil {
+			continue
+		}
+		if n, ok := index[id]; ok {
+			file := &r.files[n]
+			if file.Name == a.Name && file.Size == a.Size {
+				file.CatalogSHA256 = a.SHA
+			}
 			continue
 		}
 		index[id] = len(r.files)
-		r.files = append(r.files, newMarketFile(github.Asset{ID: id, Name: a.Name, Size: a.Size}, r.tag, i.Package.Repository.Name))
+		r.files = append(r.files, newMarketFile(github.Asset{ID: id, Name: a.Name, Size: a.Size, CatalogSHA256: a.SHA}, r.tag, i.Package.Repository.Name))
 	}
 	var release github.Release
 	for j, result := range i.Display.Profiles {
@@ -334,7 +460,11 @@ func (d *catalogUI) marketRelease(ctx context.Context, i *app.CatalogItem, choic
 	if refresh {
 		preview = d.v.app.PreviewCatalogDownload
 	}
-	plan, err := preview(ctx, choice)
+	plan, err := preview(d.observeMarketStats(ctx), choice)
+	return prepareMarketRelease(ctx, i, choice, plan, err)
+}
+
+func prepareMarketRelease(ctx context.Context, i *app.CatalogItem, choice app.CatalogChoice, plan app.CatalogPlan, err error) (*marketRelease, error) {
 	if err != nil && plan.ReleaseID == unsetID {
 		if errors.Is(err, github.ErrReleaseWithdrawn) {
 			err = &missingMarketRelease{err, i.Package.Name, missingVersionKey(i, choice)}
@@ -404,6 +534,34 @@ func (r *marketRelease) matchFiles(ctx context.Context, p catalog.Package, relea
 	return nil
 }
 
+// Match the already selected official release off the UI thread. The picker
+// will resolve this exact ID and tag through the normal catalog validation.
+type librarySelection struct {
+	release *github.Release
+	item    *app.CatalogItem
+	market  *marketRelease
+}
+
+func (s librarySelection) matches(item *app.CatalogItem) bool {
+	// The official market rebuilds its items for artwork and statistics.
+	// Package.Hash covers the repository, package ID, policy and profiles.
+	return item != nil && s.item != nil && (s.item == item || s.item.Package.Hash() == item.Package.Hash())
+}
+
+func selectLibraryRelease(ctx context.Context, item *app.CatalogItem, r github.Release) librarySelection {
+	s := librarySelection{release: &r, item: item}
+	if item == nil || r.ID == unsetID || r.Tag == emptyString || r.Draft || r.LegacyOrder ||
+		r.RepositoryID != item.Package.Repository.NumericID() || !strings.EqualFold(r.Owner+pathSlash+r.Repo, marketRepo(item.Package)) ||
+		item.Package.Policy.Mode == catalog.Pinned || r.Prerelease && item.Package.Policy.Channel != catalog.Mixed {
+		return s
+	}
+	m := &marketRelease{tracked: &r, tag: r.Tag, publishedAt: r.PublishedAt, checkedAt: r.FetchedAt}
+	if err := m.matchFiles(ctx, item.Package, r); err == nil {
+		s.market = m
+	}
+	return s
+}
+
 type trackedMarketRelease struct {
 	release github.Release
 	matched marketRelease
@@ -434,11 +592,15 @@ func prepareTrackedMarketReleases(ctx context.Context, view *app.CatalogView, ca
 		}
 		r := c.Latest
 		if old := previous[i]; old != nil && old.release.ID == r.ID && old.release.Repo == r.Repo &&
+			old.release.PublishedAt == r.PublishedAt && old.release.FetchedAt == r.FetchedAt && old.release.Body == r.Body &&
 			old.release.Tag == r.Tag && old.release.Prerelease == r.Prerelease && slices.Equal(old.release.Assets, r.Assets) {
 			next[i] = old
 			continue
 		}
 		entry := &trackedMarketRelease{release: r}
+		entry.matched.tracked = &entry.release
+		entry.matched.tag = r.Tag
+		entry.matched.publishedAt, entry.matched.checkedAt = r.PublishedAt, r.FetchedAt
 		if err := entry.matched.matchFiles(ctx, i.Package, r); err == nil {
 			next[i] = entry
 		}

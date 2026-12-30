@@ -117,11 +117,20 @@ const (
 )
 
 type Display struct {
-	ID       string   `json:"package_id"`
-	Status   Status   `json:"status"`
-	Observed string   `json:"observed_at"`
-	Release  *Release `json:"release,omitempty"`
-	Profiles []Result `json:"profiles"`
+	Stats    *RepositoryStats `json:"stats,omitempty"`
+	ID       string           `json:"package_id"`
+	Status   Status           `json:"status"`
+	Observed string           `json:"observed_at"`
+	Release  *Release         `json:"release,omitempty"`
+	Profiles []Result         `json:"profiles"`
+}
+
+// RepositoryStats belongs to the package's repository, independent of its release.
+type RepositoryStats struct {
+	Stars    *int64   `json:"stars,omitempty"`
+	Language string   `json:"language"`
+	Topics   []string `json:"topics"`
+	Checked  string   `json:"checked_at"`
 }
 type Release struct {
 	ID         string `json:"release_id"`

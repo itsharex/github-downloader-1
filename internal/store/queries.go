@@ -29,10 +29,16 @@ const (
  LEFT JOIN download_history h ON h.task_id=(
  SELECT task_id FROM download_history WHERE entry_id=e.id
  ORDER BY completed_at DESC,task_id LIMIT 1)`
-	sqlCheckPath      = ` WHERE e.repo=(SELECT repo FROM active_library_entries WHERE id=?)`
-	sqlLibraryHistory = `SELECT e.id,h.task_id,h.path,h.tag,h.source,h.asset_id,h.release_id,
-		h.size,h.completed_at,h.verified,h.updated_at,h.sha256,h.digest_source,h.final_sha256,h.prerelease,h.catalog_origin,h.expected_sha256,h.original_name,h.original_url,h.content_uri,h.display_name,h.target_os,h.target_arch,h.target_variant
+	sqlCheckPath     = ` WHERE e.repo=(SELECT repo FROM active_library_entries WHERE id=?)`
+	sqlHistoryFields = `h.task_id,h.path,h.tag,h.source,h.asset_id,h.release_id,
+		h.size,h.completed_at,h.verified,h.updated_at,h.sha256,h.digest_source,h.final_sha256,h.prerelease,h.catalog_origin,h.expected_sha256,h.original_name,h.original_url,h.content_uri,h.display_name,h.target_os,h.target_arch,h.target_variant`
+	sqlLibraryHistory = `SELECT e.id,` + sqlHistoryFields + `
 	FROM active_library_entries e JOIN download_history h ON h.entry_id=e.id
+	ORDER BY e.id,h.completed_at DESC,h.task_id`
+	sqlRemovedDownloads = `SELECT e.repository_id,e.repo,` + sqlHistoryFields + `
+	FROM library_entries e JOIN download_history h ON h.entry_id=e.id
+	WHERE e.removed_at<>? AND e.repository_id>0 AND e.restore_pending=0
+	AND e.repository_id IN (SELECT value FROM json_each(?))
 	ORDER BY e.id,h.completed_at DESC,h.task_id`
 	sqlLibraryPaths         = `SELECT h.path FROM active_library_entries e JOIN download_history h ON h.entry_id=e.id WHERE h.content_uri=''`
 	sqlRepositoryIdentities = `SELECT repository_id,repo FROM active_library_entries ORDER BY id`
@@ -88,7 +94,10 @@ const (
 		updated_at,sha256,digest_source,final_sha256,prerelease,catalog_origin,expected_sha256,original_name,original_url,content_uri,display_name,target_os,target_arch,target_variant)
 	VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
 	sqlRecordDownloadSelectDownloadHistory = `SELECT EXISTS(SELECT 1 FROM download_history WHERE task_id=?)`
-	sqlRecordDownloadUpdateLibraryEntries  = `UPDATE library_entries SET removed_at=-9223372036854775808,tracking=1,added_at=?
+	sqlRecoverDownloadURL                  = `UPDATE download_history SET original_url=?
+	WHERE task_id=? AND path=? AND completed_at=? AND size=? AND release_id=? AND tag=? AND final_sha256=?
+	  AND asset_id=0 AND original_url='' AND content_uri='' AND path<>''`
+	sqlRecordDownloadUpdateLibraryEntries = `UPDATE library_entries SET removed_at=-9223372036854775808,tracking=1,added_at=?
 	WHERE id=? AND removed_at<>-9223372036854775808 AND removed_at<?`
 	sqlRemoveEntryUpdateLibraryEntries = `UPDATE library_entries SET removed_at=?,tracking=0 WHERE id=? AND removed_at=-9223372036854775808`
 	sqlRemovedEntryByName              = `SELECT id FROM library_entries

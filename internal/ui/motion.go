@@ -423,8 +423,12 @@ func (v *desktopShell) ioAction(icon string, label func() string, run func()) ui
 // The completion belongs to this button, never to a global "last click".
 // Async actions call done on the UI thread after the operation succeeds.
 func (v *desktopShell) feedbackButton(label func() string, run func(done func(string))) ui.Element {
+	return v.feedbackAction(emptyString, label, run)
+}
+
+func (v *desktopShell) feedbackAction(icon string, label func() string, run func(done func(string))) ui.Element {
 	result, done := v.buttonResult()
-	return v.actionButton(emptyString, label, func() {
+	return v.actionButton(icon, label, func() {
 		done(emptyString)
 		run(done)
 	}, result)

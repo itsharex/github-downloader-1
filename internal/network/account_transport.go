@@ -228,6 +228,9 @@ func (p *AccountTransport) send(ctx context.Context, endpoint string, form url.V
 	}
 	res, err := (budgetTransport{&p.service.budget, roundTripFunc(p.outbound)}).RoundTrip(req)
 	if err != nil {
+		if errors.Is(err, ErrMarketAPI) {
+			return nil, noHTTPStatus, ErrMarketAPI
+		}
 		if errors.Is(err, ErrBudget) {
 			if errors.Is(err, ErrBackgroundBudget) {
 				return nil, noHTTPStatus, backgroundLimit(RetryAt(err))

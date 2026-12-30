@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -53,6 +54,7 @@ func (e *Engine) EnqueueForGrant(ctx context.Context, selection Selection, dir s
 // Selection binds the suggested filename to the exact release asset.
 type Selection struct {
 	Mobile         *store.MobileIntent `json:"-"`
+	Redownload     bool                `json:"-"`
 	CatalogOrigin  string
 	ExpectedSHA256 string
 	Resource       Resource
@@ -98,6 +100,12 @@ func (s Selection) MatchesPending(t Task) bool {
 }
 
 func (s Selection) acceptsDigests(old Resource, expected string) bool {
+	// Rebuilding a catalog selection can revoke its only checksum. A paused
+	// task must still have independent evidence for that original expectation.
+	if s.CatalogOrigin != emptyString && expected != emptyString && s.ExpectedSHA256 == emptyString &&
+		s.Resource.SHA256 == emptyString && !strings.EqualFold(expected, old.SHA256) {
+		return false
+	}
 	// An existing official digest already enforces the same catalog checksum.
 	if expected == emptyString && old.officialDigest() {
 		expected = old.SHA256
@@ -116,6 +124,7 @@ func (s Selection) acceptsDigests(old Resource, expected string) bool {
 }
 
 type BatchResult struct {
+	Reused  []string // verified completed task IDs, excluding pending duplicates
 	Added   []Task
 	Failed  []Selection
 	Skipped int
@@ -126,9 +135,57 @@ func (e *Engine) EnqueueSelection(ctx context.Context, dir string, items []Selec
 	return result.Added, err
 }
 
-// EnqueueBatch serializes duplicate checks and reservations across desktop
-// clicks. A failure for one name does not strand already queued siblings.
+type copyCheck struct {
+	stamp fileStamp
+	err   error
+}
+
+// CompletedChecks belongs to one admission attempt. Task IDs identify immutable
+// completed downloads. Only file availability is checked outside the locks.
+type CompletedChecks struct {
+	byID map[string]copyCheck
+}
+
+func (item Selection) acceptsCopy(t Task) bool {
+	digest := t.FileDigest()
+	return !item.Redownload && item.Resource.SameAsset(t.Resource) &&
+		(item.Resource.SHA256 == emptyString || strings.EqualFold(item.Resource.SHA256, digest)) &&
+		(item.ExpectedSHA256 == emptyString || strings.EqualFold(item.ExpectedSHA256, digest))
+}
+
+// CheckCompleted may read large files. Call before taking the catalog lock.
+// A new copy from a concurrent request is handled like an in-flight duplicate.
+func (e *Engine) CheckCompleted(ctx context.Context, items []Selection) CompletedChecks {
+	if !slices.ContainsFunc(items, func(item Selection) bool { return !item.Redownload }) {
+		return CompletedChecks{}
+	}
+	tasks := slices.DeleteFunc(e.Tasks(), func(t Task) bool { return t.State != StateCompleted })
+	// Even identical copies have independent paths. A newer copy may
+	// disappear before admission, so retain a stamp for each eligible path.
+	checks := CompletedChecks{byID: make(map[string]copyCheck, len(tasks))}
+	for _, t := range tasks {
+		if ctx.Err() != nil {
+			return checks
+		}
+		// Record even ineligible copies so only a concurrent completion
+		// can appear as a new duplicate under the queue lock.
+		checks.byID[t.ID] = copyCheck{}
+		if !slices.ContainsFunc(items, func(item Selection) bool { return item.acceptsCopy(t) }) {
+			continue
+		}
+		stamp, err := e.Files.check(ctx, t.Path, t.Committed, t.FileDigest())
+		checks.byID[t.ID] = copyCheck{stamp: stamp, err: err}
+	}
+	return checks
+}
+
 func (e *Engine) EnqueueBatch(ctx context.Context, dir string, items []Selection) (BatchResult, error) {
+	return e.EnqueueCheckedBatch(ctx, dir, items, e.CheckCompleted(ctx, items))
+}
+
+// EnqueueCheckedBatch rechecks live task identities and reserves names under
+// the queue lock. No content reads take place here.
+func (e *Engine) EnqueueCheckedBatch(ctx context.Context, dir string, items []Selection, checks CompletedChecks) (BatchResult, error) {
 	if !filepath.IsAbs(dir) {
 		return BatchResult{Failed: items}, errors.New(errMsgInvalidDownloadDestination)
 	}
@@ -140,6 +197,10 @@ func (e *Engine) EnqueueBatch(ctx context.Context, dir string, items []Selection
 	var pending []Selection
 	var bytes int64
 	tasks := e.Tasks()
+	if len(checks.byID) != emptyCount {
+		slices.SortStableFunc(tasks, func(a, b Task) int { return b.CompletedAt.Compare(a.CompletedAt) })
+	}
+	var reused []string
 	var rejected []Selection
 	var failures []error
 next:
@@ -155,6 +216,8 @@ next:
 				continue
 			}
 		}
+		var checkErr error
+		var duplicate bool
 		for _, t := range tasks {
 			if t.State == StateCanceled || t.State == StateUnknown || !item.Resource.SameAsset(t.Resource) {
 				continue
@@ -166,30 +229,36 @@ next:
 				}
 				continue next
 			}
-			if item.Resource.SHA256 != emptyString && !strings.EqualFold(item.Resource.SHA256, t.FinalSHA256) {
+			if !item.acceptsCopy(t) {
 				continue
 			}
-			info, err := os.Stat(t.Path)
-			if err == nil && info.Mode().IsRegular() && info.Size() == t.Committed {
-				if item.ExpectedSHA256 != emptyString {
-					t.FinalSHA256 = strings.ToLower(item.ExpectedSHA256)
-					ok, err := matchesFile(ctx, t, t.Path)
-					if err != nil {
-						rejected = append(rejected, item)
-						failures = append(failures, err)
-						continue next
-					}
-					if !ok {
-						if filepath.Clean(dir) == filepath.Dir(t.Path) {
-							rejected = append(rejected, item)
-							failures = append(failures, errors.New(errMsgSHA256Mismatch))
-							continue next
-						}
-						continue
-					}
-				}
-				continue next
+			check, seen := checks.byID[t.ID]
+			if !seen {
+				// A task finished after the file checks began.
+				// Never report an uninspected path as a restored file.
+				duplicate = true
+				continue
 			}
+			if check.stamp.info != nil {
+				current, err := check.stamp.current(t.Path)
+				if err != nil && !errors.Is(err, os.ErrNotExist) {
+					checkErr = err
+				} else if current {
+					reused = append(reused, t.ID)
+					continue next
+				}
+			}
+			if check.err != nil {
+				checkErr = check.err
+			}
+		}
+		if duplicate {
+			continue
+		}
+		if checkErr != nil {
+			rejected = append(rejected, item)
+			failures = append(failures, checkErr)
+			continue
 		}
 		for _, prev := range pending {
 			if prev.Resource.SameAsset(item.Resource) {
@@ -209,7 +278,7 @@ next:
 		}
 		pending = append(pending, item)
 	}
-	result := BatchResult{Skipped: len(items) - len(pending) - len(rejected), Failed: rejected}
+	result := BatchResult{Reused: reused, Skipped: len(items) - len(pending) - len(rejected), Failed: rejected}
 	if len(pending) == emptyCount {
 		return result, errors.Join(failures...)
 	}

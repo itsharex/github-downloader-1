@@ -122,12 +122,9 @@ const (
 
 func TestRawCatalogAndLegacyIcons(t *testing.T) {
 	for _, kind := range []network.CatalogResource{network.CatalogList, network.CatalogLegacyIcons, network.CatalogListings} {
-		repo, tail := catRepo, catalogFile
-		switch kind {
-		case network.CatalogLegacyIcons:
-			repo, tail = ProjectCatalog, catalogIconsFile
-		case network.CatalogListings:
-			repo, tail = ProjectCatalog, catalogListings
+		repo := ProjectCatalog
+		if kind == network.CatalogList {
+			repo = catRepo
 		}
 		rawStatus, rawBody := http.StatusOK, rawJSONFile
 		rawCalls, apiCalls := emptyCount, emptyCount
@@ -149,7 +146,7 @@ func TestRawCatalogAndLegacyIcons(t *testing.T) {
 				if kind == network.CatalogListings && !network.IsMarketRequest(req.Context()) {
 					t.Fatal(req.URL)
 				}
-				if req.URL.String() != repositoryAPIBase+repo+tail+catSHA || req.Header.Get(headerAccept) != CatalogMedia {
+				if req.URL.String() != repositoryAPIBase+repo+catalogFile+catSHA || req.Header.Get(headerAccept) != CatalogMedia {
 					t.Fatal(req.URL)
 				}
 				apiCalls++
@@ -172,6 +169,13 @@ func TestRawCatalogAndLegacyIcons(t *testing.T) {
 		for _, status := range []int{http.StatusOK, http.StatusNotFound, http.StatusBadGateway} {
 			rawStatus = status
 			before := apiCalls
+			if kind != network.CatalogList {
+				data, err := load()
+				if apiCalls != before || data != nil || (err == nil) != (status == http.StatusNotFound) {
+					t.Fatal(status, err, apiCalls)
+				}
+				continue
+			}
 			if data, err := load(); err != nil || string(data) != apiJSONFile || apiCalls != before+singleItem {
 				t.Fatal(status, err, rawCalls, apiCalls)
 			}

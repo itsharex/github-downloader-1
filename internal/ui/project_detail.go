@@ -188,7 +188,9 @@ func (p *projectSearch) inspector(choice *app.SearchSelection, panel ui.Element)
 	ui.Row().Style(rowStyle, s.Gap(dip4), s.MinHeight(dip50), s.Shrink(dip0), s.When(compact, s.Align(s.Start))).Children(func() {
 		inspectorArt(name, func() *ui.Bitmap { return image })
 		ui.Show(hasRelease, func() {
-			ui.Row().Style(flexible, s.Align(s.Center), s.Gap(dip4), s.When(compact, s.Direction(s.Vertical), s.Align(s.Start))).Children(func() {
+			group := ui.Row().Style(flexible, s.Align(s.Center), s.Gap(dip4), s.When(compact, s.Direction(s.Vertical), s.Align(s.Start)))
+			space := group.Size()
+			group.Children(func() {
 				ui.Row().Style(s.Dynamic(func() s.Attr {
 					if compact() {
 						return s.Width(s.Fill)
@@ -199,11 +201,21 @@ func (p *projectSearch) inspector(choice *app.SearchSelection, panel ui.Element)
 						return v.releaseKind(release())
 					})
 				})
-				trigger := v.inspectorVersion(release, func() bool { return busy() && !refreshing.Get() }, latest)
+				trigger := v.inspectorVersion(release, func() bool { return busy() && !refreshing.Get() }, latest).
+					Style(s.Dynamic(func() s.Attr {
+						// Reserve space for the repository link and release badge.
+						const headingWidth = dip192
+						width := space.Get().Width - headingWidth
+						if compact() || width >= dip185 {
+							return s.Of()
+						}
+						return s.Of(s.MaxWidth(max(dip72, width)), s.Padding(dip0, dip4), s.Gap(dip2))
+					})).
+					TooltipTruncated()
 				v.releaseMenu(trigger, release, choice, busy, func(item github.Release) {
 					refreshing.Set(false)
 					choose(item)
-				}, failed, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: dip5})
+				}, failed, nil, func() bool { return true })
 			})
 			v.inspectorLink(release, iconGitHub)
 		}, func() {
@@ -241,7 +253,7 @@ func (p *projectSearch) inspector(choice *app.SearchSelection, panel ui.Element)
 		})
 		v.searchNotes(tab, id, repo, release)
 		ui.Column().Hidden(func() bool { return tab.Get() != keyReleaseAssets }).Style(pageFill, s.Gap(dip8)).Children(func() {
-			v.releaseAssets(release, tab, v.prepareInspectorAssets(release), false, nil)
+			v.releaseAssets(release, tab, v.prepareInspectorAssets(release, nil), false, nil)
 		})
 	})
 	v.introduction(tab, id, repo, introSearch, nil)

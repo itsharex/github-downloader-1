@@ -43,6 +43,7 @@ type SearchPage struct {
 	Items         []SearchResult
 	Total         int
 	More, Partial bool
+	FetchedAt     time.Time `json:"-"` // Restored from the original cache insertion time.
 	StaleAt       time.Time // Original fetch time when an expired page was reused.
 }
 
@@ -127,6 +128,9 @@ func (c *Client) SearchPageFor(ctx context.Context, term string, page int, accou
 		return SearchPage{}, ErrSearchResponse
 	}
 	result, err = decodeSearch(data, req.URL, res.Header.Values(previewLinkHeader))
+	if err == nil {
+		result.FetchedAt = time.Now()
+	}
 	if !current() {
 		return SearchPage{}, auth.ErrChanged
 	}

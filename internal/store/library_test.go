@@ -128,12 +128,27 @@ func TestHistoryAndRemovalAcrossRestart(t *testing.T) {
 	requireOK(t, db.RemoveEntry(ctx, entry.ID))
 	requireOK(t, db.Close())
 	db = openLibrary(t, path)
+	removed, err := db.RemovedDownloads(ctx, []int64{sampleID42})
+	requireOK(t, err)
+	if !reflect.DeepEqual(removed[sampleID42].History, entry.History) || removed[sampleID42].Repo != testExampleProject {
+		t.Fatal(removed)
+	}
+	other, err := db.RemovedDownloads(ctx, []int64{sampleID23})
+	requireOK(t, err)
+	if len(other) != emptyCount {
+		t.Fatal(other)
+	}
 	requireOK(t, db.RecordDownload(ctx, testExampleProject2, sampleCount0, newer))
 	requireOK(t, db.RecordDownload(ctx, testExampleProject2, sampleCount0, History{TaskID: testDelayed, CompletedAt: newer.CompletedAt.Add(-time.Hour)}))
 	entries(t, db, sampleCount0)
 	readded := time.Now()
 	requireOK(t, db.RecordDownload(ctx, testExampleProject2, sampleCount42, History{TaskID: testReturn, CompletedAt: time.Now().UTC().Add(time.Second)}))
 	resumed := entries(t, db, sampleCount1)[firstIndex]
+	removed, err = db.RemovedDownloads(ctx, []int64{sampleID42})
+	requireOK(t, err)
+	if len(removed) != emptyCount {
+		t.Fatal(removed)
+	}
 	if resumed.AddedAt.Before(readded) || !resumed.Tracking || resumed.RepositoryID != sampleID42 || len(resumed.History) != wantCount4 || resumed.History[firstIndex].TaskID != testReturn {
 		t.Fatal(resumed)
 	}

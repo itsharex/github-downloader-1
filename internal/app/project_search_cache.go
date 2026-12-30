@@ -155,6 +155,7 @@ func (a *App) rememberSearchPage(key searchPageKey, result github.SearchPage, sa
 	} else if len(result.Items) == emptyCount {
 		ttl = searchEmptyLifetime
 	}
+	result.FetchedAt = saved
 	cache.pages[key] = cachedSearchPage{result: result, saved: saved, expires: saved.Add(ttl), used: time.Now()}
 }
 
@@ -320,7 +321,7 @@ func (a *App) fetchProjectPage(ctx context.Context, key searchPageKey, p *pendin
 
 // Called under search.mu. A refreshed ranking makes earlier page boundaries invalid.
 func (a *App) commitSearchPage(ctx context.Context, key searchPageKey, result github.SearchPage, refresh bool) error {
-	now := time.Now()
+	now := result.FetchedAt
 	var obsolete []searchPageKey
 	if refresh {
 		for next := key; next.page < network.SearchPageLimit; {

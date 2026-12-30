@@ -108,7 +108,9 @@ func openApp(ctx context.Context, dataDir, filename string, systemDNS, mobile bo
 		}
 		dataDir = filepath.Join(dir, applicationDirName)
 	}
-	db, err := store.Open(filepath.Join(dataDir, filename))
+	dbPath := filepath.Join(dataDir, filename)
+	_, statErr := os.Stat(dbPath)
+	db, err := store.Open(dbPath)
 	if err != nil {
 		return nil, err
 	}
@@ -122,7 +124,16 @@ func openApp(ctx context.Context, dataDir, filename string, systemDNS, mobile bo
 		return nil, errors.Join(err, db.Close())
 	}
 	var fallback bool
-	if err := db.Get(ctx, fallbackSettingsKey, &fallback); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	// Existing installations without a saved switch used the off default.
+	err = db.Get(ctx, fallbackSettingsKey, &fallback)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+		if !mobile && errors.Is(statErr, os.ErrNotExist) {
+			fallback = true
+			err = db.Put(ctx, fallbackSettingsKey, fallback)
+		}
+	}
+	if err != nil {
 		net.Close()
 		return nil, errors.Join(err, db.Close())
 	}
@@ -137,7 +148,9 @@ func openApp(ctx context.Context, dataDir, filename string, systemDNS, mobile bo
 	a := &App{mobile: mobile, dataDir: dataDir, portable: portable, scanSession: rand.Text(), Store: db, Hosts: hosts, Network: net, GitHub: client, Downloads: engine,
 		Library: library.New(db, client, library.NewIcons(db, net, dataDir)), wake: make(chan struct{}, signalBuffer)}
 	a.Introductions = readme.New(dataDir, client, net)
+	a.Introductions.LogLoad = a.recordReadme
 	engine.RouteLog = a.recordRoute
+	net.SetAPILog(a.recordRoute)
 	a.prefs.baseline = systemDNS
 	if err := a.load(ctx); err != nil {
 		return nil, errors.Join(err, a.Close())
@@ -158,6 +171,7 @@ func openApp(ctx context.Context, dataDir, filename string, systemDNS, mobile bo
 		}
 		return a, nil
 	}
+	engine.CheckCatalogTask = a.checkDesktopCatalogTask
 	if err := a.loadBackup(ctx); err != nil {
 		return nil, errors.Join(err, a.Close())
 	}
@@ -192,7 +206,7 @@ func (a *App) Close() error {
 	return a.Store.Close()
 }
 
-// SetFallback stores the explicit opt-in for the reviewed attachment service.
+// SetFallback stores the user's attachment channel preference.
 func (a *App) SetFallback(ctx context.Context, enabled bool) error {
 	if err := a.Store.Put(ctx, fallbackSettingsKey, enabled); err != nil {
 		return err

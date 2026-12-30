@@ -150,6 +150,14 @@ func (s *SearchSelection) rejectParent(ctx context.Context, cause error) error {
 	return s.revoke(ctx, cause)
 }
 
+type verifiedSearchParent struct{}
+
+// WithSearchParent lets the caller keep a verified public observation even
+// when the subsequent release lookup fails. Cached releases never report one.
+func WithSearchParent(ctx context.Context, receive func(Repository) error) context.Context {
+	return context.WithValue(ctx, verifiedSearchParent{}, receive)
+}
+
 func (s *SearchSelection) verify(ctx context.Context) (Repository, error) {
 	var parent publicRepository
 	if _, err := s.source.get(ctx, emptyString, &parent); err != nil {
@@ -164,7 +172,16 @@ func (s *SearchSelection) verify(ctx context.Context) (Repository, error) {
 	if !parent.public() || parent.ID <= unsetID || (s.ID != unsetID && s.ID != parent.ID) || !strings.EqualFold(parent.FullName, s.Owner+slash+s.Repo) {
 		return Repository{}, s.rejectParent(ctx, ErrSubscriptionIdentity)
 	}
-	return parent.Repository, s.shared.confirmRepositoryIdentity(ctx, s.Owner, s.Repo, parent.ID)
+	if err := s.shared.confirmRepositoryIdentity(ctx, s.Owner, s.Repo, parent.ID); err != nil {
+		return Repository{}, err
+	}
+	if receive, ok := ctx.Value(verifiedSearchParent{}).(func(Repository) error); ok {
+		parent.FetchedAt = time.Now().UTC()
+		if err := receive(parent.Repository); err != nil {
+			return Repository{}, err
+		}
+	}
+	return parent.Repository, nil
 }
 
 func (s *SearchSelection) query(tag string) Query {

@@ -113,6 +113,7 @@ type phone struct {
 	history                           *ui.Signal[map[string][]downloader.Task]
 	tasks                             *ui.Signal[[]*ui.Signal[transferRow]]
 	catalog                           *ui.Signal[*marketList]
+	cancelArtwork                     context.CancelFunc
 	loading, marketRefreshing         *ui.Signal[bool]
 	cancelMarket                      context.CancelFunc
 	nextMarketPage                    func()

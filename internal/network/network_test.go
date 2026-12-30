@@ -21,6 +21,36 @@ import (
 	"time"
 )
 
+func TestManualRetryDuringLocalCooldown(t *testing.T) {
+	for _, transient := range []bool{true, false} {
+		s := New(nil, true)
+		t.Cleanup(s.Close)
+		s.lookup = func(context.Context, string, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr(test1111)}, nil
+		}
+		dials := emptyCount
+		s.dialSocket = func(context.Context, string, string) (net.Conn, error) {
+			dials++
+			return nil, io.ErrUnexpectedEOF
+		}
+		s.rejectAddress(githubHost, test1111, transient)
+		for n, manual := range []bool{false, true, true} {
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, assetTestURL, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _, err = s.DoAsset(req, AssetPolicy{ManualRetry: manual})
+			if transient && n == singleItem {
+				if dials != singleItem || !errors.Is(err, io.ErrUnexpectedEOF) {
+					t.Fatal(n, dials, err)
+				}
+			} else if AddressReason(err) != AddressCooling || RouteReason(err) != AddressCooling {
+				t.Fatal(n, dials, err)
+			}
+		}
+	}
+}
+
 func TestParseHosts(t *testing.T) {
 	entries, err := ParseHosts([]byte(fixtureParseHosts))
 	if err != nil {

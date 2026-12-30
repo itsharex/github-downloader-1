@@ -344,8 +344,9 @@ func TestSubscriptionEditor(t *testing.T) {
 					t.Fatal(msgMissingDetailsDialogOrTabStrip)
 				}
 				size := v.viewport.Get()
-				if math.Abs(float64(dialog.Bounds.W)-float64(min(readingWidth(size), introExpectedDialogMax))) > testDIP0p5 || math.Abs(float64(dialog.Bounds.H)-float64(readingHeight(size))) > testDIP0p5 {
-					t.Fatalf(msgDetailsAtVExpectedReadingSizeV, size, min(readingWidth(size), introExpectedDialogMax), readingHeight(size), dialog.Bounds)
+				wantWidth := min(readingWidth(size), introExpectedDialogMax)
+				if math.Abs(float64(dialog.Bounds.W-wantWidth)) > testDIP0p5 || math.Abs(float64(dialog.Bounds.H-readingHeight(size))) > testDIP0p5 {
+					t.Fatalf(msgDetailsAtVExpectedReadingSizeV, size, wantWidth, readingHeight(size), dialog.Bounds)
 				}
 				for _, next := range []string{keyReleaseNotes, keyReleaseAssets, keyAppDetails, subTab} {
 					hit(next)

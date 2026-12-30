@@ -31,6 +31,7 @@ const (
 	keyDetailFiles      = "detail_files"
 	keyDetailStars      = "detail_stars"
 	keyDetailLanguage   = "detail_language"
+	keyDetailTopics     = "detail_topics"
 	keyDetailRetry      = "detail_retry"
 )
 
@@ -82,8 +83,10 @@ type appDetail struct {
 	download                           func(github.Asset)
 }
 
+func (v *desktopShell) wideDetail() bool { return readingWidth(v.viewport.Get()) >= dip860 }
+
 func (v *desktopShell) applicationDetail(d appDetail) {
-	wide := func() bool { return readingWidth(v.viewport.Get()) >= dip860 }
+	wide := v.wideDetail
 	ui.Column().Style(detailPanel, s.Width(s.Fill), s.Shrink(dip0)).Children(func() {
 		v.detailHeader(d, wide)
 		v.detailTabs(d)
@@ -160,9 +163,52 @@ func (v *desktopShell) detailTabs(d appDetail) {
 	})
 }
 
+type detailScrollPosition struct{ y, limit float32 }
+
+func detailPosition(scroll *ui.ScrollState) detailScrollPosition {
+	return detailScrollPosition{scroll.Y(), scroll.MaxY()}
+}
+
+// A larger viewport can clamp the offset for a single layout pass or
+// until the window is restored. User scrolling supersedes that offset.
+func (now detailScrollPosition) restore(scroll *ui.ScrollState, prev detailScrollPosition, clipped *float32) {
+	switch {
+	case now.limit < prev.y && now.y == now.limit:
+		*clipped = max(*clipped, prev.y)
+	case now.limit > prev.limit && *clipped > prev.limit && prev.y == prev.limit:
+		scroll.ScrollTo(dip0, *clipped)
+		if now.limit >= *clipped {
+			*clipped = dip0
+		}
+	case now.y < now.limit:
+		*clipped = dip0
+	}
+}
+
+func trackDetailScroll() *ui.ScrollState {
+	scroll := ui.NewScrollState()
+	var clipped float32
+	ui.Watch(func() detailScrollPosition { return detailPosition(scroll) }, func(now, prev detailScrollPosition) {
+		now.restore(scroll, prev, &clipped)
+	})
+	return scroll
+}
+
 func (v *desktopShell) detailOverview(d appDetail, wide func() bool) {
 	// Both children stay mounted during resizing. Only the visual order changes.
-	body := scrollView().Hidden(func() bool { return d.tab.Get() != keyAppDetails }).Style(flexible, insetScrollStyle)
+	scroll := trackDetailScroll()
+	history := trackDetailScroll()
+	body := scrollView().TrackScroll(scroll).Hidden(func() bool { return d.tab.Get() != keyAppDetails }).Style(flexible, insetScrollStyle)
+	// The wide layout clamps the outer offset to zero. Keep the stacked
+	// position separately from the two inner scroll views.
+	var stackedY float32
+	ui.Watch(func() bool { return d.tab.Get() == keyAppDetails && !wide() }, func(stacked, wasStacked bool) {
+		if wasStacked {
+			stackedY = scroll.Y()
+		} else if stacked {
+			scroll.ScrollTo(dip0, stackedY)
+		}
+	})
 	bounds := body.Size()
 	body.Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(detailColumnGap), s.Align(s.Start), s.When(wide, s.Direction(s.Horizontal), s.Reverse(true))).Children(func() {
@@ -172,7 +218,8 @@ func (v *desktopShell) detailOverview(d appDetail, wide func() bool) {
 				}
 				return s.Of(s.Width(s.Fill), s.MaxHeight(dip260))
 			})).Children(func() {
-				scrollView().Style(insetScrollStyle, s.MinHeight(dip0), s.Shrink(flexUnit)).Children(func() {
+				// In stacked mode the outer overview already uses the track in the dialog padding.
+				scrollView().TrackScroll(history).Style(s.AlignSelf(s.Stretch), s.When(wide, insetScrollStyle), s.MinHeight(dip0), s.Shrink(flexUnit)).Children(func() {
 					v.detailSummary(d, wide)
 				})
 			})
@@ -181,7 +228,8 @@ func (v *desktopShell) detailOverview(d appDetail, wide func() bool) {
 				if wide() {
 					return s.Of(flexible, s.Height(height))
 				}
-				return s.Of(s.Width(s.Fill), s.Height(max(height, dip320)), s.Shrink(dip0))
+				// Keep the toolbar reachable when the outer overview scrolls to the bottom.
+				return s.Of(s.Width(s.Fill), s.Height(height), s.Shrink(dip0))
 			})).Children(func() {
 				description := func() string {
 					if c := d.card(); c != nil {
@@ -210,7 +258,11 @@ func (v *desktopShell) detailSummary(d appDetail, wide func() bool) {
 			}
 			return flexible
 		})
-		ui.Column().Style(column, s.Gap(dip12)).Children(func() {
+		showPublished := func(r detailVersion) bool {
+			return r.tag != emptyString && !r.published.IsZero()
+		}
+		compact := func() bool { return !wide() && showPublished(d.version()) }
+		ui.Column().Style(column, s.Gap(dip12), s.When(compact, s.Gap(dip6))).Children(func() {
 			ui.DynamicOn(d.version, func(r detailVersion) {
 				line(func() {
 					ui.Text(v.tr(keyDetailVersion)).Style(captionStyle)
@@ -218,6 +270,9 @@ func (v *desktopShell) detailSummary(d appDetail, wide func() bool) {
 				})
 				if r.tag == emptyString {
 					return
+				}
+				if showPublished(r) {
+					v.detailValue(keyMarketPublishedTime, date(r.published))
 				}
 				if r.installer.Name != emptyString {
 					ui.Column().Style(s.Width(s.Fill), s.Padding(dip10, dip12), s.Gap(dip4), s.Radius(dip10), s.Background(pair(hexF2F5FF, detailInstallerDark))).Children(func() {
@@ -251,8 +306,15 @@ func (v *desktopShell) detailMetadata(d appDetail) {
 		} else if last == emptyString {
 			last = v.tr(keyUnknownVersion)()
 		}
-		v.detailValue(keyLibraryDownloaded, last)
-		if c.Metadata.Stars != nil || c.Metadata.Language != emptyString || d.repo != emptyString {
+		if c.Last().Path != emptyString {
+			v.downloadLocation(*c).Style(rowStyle, s.Shrink(dip0)).Children(func() {
+				ui.Text(v.tr(keyLibraryDownloaded)).Style(captionStyle, s.Shrink(dip0))
+				ui.Text(last).Style(labelStyle, s.FontSize(fontSize12), flexible, s.SingleLine(true), s.TextAlign(s.End)).TooltipTruncated()
+			})
+		} else {
+			v.detailValue(keyLibraryDownloaded, last)
+		}
+		if c.Metadata.Stars != nil || c.Metadata.Language != emptyString || len(c.Metadata.Topics) != emptyCount || d.repo != emptyString {
 			detailSectionGap()
 		}
 		if c.Metadata.Stars != nil {
@@ -260,6 +322,9 @@ func (v *desktopShell) detailMetadata(d appDetail) {
 		}
 		if c.Metadata.Language != emptyString {
 			v.detailValue(keyDetailLanguage, c.Metadata.Language)
+		}
+		if len(c.Metadata.Topics) != emptyCount {
+			v.detailValue(keyDetailTopics, strings.Join(c.Metadata.Topics, catalogSeparator))
 		}
 	})
 	if d.repo != emptyString {
@@ -273,6 +338,12 @@ func (v *desktopShell) detailMetadata(d appDetail) {
 
 func detailSectionGap() {
 	ui.Box().Style(s.Height(dip6), s.Shrink(dip0))
+}
+
+func (v *desktopShell) downloadLocation(c library.Card) ui.Element {
+	return ui.Button(emptyString).Label(v.tr(keyShowFile)).Tooltip(v.tr(keyShowFile)).
+		Style(quietButtonStyle, s.Padding(dip0), s.Hover(s.TextColor(accentText))).
+		OnClick(func() { v.inspectAssetFiles(recentCopies(c), true) })
 }
 
 func (v *desktopShell) detailValue(key, value string) {

@@ -21,23 +21,48 @@ type iconIndex struct {
 	Parts    []string `json:"parts"`
 }
 
-// JoinIconParts accepts only the canonical partition of one snapshot. Every
-// part except the last has a fixed length, including for multibyte JSON.
-func JoinIconParts(ctx context.Context, data []byte, id, snapshot string, cached []byte, read func(context.Context, int, string) ([]byte, error)) ([]byte, error) {
+func readIconIndex(data []byte, id, snapshot string) (iconIndex, error) {
 	var index iconIndex
 	if len(data) > IconPartBytes || decode(data, &index) != nil ||
 		index.Version != iconIndexVersion || index.ID != id || index.Snapshot != snapshot ||
 		index.Size <= IconPartBytes || index.Size > MaxIconsBytes ||
 		len(index.Parts) < minIconParts || len(index.Parts) != (index.Size-one)/IconPartBytes+one {
-		return nil, ErrInvalid
+		return iconIndex{}, ErrInvalid
 	}
 	for _, sha := range append(index.Parts, index.SHA) {
 		if len(sha) != maxDigest {
-			return nil, ErrInvalid
+			return iconIndex{}, ErrInvalid
 		}
 		if _, err := hex.DecodeString(sha); err != nil {
-			return nil, ErrInvalid
+			return iconIndex{}, ErrInvalid
 		}
+	}
+	return index, nil
+}
+
+func (index iconIndex) verify(pack []byte) error {
+	if len(pack) != index.Size || Digest(pack) != index.SHA {
+		return ErrChanged
+	}
+	return nil
+}
+
+// VerifyIconPack checks an already assembled pack against its authenticated
+// partition index without reading the individual parts again.
+func VerifyIconPack(data []byte, id, snapshot string, pack []byte) error {
+	index, err := readIconIndex(data, id, snapshot)
+	if err != nil {
+		return err
+	}
+	return index.verify(pack)
+}
+
+// JoinIconParts accepts only the canonical partition of one snapshot. Every
+// part except the last has a fixed length, including for multibyte JSON.
+func JoinIconParts(ctx context.Context, data []byte, id, snapshot string, cached []byte, read func(context.Context, int, string) ([]byte, error)) ([]byte, error) {
+	index, err := readIconIndex(data, id, snapshot)
+	if err != nil {
+		return nil, err
 	}
 	// Workers own disjoint ranges. A failed part cancels the remaining reads
 	// and no bytes are published until the complete digest matches.
@@ -75,8 +100,8 @@ func JoinIconParts(ctx context.Context, data []byte, id, snapshot string, cached
 	if err := context.Cause(ctx); err != nil {
 		return nil, err
 	}
-	if Digest(result) != index.SHA {
-		return nil, ErrChanged
+	if err := index.verify(result); err != nil {
+		return nil, err
 	}
 	return result, nil
 }

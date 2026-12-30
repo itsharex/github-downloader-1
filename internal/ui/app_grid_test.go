@@ -385,6 +385,12 @@ func TestCompactCardStatesAndActions(t *testing.T) {
 			if !tt.HasExactText(v.tr(keyCompactPreview)()) || !tt.HasExactText(compactTestTag) || tt.HasExactText(compactTestPrevious) {
 				t.Fatal(lang, width)
 			}
+			for _, key := range []string{keyReleasePreview, keyRefreshFailed} {
+				mark, ok := tt.AccessNamed(v.tr(key)())
+				if !ok || mark.Bounds.W < dip16 || mark.Bounds.H < dip16 {
+					t.Error(lang, width, key, mark.Bounds)
+				}
+			}
 			menuPreview(t, tt, t.Name()+hyphen+lang+hyphen+fmt.Sprint(width))
 			title, ok := tt.AccessByRole(ui.RoleLink, cards[secondIndex].Name())
 			action, found := tt.AccessByRole(ui.RoleButton, v.tr(keyCompactVersions)())
@@ -534,6 +540,59 @@ func TestCompactTileMenuAndSelection(t *testing.T) {
 	tt.Frame()
 	if !v.categories.selected.Has(cards[secondIndex].ID) || v.inspecting.Peek().id != unsetID {
 		t.Fatal(v.categories.selected.PeekLen(), v.inspecting.Peek())
+	}
+}
+
+func TestCompactSizeClearance(t *testing.T) {
+	const (
+		minimumGridWidth = 1420
+		smallBytes       = 16 * million
+		largeBytes       = 12400 * million
+		largeLabel       = "12.4GB"
+		belowGB          = "1000MB"
+	)
+	if got := compactFileSize(compactGigabyte - singleItem); got != belowGB {
+		t.Fatal(got)
+	}
+	if got := compactFileSize(largeBytes); got != largeLabel {
+		t.Fatal(got)
+	}
+	tt, v := shellFixture(t)
+	tt.SetReduceMotion(true)
+	tt.SetScale(testRatio1p5)
+	cards := sampleCards(cardCount1)
+	c := &cards[firstIndex]
+	c.RecommendedBytes = testDIP300 * million
+	v.cards.Set(cards)
+	v.page.Set(pageLibrary)
+	tt.Frame()
+	click(t, tt, v.tr(keyGridShowCompact)())
+	for _, width := range []float32{testDIP820, testDIP1180, minimumGridWidth, testDIP1440, testDIP1920} {
+		tt.Resize(width, testDIP900)
+		tt.Frame()
+		tt.Advance(time.Second)
+		more, ok := tt.AccessNamed(fmt.Sprintf(v.tr(keyCategoryMore)(), c.Name()))
+		art, found := tt.AccessByRole(ui.RoleButton, v.tr(keyAppDetails)())
+		tile := v.categories.cardAnchors[c.ID].Bounds()
+		if !ok || !found || more.Bounds.X < art.Bounds.X+art.Bounds.W+dip6 || tile.X+tile.W-more.Bounds.X-more.Bounds.W < dip7 {
+			t.Error(width, art.Bounds, more.Bounds)
+		}
+		menuPreview(t, tt, fmt.Sprint(t.Name(), hyphen, width))
+	}
+	const wideBytes = 88800 * million
+	for _, n := range []int64{smallBytes, testDIP300 * million, compactGigabyte - singleItem, largeBytes, wideBytes} {
+		updated := *c
+		updated.RecommendedBytes = n
+		v.cards.Set([]library.Card{updated})
+		tt.Frame()
+		tt.Advance(time.Second)
+		button, ok := tt.AccessNamed(fmt.Sprintf(v.tr(keyCategoryMore)(), c.Name()))
+		label := compactFileSize(n)
+		text, found := tt.Find(label)
+		if !ok || !found || button.Bounds.H > dip18 || text.X < button.Bounds.X+dip3 || text.X+text.W > button.Bounds.X+button.Bounds.W-dip3 {
+			t.Error(label, text, button.Bounds)
+		}
+		menuPreview(t, tt, t.Name()+hyphen+label)
 	}
 }
 

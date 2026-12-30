@@ -116,6 +116,15 @@ func (s *Store) recordDownload(ctx context.Context, repo string, repositoryID in
 		if data != nil {
 			return ErrUnconfirmedHistory
 		}
+		// Recover the URL before clearing an old task without re-adding a
+		// removed application or replacing a newer download at the same path.
+		if h.AssetID == unsetID && h.OriginalURL != emptyString && h.Path != emptyString {
+			if _, err = tx.ExecContext(ctx, sqlRecoverDownloadURL, h.OriginalURL, h.TaskID, h.Path,
+				timestamp(h.CompletedAt), h.Size, h.ReleaseID, h.Tag, h.FinalSHA256); err != nil {
+				return err
+			}
+			return tx.Commit()
+		}
 		return nil
 	}
 	id, err := downloadEntry(ctx, tx, repo, repositoryID, h.CompletedAt)
@@ -385,18 +394,53 @@ func attachLibraryHistory(ctx context.Context, tx *sql.Tx, entries []Entry) erro
 	i := firstIndex
 	for rows.Next() {
 		var h History
-		var id, completed int64
-		if err = rows.Scan(&id, &h.TaskID, &h.Path, &h.Tag, &h.Source, &h.AssetID, &h.ReleaseID,
-			&h.Size, &completed, &h.Verified, &h.UpdatedAt, &h.SHA256, &h.DigestSource, &h.FinalSHA256, &h.Prerelease, &h.CatalogOrigin, &h.ExpectedSHA256, &h.OriginalName, &h.OriginalURL, &h.ContentURI, &h.DisplayName, &h.TargetOS, &h.TargetArch, &h.TargetVariant); err != nil {
+		var id int64
+		if err = h.scanDownload(rows, &id); err != nil {
 			return err
 		}
 		for entries[i].ID < id {
 			i++
 		}
-		h.CompletedAt = instant(completed)
 		entries[i].History = append(entries[i].History, h)
 	}
 	return rows.Err()
+}
+
+func (h *History) scanDownload(rows *sql.Rows, keys ...any) error {
+	var completed int64
+	err := rows.Scan(append(keys, &h.TaskID, &h.Path, &h.Tag, &h.Source, &h.AssetID, &h.ReleaseID,
+		&h.Size, &completed, &h.Verified, &h.UpdatedAt, &h.SHA256, &h.DigestSource, &h.FinalSHA256, &h.Prerelease, &h.CatalogOrigin, &h.ExpectedSHA256, &h.OriginalName, &h.OriginalURL, &h.ContentURI, &h.DisplayName, &h.TargetOS, &h.TargetArch, &h.TargetVariant)...)
+	if err == nil {
+		h.CompletedAt = instant(completed)
+	}
+	return err
+}
+
+// RemovedDownloads reads successful downloads without restoring membership or preferences.
+func (s *Store) RemovedDownloads(ctx context.Context, ids []int64) (map[int64]Entry, error) {
+	if len(ids) == emptyCount {
+		return nil, nil
+	}
+	data, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, sqlRemovedDownloads, noTimestamp, string(data))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[int64]Entry)
+	for rows.Next() {
+		var e Entry
+		var h History
+		if err := h.scanDownload(rows, &e.RepositoryID, &e.Repo); err != nil {
+			return nil, err
+		}
+		e.History = append(out[e.RepositoryID].History, h)
+		out[e.RepositoryID] = e
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) HistoryPaths(ctx context.Context) ([]string, error) {

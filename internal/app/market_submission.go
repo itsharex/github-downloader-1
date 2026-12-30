@@ -52,7 +52,7 @@ func (a *App) checkMarketListing(ctx context.Context, repoID int64) (CatalogPrev
 			return CatalogPreview{}, ErrCatalogWait
 		}
 	}
-	preview, err := a.previewSource(ctx, github.ProjectCatalog, prior)
+	preview, err := a.readSource(network.MarketRequest(ctx), github.ProjectCatalog, prior, a.marketReader())
 	if err != nil {
 		return CatalogPreview{}, err
 	}

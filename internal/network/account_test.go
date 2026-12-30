@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
 	"testing"
@@ -316,5 +317,57 @@ func TestMixedProbeQuotaIsolation(t *testing.T) {
 	s.budget.observeResource(sampleCount123, apiHost, graphResource, r, now)
 	if !s.BackgroundGraphRetryAt(sampleCount234).Equal(now.Add(testSeconds120 * time.Second)) {
 		t.Fatal(msgSharedRetryTimeLost)
+	}
+}
+
+func TestMarketAccountRefScopeAndAPILog(t *testing.T) {
+	const endpoint = catalogRepositoryURL
+	s := New(nil, true)
+	defer s.Close()
+	var events []RouteEvent
+	s.SetAPILog(func(e RouteEvent) { events = append(events, e) })
+	transport := s.NewAccountTransport()
+	ctx := MarketRequest(t.Context())
+	transport.readTransport(testListAccountID, nil).(*http.Transport).RegisterProtocol(httpsScheme, diagnosticTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() != endpoint {
+			t.Fatal(r.URL)
+		}
+		httptrace.ContextClientTrace(r.Context()).WroteRequest(httptrace.WroteRequestInfo{})
+		res := budgetResponse(r, http.StatusOK)
+		res.Header.Set(testListVersionField, testListVersion)
+		return res, nil
+	}))
+	if _, err := transport.API(t.Context(), testListAccountID, endpoint+CatalogRefPath, testListCredential); !errors.Is(err, ErrAccountEndpoint) {
+		t.Fatal(err)
+	}
+	for _, target := range []string{endpoint + CatalogRefPath, endpoint + testListQuery, endpoint + testListTag, catalogRepositoryURL + CatalogFilePath, urlApiGithubCom + pathReposAB + CatalogRefPath} {
+		if _, err := transport.API(ctx, testListAccountID, target, testListCredential); !errors.Is(err, ErrAccountEndpoint) {
+			t.Fatal(target, err)
+		}
+	}
+	if _, err := transport.API(ctx, testListAccountID, endpoint, testListCredential); !errors.Is(err, ErrMarketAPI) || len(events) != singleItem || events[firstIndex].API != APIBlocked || !events[firstIndex].Authenticated {
+		t.Fatal(err, events)
+	}
+	events = nil
+	res, err := transport.API(t.Context(), testListAccountID, endpoint, testListCredential)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if len(events) != singleItem || events[firstIndex].API != APISent || !events[firstIndex].Authenticated || events[firstIndex].Resource != coreResource || events[firstIndex].Stage != apiRepository {
+		t.Fatal(events)
+	}
+	limited := budgetResponse(nil, http.StatusForbidden)
+	limited.Header.Set(headerXRateLimitRemaining, zeroText)
+	s.budget.observe(apiHost, limited, time.Now())
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, endpoint, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = (budgetTransport{budget: &s.budget}).RoundTrip(req); !errors.Is(err, ErrBudget) {
+		t.Fatal(err)
+	}
+	if len(events) != sampleCount2 || events[secondIndex].API != APIBlocked || events[secondIndex].Authenticated || events[secondIndex].Stage != apiRepository {
+		t.Fatal(events)
 	}
 }

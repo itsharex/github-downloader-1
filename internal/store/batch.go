@@ -9,7 +9,8 @@ import (
 const (
 	sqlReadSettings     = `SELECT key,value FROM settings WHERE key IN (SELECT value FROM json_each(?))`
 	sqlMissingDownloads = `SELECT value FROM json_each(?) AS ids
- WHERE NOT EXISTS (SELECT 1 FROM download_history h WHERE h.task_id=ids.value)`
+ WHERE NOT EXISTS (SELECT 1 FROM download_history h WHERE h.task_id=ids.value
+   AND NOT (h.asset_id=0 AND h.original_url='' AND h.content_uri='' AND h.path<>''))`
 )
 
 // Settings contains only the requested keys. A nil value denotes a known
@@ -51,8 +52,8 @@ func (s *Store) ReadSettings(ctx context.Context, keys []string, values Settings
 	return rows.Err()
 }
 
-// MissingDownloads skips previously indexed tasks. RecordDownload still
-// checks the task ID inside the write transaction.
+// MissingDownloads includes desktop rows that still need the original URL
+// from a completed task. RecordDownload rechecks the identity before writing.
 func (s *Store) MissingDownloads(ctx context.Context, ids []string) (map[string]bool, error) {
 	if len(ids) == emptyCount {
 		return nil, nil

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -20,10 +21,11 @@ import (
 )
 
 const (
-	marketTestCommit = "0123456789abcdef0123456789abcdef01234567"
-	marketTestData   = "verified public marketplace bytes"
-	marketWrongData  = "<html>error</html>"
-	marketTestPage   = httpsPrefix + githubHost + slash + ProjectCatalog + "/tree/catalog"
+	marketWebRetrySamples = 3
+	marketTestCommit      = "0123456789abcdef0123456789abcdef01234567"
+	marketTestData        = "verified public marketplace bytes"
+	marketWrongData       = "<html>error</html>"
+	marketTestPage        = httpsPrefix + githubHost + slash + ProjectCatalog + "/tree/catalog"
 )
 
 func marketResponse(req *http.Request, data string) *http.Response {
@@ -64,6 +66,9 @@ func TestMarketRawWithoutRelay(t *testing.T) {
 	if m == nil {
 		t.Fatal(marketIndex)
 	}
+	if _, err := m.CatalogIndex(t.Context(), marketTestCommit); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := m.Index(t.Context(), marketTestCommit); err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +79,7 @@ func TestMarketRawWithoutRelay(t *testing.T) {
 		t.Fatal(err)
 	}
 	base := marketRawBase + marketTestCommit + slash
-	if !slices.Equal(paths, []string{base + marketIndex, base + marketCatalog, base + marketPartPrefix + strconv.Itoa(firstIndex) + marketPartSuffix}) {
+	if !slices.Equal(paths, []string{base + marketCatalogIndex, base + marketIndex, base + marketCatalog, base + marketPartPrefix + strconv.Itoa(firstIndex) + marketPartSuffix}) {
 		t.Fatal(paths)
 	}
 }
@@ -264,7 +269,7 @@ func TestMarketConcurrentPartRoutes(t *testing.T) {
 	wg.Wait()
 }
 
-func TestMarketWebInterruptedBodyCooldown(t *testing.T) {
+func TestMarketWebInterruptedBodyStillRetriesPage(t *testing.T) {
 	s := isolatedDNS(t)
 	req, err := http.NewRequestWithContext(MarketRequest(t.Context()), http.MethodGet, marketTestPage, nil)
 	if err != nil {
@@ -277,7 +282,7 @@ func TestMarketWebInterruptedBodyCooldown(t *testing.T) {
 		res.Body = io.NopCloser(io.MultiReader(strings.NewReader(marketTestData), iotest.ErrReader(io.ErrUnexpectedEOF)))
 		return res, nil
 	})
-	for range marketWebFailureLimit {
+	for range marketWebRetrySamples {
 		res, err := s.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -288,11 +293,46 @@ func TestMarketWebInterruptedBodyCooldown(t *testing.T) {
 			t.Fatal(err, string(data))
 		}
 	}
-	res, err := s.Do(req)
-	if res != nil {
-		res.Body.Close()
+	if calls != marketWebRetrySamples {
+		t.Fatal(calls)
 	}
-	if !errors.Is(err, errMarketWebCooling) || calls != marketWebFailureLimit {
+}
+
+func TestMarketForegroundWebDuringAPICooldown(t *testing.T) {
+	s := isolatedDNS(t)
+	now := time.Now()
+	s.budget.observe(apiHost, budgetResponse(nil, http.StatusTooManyRequests), now)
+	calls := emptyCount
+	s.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		return marketResponse(r, marketTestData), nil
+	})
+	ctx := MarketRequest(t.Context())
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, marketTestPage, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bg, err := s.Do(req.WithContext(Background(ctx)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bg.Body.Close()
+	res, err := s.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = res.Body.Close(); err != nil || calls != wantCount1+wantCount1 {
+		t.Fatal(err, calls)
+	}
+	api, err := http.NewRequestWithContext(ctx, http.MethodGet, urlApiGithubComReposAB, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Do(api); !errors.Is(err, ErrMarketAPI) || calls != wantCount1+wantCount1 {
+		t.Fatal(err, calls)
+	}
+	s.budget.observe(githubHost, budgetResponse(nil, http.StatusTooManyRequests), now)
+	if _, err = s.Do(req); !errors.Is(err, ErrBudget) || calls != wantCount1+wantCount1 {
 		t.Fatal(err, calls)
 	}
 }
@@ -300,7 +340,7 @@ func TestMarketWebInterruptedBodyCooldown(t *testing.T) {
 func TestMarketWebDeadlineAndRecovery(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := isolatedDNS(t)
-		ctx, events := captureRoutes(t, MarketWeb)
+		ctx, _ := captureRoutes(t, MarketWeb)
 		req, err := http.NewRequestWithContext(MarketRequest(ctx), http.MethodGet, marketTestPage, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -311,22 +351,18 @@ func TestMarketWebDeadlineAndRecovery(t *testing.T) {
 			<-r.Context().Done()
 			return nil, r.Context().Err()
 		})
-		for range marketWebFailureLimit {
+		for range marketWebRetrySamples {
 			start := time.Now()
-			if _, err = s.Do(req); !errors.Is(err, context.DeadlineExceeded) || !MarketFallback(err) || time.Since(start) != marketWebTimeout {
+			if _, err = s.Do(req); !errors.Is(err, context.DeadlineExceeded) || !MarketFallback(err) || time.Since(start) != marketWebConnectTimeout {
 				t.Fatal(err, time.Since(start))
 			}
 		}
-		if _, err = s.Do(req); !errors.Is(err, errMarketWebCooling) || !MarketFallback(err) || calls != marketWebFailureLimit {
-			t.Fatal(err, calls)
-		}
-		if last := (*events)[len(*events)-lastIndexOffset]; last.Stage != MarketWebSkipped || last.Failure != routeWebCooling {
-			t.Fatal(*events)
+		if calls != marketWebRetrySamples {
+			t.Fatal(calls)
 		}
 		s.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			return marketResponse(r, marketTestData), nil
 		})
-		// Ordinary GitHub pages must remain accessible during a marketplace cooldown.
 		check := func(r *http.Request) {
 			t.Helper()
 			res, err := s.Do(r)
@@ -338,11 +374,7 @@ func TestMarketWebDeadlineAndRecovery(t *testing.T) {
 			}
 		}
 		check(req.WithContext(t.Context()))
-		time.Sleep(marketWebCooldown)
 		check(req)
-		if !s.local.webRetryAt.IsZero() || s.local.webFailures != emptyCount {
-			t.Fatal(s.local.webRetryAt, s.local.webFailures)
-		}
 	})
 }
 
@@ -473,4 +505,652 @@ func TestMarketOfficialArtworkOnly(t *testing.T) {
 	if _, err := m.IconPart(t.Context(), marketTestCommit, firstIndex, marketDigest()); !errors.Is(err, ErrMarketFile) || len(calls) != sampleCount2 {
 		t.Fatal(err, calls)
 	}
+}
+
+func TestMarketWebSlowProgress(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := isolatedDNS(t)
+		req, err := http.NewRequestWithContext(MarketRequest(t.Context()), http.MethodGet, marketTestPage, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			time.Sleep(marketPreferredTimeout)
+			res := marketResponse(r, marketTestData)
+			res.Body = &slowMarketPage{ReadCloser: res.Body, ctx: r.Context()}
+			return res, nil
+		})
+		res, err := s.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if b, e := io.ReadAll(res.Body); e != nil || string(b) != marketTestData {
+			t.Fatal(e, string(b))
+		}
+	})
+}
+
+type slowMarketPage struct {
+	io.ReadCloser
+	ctx context.Context
+}
+
+func (b *slowMarketPage) Read(p []byte) (int, error) {
+	select {
+	case <-b.ctx.Done():
+		return emptyCount, b.ctx.Err()
+	case <-time.After(marketPreferredTimeout):
+		return b.ReadCloser.Read(p)
+	}
+}
+
+func TestMarketNoAPITransport(t *testing.T) {
+	s := isolatedDNS(t)
+	var calls int
+	s.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) { calls++; return marketResponse(r, marketTestData), nil })
+	req, err := http.NewRequestWithContext(MarketRequest(t.Context()), http.MethodGet, urlApiGithubComReposAB, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := s.Do(req); err == nil || calls != emptyCount {
+		if res != nil {
+			res.Body.Close()
+		}
+		t.Error(calls, err)
+	}
+	res, err := s.Do(req.WithContext(t.Context()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if calls != singleItem {
+		t.Error(calls)
+	}
+}
+func TestMarketNoAPIRelay(t *testing.T) {
+	const hostVariant = "API.GitHub.com."
+	for _, host := range []string{apiHost, hostVariant} {
+		if _, err := ParseRelayEndpoint(httpsPrefix+host, RelayURL); !errors.Is(err, ErrRelayAddress) {
+			t.Error(host, err)
+		}
+	}
+	ep := RelayEndpoint{Host: apiHost, Prefix: slash, Format: RelayURL}
+	custom := (RelayChoice{}).Edit(marketTestData, ep, true)
+	choices := append([]RelayChoice{custom}, DefaultRelays()...)
+	if !errors.Is(ValidateRelays(choices), ErrRelayAddress) {
+		t.Error(ep)
+	}
+	s := isolatedDNS(t)
+	s.SetFallbackEnabled(true)
+	s.SetRelayChoices(choices)
+	var api int
+	s.relayClient.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Hostname() == apiHost {
+			api++
+		}
+		return marketResponse(r, marketTestData), nil
+	})
+	m := s.MarketRoutes()
+	if _, err := m.Catalog(t.Context(), marketTestCommit, marketDigest()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.IconPart(t.Context(), marketTestCommit, firstIndex, marketDigest()); err != nil {
+		t.Fatal(err)
+	}
+	if api != emptyCount {
+		t.Fatal(api)
+	}
+}
+
+func TestMarketRawAndRelayExhaustion(t *testing.T) {
+	for _, icon := range []bool{false, true} {
+		for _, failed := range []bool{false, true} {
+			s := isolatedDNS(t)
+			s.SetAssetOrder(officialFirstOrder())
+			s.SetFallbackEnabled(true)
+			s.SetRelayChoices(DefaultRelays()[:singleItem])
+			var calls []string
+			transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if !IsMarketRequest(req.Context()) {
+					t.Fatal(req.URL.Host)
+				}
+				calls = append(calls, req.URL.Host)
+				if req.URL.Host == iconHost || failed {
+					return nil, TLSTimeout
+				}
+				return marketResponse(req, marketTestData), nil
+			})
+			s.client.Transport, s.relayClient.Transport = transport, transport
+			m := s.MarketRoutes()
+			var data []byte
+			var err error
+			if icon {
+				data, err = m.IconPart(t.Context(), marketTestCommit, firstIndex, marketDigest())
+			} else {
+				data, err = m.Catalog(t.Context(), marketTestCommit, marketDigest())
+			}
+			if !slices.Equal(calls, []string{iconHost, RelaySources()[firstIndex].Host}) || failed != (err != nil) || !failed && string(data) != marketTestData {
+				t.Fatal(icon, failed, calls, err)
+			}
+		}
+	}
+}
+
+func TestMarketRawHandshakeDoesNotConsumeHeaderWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := isolatedDNS(t)
+		s.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			time.Sleep(marketPreferredTimeout)
+			httptrace.ContextClientTrace(r.Context()).GotConn(httptrace.GotConnInfo{Conn: redirectTestConn{peer: &net.TCPAddr{IP: net.ParseIP(test1111)}}})
+			select {
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			case <-time.After(marketPreferredTimeout):
+				return marketResponse(r, marketTestData), nil
+			}
+		})
+		data, err := s.MarketRoutes().CatalogIndex(t.Context(), marketTestCommit)
+		if err != nil || string(data) != marketTestData {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestMarketRootDigestSurvivesLaterMiss(t *testing.T) {
+	for _, invalid := range []string{marketWrongData, emptyString, strings.Repeat(slash, CatalogMetadataLimit+singleItem)} {
+		checkInvalidMarketRoot(t, invalid)
+	}
+}
+
+func checkInvalidMarketRoot(t *testing.T, invalid string) {
+	t.Helper()
+	for _, relay := range []bool{false, true} {
+		s := isolatedDNS(t)
+		s.SetFallbackEnabled(relay)
+		if relay {
+			s.SetRelayChoices(DefaultRelays()[:singleItem])
+			s.SetAssetOrder(AssetOrder{ThirdParty, PreferredIP, SystemDNS})
+		} else {
+			s.SystemDNS = false
+			s.Hosts = &Hosts{snapshot: HostsSnapshot{ConfirmedAt: time.Now(), Entries: map[string][]string{iconHost: {test8888}}}}
+			s.SetAssetOrder(officialFirstOrder())
+		}
+		for _, recoverable := range []bool{false, true} {
+			calls := emptyCount
+			send := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				calls++
+				if calls == singleItem {
+					return marketResponse(r, invalid), nil
+				}
+				if recoverable {
+					return marketResponse(r, marketTestData), nil
+				}
+				return budgetResponse(r, http.StatusNotFound), nil
+			})
+			s.client.Transport, s.relayClient.Transport = send, send
+			data, err := s.MarketRoutes().Metadata(t.Context(), marketTestCommit, CatalogRootIndex, marketDigest())
+			if calls != sampleCount2 {
+				t.Fatal(relay, calls, err)
+			}
+			if recoverable {
+				if err != nil || string(data) != marketTestData {
+					t.Fatal(relay, err, data)
+				}
+			} else if !errors.Is(err, ErrMarketFile) || invalid == marketWrongData && !errors.Is(err, errMarketDigest) {
+				t.Error(relay, len(invalid), err)
+			}
+		}
+	}
+}
+
+func TestMarketMetadataStopsAtRelayLimit(t *testing.T) {
+	for _, code := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable, http.StatusForbidden} {
+		s := isolatedDNS(t)
+		s.SetFallbackEnabled(true)
+		s.SetRelayChoices(DefaultRelays()[:sampleCount2])
+		s.SetAssetOrder(AssetOrder{ThirdParty, PreferredIP, SystemDNS})
+		var hosts []string
+		send := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			hosts = append(hosts, req.URL.Host)
+			if req.URL.Host != RelayHost {
+				return marketResponse(req, marketTestData), nil
+			}
+			res := budgetResponse(req, code)
+			if code != http.StatusForbidden {
+				res.Header.Set(headerRetryAfter, test120)
+			}
+			return res, nil
+		})
+		s.client.Transport, s.relayClient.Transport = send, send
+		_, err := s.MarketRoutes().Metadata(t.Context(), marketTestCommit, CatalogRootIndex, marketDigest())
+		var status *StatusError
+		if !errors.As(err, &status) || status.Status != code || status.RelayID != RelayID || !slices.Equal(hosts, []string{RelayHost}) ||
+			code != http.StatusForbidden && status.RetryAfter != test120 {
+			t.Error(code, hosts, err)
+		}
+	}
+}
+
+func TestMarketRootDigestSurvivesRelayDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, cancelRequest := range []bool{false, true} {
+			s := isolatedDNS(t)
+			s.SetFallbackEnabled(true)
+			s.SetRelayChoices(DefaultRelays()[:sampleCount2])
+			s.SetAssetOrder(AssetOrder{ThirdParty, PreferredIP, SystemDNS})
+			ctx, cancel := context.WithTimeout(t.Context(), marketAttempt)
+			var hosts []string
+			send := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				hosts = append(hosts, r.URL.Host)
+				switch r.URL.Host {
+				case iconHost:
+					return budgetResponse(r, http.StatusNotFound), nil
+				case RelayHost:
+					return marketResponse(r, marketWrongData), nil
+				default:
+					if cancelRequest {
+						cancel()
+					}
+					<-r.Context().Done()
+					return nil, r.Context().Err()
+				}
+			})
+			s.client.Transport, s.relayClient.Transport = send, send
+			_, err := s.MarketRoutes().Metadata(ctx, marketTestCommit, CatalogRootIndex, marketDigest())
+			parentErr := ctx.Err()
+			cancel()
+			want := []string{RelayHost, RelaySources()[secondIndex].Host}
+			if cancelRequest {
+				if !errors.Is(err, context.Canceled) || !slices.Equal(hosts, want) {
+					t.Fatal(hosts, err)
+				}
+			} else if parentErr != nil || !slices.Equal(hosts, append(want, iconHost)) ||
+				!errors.Is(err, ErrMarketFile) || !errors.Is(err, errMarketDigest) {
+				t.Error(hosts, parentErr, err)
+			}
+		}
+	})
+}
+
+func TestMarketRootDigestSurvivesMetadataDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, invalid := range []string{marketWrongData, emptyString} {
+			for _, order := range []AssetOrder{officialFirstOrder(), DefaultAssetOrder()} {
+				s := isolatedDNS(t)
+				s.SetFallbackEnabled(true)
+				s.SetRelayChoices(DefaultRelays()[:sampleCount2])
+				s.SetAssetOrder(order)
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				calls := emptyCount
+				send := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					calls++
+					if calls == singleItem {
+						return marketResponse(r, invalid), nil
+					}
+					<-r.Context().Done()
+					return nil, r.Context().Err()
+				})
+				s.client.Transport, s.relayClient.Transport = send, send
+				_, err := s.MarketRoutes().Metadata(ctx, marketTestCommit, CatalogRootIndex, marketDigest())
+				cancel()
+				if !errors.Is(err, ErrMarketFile) || !errors.Is(err, context.DeadlineExceeded) {
+					t.Error(order, calls, len(invalid), err)
+				}
+			}
+		}
+	})
+}
+
+func TestMarketVerifiedMetadataAndRawMiss(t *testing.T) {
+	for _, kind := range []CatalogResource{CatalogRootIndex, CatalogIconIndex, CatalogStats, CatalogListings, CatalogLegacyIcons} {
+		t.Run(string(kind), func(t *testing.T) {
+			s := isolatedDNS(t)
+			s.SetRelayChoices(DefaultRelays()[:sampleCount2])
+			s.SetFallbackEnabled(true)
+			s.SetAssetOrder(officialFirstOrder())
+			var hosts []string
+			raw := marketRawBase + marketTestCommit + slash + string(kind)
+			send := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if !IsMarketRequest(r.Context()) || r.Header.Get(headerAuthorization) != emptyString || r.Header.Get(headerCookie) != emptyString || !strings.HasSuffix(r.URL.String(), raw) {
+					t.Fatal(r.URL)
+				}
+				hosts = append(hosts, r.URL.Host)
+				switch r.URL.Host {
+				case iconHost:
+					return budgetResponse(r, http.StatusNotFound), nil
+				case RelayHost:
+					return marketResponse(r, marketWrongData), nil
+				case RelaySources()[secondIndex].Host:
+					return marketResponse(r, marketTestData), nil
+				default:
+					t.Fatal(r.URL)
+					return nil, ErrMarketAPI
+				}
+			})
+			s.client.Transport, s.relayClient.Transport = send, send
+			m := s.MarketRoutes()
+			for _, bad := range []CatalogResource{kind, CatalogResource(parentDir)} {
+				digest := emptyString
+				if bad != kind {
+					digest = marketDigest()
+				}
+				if _, err := m.Metadata(t.Context(), marketTestCommit, bad, digest); !errors.Is(err, ErrMarketFile) || len(hosts) != emptyCount {
+					t.Fatal(err, hosts)
+				}
+			}
+			data, err := m.Metadata(t.Context(), marketTestCommit, kind, marketDigest())
+			if err != nil || string(data) != marketTestData || !slices.Equal(hosts, []string{iconHost, RelayHost, RelaySources()[secondIndex].Host}) {
+				t.Fatal(err, hosts)
+			}
+		})
+	}
+}
+
+func TestMarketMetadataFailureLeavesOtherRoutesAvailable(t *testing.T) {
+	s := isolatedDNS(t)
+	s.SetRelayChoices(DefaultRelays()[:singleItem])
+	s.SetFallbackEnabled(true)
+	s.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return nil, TLSTimeout
+	})
+	s.relayClient.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, string(CatalogStats)) {
+			return budgetResponse(r, http.StatusNotFound), nil
+		}
+		return marketResponse(r, marketTestData), nil
+	})
+	m := s.MarketRoutes()
+	if _, err := m.Metadata(t.Context(), marketTestCommit, CatalogStats, marketDigest()); err == nil {
+		t.Fatal(CatalogStats)
+	}
+	if _, err := m.Metadata(t.Context(), marketTestCommit, CatalogListings, marketDigest()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.MarketRoutes().IconPart(t.Context(), marketTestCommit, firstIndex, marketDigest()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMarketOfficialWaitSurvivesIdleDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, delay := range []string{test120, time.Now().Add(testSeconds120 * time.Second).UTC().Format(http.TimeFormat)} {
+			s := isolatedDNS(t)
+			s.SetFallbackEnabled(true)
+			s.SetAssetOrder(officialFirstOrder())
+			var hosts []string
+			send := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				hosts = append(hosts, req.URL.Host)
+				if len(hosts) > singleItem {
+					return marketResponse(req, marketTestData), nil
+				}
+				res := budgetResponse(req, http.StatusBadGateway)
+				res.Header.Set(headerRetryAfter, delay)
+				return res, nil
+			})
+			s.client.Transport, s.relayClient.Transport = send, send
+			started := time.Now()
+			_, err := s.MarketRoutes().Metadata(t.Context(), marketTestCommit, CatalogRootIndex, marketDigest())
+			var status *StatusError
+			if !errors.As(err, &status) || status.Status != http.StatusBadGateway || status.RetryAfter != delay ||
+				!slices.Equal(hosts, []string{iconHost}) || time.Since(started) >= marketRawIdleTimeout {
+				t.Error(delay, hosts, err, time.Since(started))
+			}
+		}
+	})
+}
+
+func TestMarketWaitWithExhaustedHeader(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, code := range []int{http.StatusBadGateway, http.StatusNotFound} {
+			s := isolatedDNS(t)
+			s.SetAssetOrder(officialFirstOrder())
+			calls := emptyCount
+			s.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				calls++
+				res := budgetResponse(req, code)
+				res.Header.Set(headerRetryAfter, test120)
+				res.Header.Set(headerXRateLimitRemaining, zeroText)
+				return res, nil
+			})
+			until := time.Now().Add(testSeconds120 * time.Second)
+			for _, file := range []CatalogResource{CatalogRootIndex, CatalogStats} {
+				_, err := s.MarketRoutes().Metadata(t.Context(), marketTestCommit, file, marketDigest())
+				if !RetryAt(err).Equal(until) || calls != singleItem {
+					t.Error(code, file, calls, err, RetryAt(err))
+				}
+			}
+		}
+	})
+}
+
+func TestMarketBulkZeroRetryAfter(t *testing.T) {
+	s := isolatedDNS(t)
+	s.SetFallbackEnabled(true)
+	s.SetRelayChoices(DefaultRelays()[:singleItem])
+	s.SetAssetOrder(DefaultAssetOrder())
+	var hosts []string
+	send := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		hosts = append(hosts, req.URL.Host)
+		if len(hosts) == singleItem {
+			res := budgetResponse(req, http.StatusServiceUnavailable)
+			res.Header.Set(headerRetryAfter, zeroText)
+			return res, nil
+		}
+		return marketResponse(req, marketTestData), nil
+	})
+	s.client.Transport, s.relayClient.Transport = send, send
+	if _, err := s.MarketRoutes().Catalog(t.Context(), marketTestCommit, marketDigest()); err != nil {
+		t.Fatal(err)
+	}
+	_, err := s.MarketRoutes().IconPart(t.Context(), marketTestCommit, firstIndex, marketDigest())
+	if err != nil || !slices.Equal(hosts, []string{RelayHost, iconHost, RelayHost}) {
+		t.Fatal(hosts, err)
+	}
+}
+
+func TestMarketRelayWaitAcrossFiles(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, code := range []int{http.StatusBadGateway, http.StatusNotFound, http.StatusServiceUnavailable} {
+			s := isolatedDNS(t)
+			s.SetFallbackEnabled(true)
+			s.SetRelayChoices(DefaultRelays()[:singleItem])
+			s.SetAssetOrder(DefaultAssetOrder())
+			var hosts []string
+			send := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				hosts = append(hosts, req.URL.Host)
+				if len(hosts) > singleItem {
+					return marketResponse(req, marketTestData), nil
+				}
+				res := budgetResponse(req, code)
+				delay := test120
+				if code == http.StatusServiceUnavailable {
+					delay = zeroText
+				}
+				res.Header.Set(headerRetryAfter, delay)
+				return res, nil
+			})
+			s.client.Transport, s.relayClient.Transport = send, send
+			read := func(kind CatalogResource) error {
+				_, err := s.MarketRoutes().Metadata(t.Context(), marketTestCommit, kind, marketDigest())
+				return err
+			}
+			err := read(CatalogRootIndex)
+			if (err == nil) != (code == http.StatusServiceUnavailable) {
+				t.Fatal(code, hosts, err)
+			}
+			if err := read(CatalogStats); err != nil {
+				t.Fatal(code, err)
+			}
+			if code != http.StatusServiceUnavailable {
+				time.Sleep(testSeconds120 * time.Second)
+				if err := read(CatalogListings); err != nil {
+					t.Fatal(code, err)
+				}
+			}
+			if !slices.Equal(hosts, []string{RelayHost, iconHost, RelayHost}) {
+				t.Error(code, hosts)
+			}
+		}
+	})
+}
+
+func TestMarketInvalidOfficialHeadAndRelayLimit(t *testing.T) {
+	for _, invalid := range []string{emptyString, strings.Repeat(zeroText, marketHeadLimit+singleItem)} {
+		s := isolatedDNS(t)
+		s.SetFallbackEnabled(true)
+		s.SetRelayChoices(DefaultRelays()[:singleItem])
+		s.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return marketResponse(req, invalid), nil
+		})
+		s.relayClient.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			res := budgetResponse(req, http.StatusTooManyRequests)
+			res.Header.Set(headerRetryAfter, test120)
+			return res, nil
+		})
+		_, err := s.MarketRoutes().Head(t.Context(), func([]byte) error {
+			t.Fatal(len(invalid))
+			return ErrMarketFile
+		})
+		var status *StatusError
+		if !errors.Is(err, ErrMarketFile) || !errors.As(err, &status) || status.Status != http.StatusTooManyRequests ||
+			status.RelayID != RelayID || status.RetryAfter != test120 || RetryAt(err).IsZero() {
+			t.Error(len(invalid), err)
+		}
+	}
+}
+
+func TestMarketHeadPreservesRelayFailure(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			s := isolatedDNS(t)
+			s.SetFallbackEnabled(true)
+			s.SetRelayChoices(DefaultRelays()[:sampleCount2])
+			s.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				return budgetResponse(req, http.StatusNotFound), nil
+			})
+			calls := emptyCount
+			s.relayClient.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				calls++
+				if calls > singleItem {
+					return budgetResponse(req, http.StatusNotFound), nil
+				}
+				if status == http.StatusOK {
+					return marketResponse(req, strings.Repeat(zeroText, marketHeadLimit+singleItem)), nil
+				}
+				res := budgetResponse(req, status)
+				res.Header.Set(headerRetryAfter, test120)
+				return res, nil
+			})
+			_, err := s.MarketRoutes().Head(t.Context(), func([]byte) error {
+				t.Fatal(status)
+				return ErrMarketFile
+			})
+			if status == http.StatusOK {
+				if !errors.Is(err, ErrMarketFile) || calls != sampleCount2 {
+					t.Fatal(err, calls)
+				}
+				return
+			}
+			var limit *StatusError
+			if !errors.As(err, &limit) || limit.Status != status || limit.RetryAfter != test120 || calls != singleItem || RawFallback(t.Context(), err) {
+				t.Fatal(err, calls)
+			}
+			if limit.RelayID != DefaultRelays()[firstIndex].ID || RetryAt(err).IsZero() {
+				t.Fatal(limit.RelayID, RetryAt(err))
+			}
+		})
+	}
+}
+
+func TestMarketHeadUsesOnlyAuthorizedRoutes(t *testing.T) {
+	s := isolatedDNS(t)
+	s.SetFallbackEnabled(true)
+	s.SetRelayChoices(DefaultRelays()[:sampleCount2])
+	raw, relays := emptyCount, emptyCount
+	var denied bool
+	s.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		raw++
+		if req.URL.String() != marketRawBase+marketHeadRef+slash+marketHeadName || !IsMarketRequest(req.Context()) {
+			t.Fatal(req.URL)
+		}
+		if denied {
+			return budgetResponse(req, http.StatusForbidden), nil
+		}
+		return nil, io.ErrUnexpectedEOF
+	})
+	s.relayClient.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		relays++
+		if req.URL.String() != httpsPrefix+req.URL.Host+slash+marketRawBase+marketHeadRef+slash+marketHeadName ||
+			req.Header.Get(headerAuthorization) != emptyString || req.Header.Get(headerCookie) != emptyString || !IsMarketRequest(req.Context()) {
+			t.Fatal(req.URL)
+		}
+		if relays == singleItem {
+			return marketResponse(req, marketWrongData), nil
+		}
+		return marketResponse(req, marketTestData), nil
+	})
+	check := func(data []byte) error {
+		if string(data) != marketTestData {
+			return ErrMarketFile
+		}
+		return nil
+	}
+	data, err := s.MarketRoutes().Head(t.Context(), check)
+	if err != nil || string(data) != marketTestData || raw != singleItem || relays != sampleCount2 {
+		t.Fatal(err, raw, relays)
+	}
+	denied = true
+	if _, err = s.MarketRoutes().Head(t.Context(), check); err == nil || relays != sampleCount2 {
+		t.Fatal(err, relays)
+	}
+	denied = false
+	s.SetFallbackEnabled(false)
+	if _, err = s.MarketRoutes().Head(t.Context(), check); err == nil || relays != sampleCount2 {
+		t.Fatal(err, relays)
+	}
+}
+
+// Slow transfers can still be making continuous progress.
+type progressingMarketBody struct {
+	ctx  context.Context
+	data string
+}
+
+func (b *progressingMarketBody) Read(p []byte) (int, error) {
+	if len(b.data) == emptyCount {
+		return emptyCount, io.EOF
+	}
+	select {
+	case <-b.ctx.Done():
+		return emptyCount, b.ctx.Err()
+	case <-time.After(time.Second):
+		n := copy(p, b.data[:singleItem])
+		b.data = b.data[n:]
+		return n, nil
+	}
+}
+
+func TestMarketRawCatalogProgressBeyondMetadataDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := isolatedDNS(t)
+		s.SetFallbackEnabled(false)
+		body := marketTestData[:int(marketRawTimeout/time.Second)+singleItem]
+		sum := sha256.Sum256([]byte(body))
+		s.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			res := budgetResponse(r, http.StatusOK)
+			res.Body = io.NopCloser(&progressingMarketBody{ctx: r.Context(), data: body})
+			return res, nil
+		})
+		m := s.MarketRoutes()
+		digest := hex.EncodeToString(sum[:])
+		check := func(got []byte, err error) {
+			t.Helper()
+			if err != nil || string(got) != body {
+				t.Fatal(err, string(got))
+			}
+		}
+		check(m.Catalog(t.Context(), marketTestCommit, digest))
+		check(m.IconPart(t.Context(), marketTestCommit, firstIndex, digest))
+	})
 }

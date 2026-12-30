@@ -540,8 +540,11 @@ func (l *Library) checkOne(ctx context.Context, c Card, states map[string]store.
 	full := fullReviewPeriod
 	pending := c.Candidate != emptyString
 	needFull := due(now, states[releaseKind], c.Latest.FetchedAt, full, request.RefreshNotes) || c.Latest.Tag == emptyString && !now.Before(states[releaseKind].CooldownUntil)
-	recheck := manual && request.ID != unsetID && !probed && (direct || needFull || pending) &&
-		!now.Before(states[policy.releaseKind()].CooldownUntil)
+	// A user checking one repository expects current statistics even when
+	// the lightweight release probe confirms the existing tag. Repository
+	// cooldowns still apply. Batch and background checks keep their schedule.
+	recheck := manual && request.ID != unsetID && !now.Before(states[policy.releaseKind()].CooldownUntil) &&
+		(policy.IncludePrereleases || !now.Before(states[tagKind].CooldownUntil))
 	if !afterAdd && due(now, metaState, c.Metadata.FetchedAt, metaPeriod, recheck || repair || probe.Moved) {
 		ctx = github.ForRepositoryCheck(ctx)
 		err := run(repositoryKind, metaPeriod, func() error {
@@ -549,7 +552,7 @@ func (l *Library) checkOne(ctx context.Context, c Card, states map[string]store.
 				return move()
 			}
 			previous := c.Metadata
-			if incomplete {
+			if incomplete || recheck && previous.Topics == nil {
 				// A 304 cannot supply missing fields.
 				previous.ETag, previous.LastModified = emptyString, emptyString
 			}

@@ -51,6 +51,8 @@ const (
 )
 
 const exactResultPreview = "project-exact-"
+const projectPreviewTag = "v2026.12.29-nightly.abcdef987654321"
+const projectHeaderPreview = "project-header-%s-%.0f"
 
 func TestExactProjectTitleOpensIntroduction(t *testing.T) {
 	tt, v := projectFixture(t, languageChinese)
@@ -132,6 +134,33 @@ func TestExactProjectResult(t *testing.T) {
 				t.Fatal(queries, tt.Texts())
 			}
 			menuPreview(t, tt, exactResultPreview+keyReleaseAssets+hyphen+lang)
+			r.Tag = projectPreviewTag
+			v.release.Set(r)
+			for _, width := range []float32{testDIP820, testDIP1100} {
+				tt.Resize(width, testDIP650)
+				tt.Frame()
+				tt.Frame()
+				menuPreview(t, tt, fmt.Sprintf(projectHeaderPreview, lang, width))
+				path, found := tt.Find(projectExamplePowerToys)
+				badge, ok := tt.Find(v.releaseKind(r))
+				trigger, visible := tt.AccessByRole(ui.RoleButton, v.tr(keyReleaseVersions)())
+				link, linked := tt.AccessByRole(ui.RoleButton, v.tr(keyReleaseGithub)())
+				// The link and release badge share the reserved heading width.
+				// A wider localized badge consumes some of the link's space.
+				minPath := min(float32(testDIP100), dip192-testDIP4-testDIP8-badge.W)
+				if !found || !ok || !visible || !linked || path.W+testDIP0p5 < max(testDIP96, minPath) ||
+					path.X+path.W > badge.X || trigger.Bounds.Empty() || badge.X+badge.W > link.Bounds.X {
+					t.Fatal(path, badge, trigger.Bounds, link.Bounds)
+				}
+				// Only the narrow English header stacks the version selector.
+				below := trigger.Bounds.Y >= link.Bounds.Y+link.Bounds.H
+				if !below && (badge.X+badge.W > trigger.Bounds.X || trigger.Bounds.X+trigger.Bounds.W > link.Bounds.X) {
+					t.Fatal(badge, trigger.Bounds, link.Bounds)
+				}
+				if below != (lang == languageEnglish && width == testDIP820) {
+					t.Error(lang, width, trigger.Bounds, link.Bounds)
+				}
+			}
 			r.Tag = testOlderRelease
 			r.Assets = []github.Asset{{ID: sampleID2, Name: testLinuxX64Zip, Size: sampleBytes100}}
 			tagURL := releaseURL(r)

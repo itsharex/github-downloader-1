@@ -151,11 +151,15 @@ func (s *Service) Load(ctx context.Context, req Request, inspect Inspect) (Book,
 
 func (s *Service) load(ctx context.Context, req Request, inspect Inspect, stamp ticket) (Book, error) {
 	k := key(pageKey, number(req.ID), req.Repo, req.Path, strconv.FormatBool(req.Refresh), stamp.key())
-	return share(ctx, s, stamp, k, func(ctx context.Context) (Book, error) {
+	return share(ctx, s, stamp, k, func(ctx context.Context) (out Book, loadErr error) {
 		ctx, cancel := context.WithTimeout(ctx, visitTimeout)
 		defer cancel()
+		r := round{s: s}
+		defer func() { r.finish(req, out, loadErr) }()
+		start := time.Now()
 		parent, err := s.parent(ctx, req.Target, stamp)
 		if err != nil {
+			r.failure(stageParent, empty, start, err)
 			return Book{}, err
 		}
 		if req.ID == first {
@@ -170,7 +174,8 @@ func (s *Service) load(ctx context.Context, req Request, inspect Inspect, stamp 
 		if idx.Ref != b.Ref {
 			idx = index{binding: binding{req.Target, b.Ref}, Default: rootFile}
 		}
-		r := round{s: s, b: b}
+		r.b = b
+		r.b.Options = idx.Options
 		selected := req.Path != empty && slices.ContainsFunc(idx.Options, func(o Option) bool { return o.Path == req.Path })
 		if selected && req.Path != idx.Default {
 			p, e := r.text(ctx, req.Path, false, true)
@@ -232,6 +237,7 @@ func (s *Service) load(ctx context.Context, req Request, inspect Inspect, stamp 
 			}
 		}
 		idx.Options = options
+		r.b.Options = options
 		idx.Checked = time.Now()
 		idx.Missing = false
 		for _, o := range options {
@@ -254,11 +260,12 @@ func (s *Service) load(ctx context.Context, req Request, inspect Inspect, stamp 
 				}
 				if cached, ok := s.cachedText(b, o.Path); ok {
 					b.use(cached)
+					b.Stale = true
 				}
 				if b.Text == empty {
 					return Book{}, err
 				}
-				b.Stale = true
+				// A failed language lookup does not invalidate a freshly read default.
 				break
 			}
 			if p.Digest == q.Digest && p.Path != q.Path {

@@ -109,19 +109,21 @@ func (t Task) Verified() bool {
 }
 
 type Engine struct {
-	Media     MediaCall
-	RouteLog  func(network.RouteEvent)
-	enqueueMu sync.Mutex // serialize automatic destination selection through task persistence
-	mu        sync.Mutex
-	maxActive int
-	bandwidth bandwidth
-	db        *store.Store
-	http      HTTPDoer
-	tasks     map[string]Task
-	running   map[string]*running // includes pending admissions
-	waiting   []string
-	stopping  map[string]bool
-	closed    bool
+	CheckCatalogTask func(context.Context, Task) error
+	Files            LocalFiles // shared by queue admission, task actions and attachment views
+	Media            MediaCall
+	RouteLog         func(network.RouteEvent)
+	enqueueMu        sync.Mutex // serialize automatic destination selection through task persistence
+	mu               sync.Mutex
+	maxActive        int
+	bandwidth        bandwidth
+	db               *store.Store
+	http             HTTPDoer
+	tasks            map[string]Task
+	running          map[string]*running // includes pending admissions
+	waiting          []string
+	stopping         map[string]bool
+	closed           bool
 }
 
 const (
@@ -518,6 +520,7 @@ func (e *Engine) run(ctx context.Context, t Task, worker *running, progress func
 		e.mu.Unlock()
 	}()
 	desktop := queue && worker.bound == nil
+	manualRetry := desktop && t.State == StateFailed
 	if retry := t.State == StateFailed; retry || desktop && !t.ResumeOnStartup {
 		t.ResumeOnStartup = desktop
 		if !queue {
@@ -548,6 +551,11 @@ func (e *Engine) run(ctx context.Context, t Task, worker *running, progress func
 		}
 	}
 	err := ctx.Err()
+	// Queueing can outlive a catalog refresh. Validate after obtaining the
+	// slot and before discarding a prefix or starting a network request.
+	if err == nil && desktop && t.State != StateFinalizing && t.CatalogOrigin != emptyString && e.CheckCatalogTask != nil {
+		err = e.CheckCatalogTask(ctx, t)
+	}
 	if err == nil && restart {
 		err = e.reset(ctx, &t)
 	}
@@ -566,7 +574,7 @@ func (e *Engine) run(ctx context.Context, t Task, worker *running, progress func
 		if client, ok := transport.(interface{ AssetOrder() network.AssetOrder }); ok {
 			order = client.AssetOrder()
 		}
-		policy := network.AssetPolicy{SHA256: t.Resource.SHA256, Order: order}
+		policy := network.AssetPolicy{SHA256: t.Resource.SHA256, Order: order, ManualRetry: manualRetry}
 		if client, ok := transport.(interface{ RelayOrder() []string }); ok {
 			policy.RelayOrder = client.RelayOrder()
 		}
@@ -1213,36 +1221,41 @@ func matchesFile(ctx context.Context, t Task, path string) (matched bool, return
 			returnErr = errors.Join(returnErr, closeErr)
 		}
 	}()
+	sum, err := fileDigest(ctx, f)
+	return err == nil && sum == t.FinalSHA256, err
+}
+
+func fileDigest(ctx context.Context, f *os.File) (string, error) {
 	h := sha256.New()
 	buffer := make([]byte, transferBufferKiB<<kibShift)
 	for {
 		if ctx.Err() != nil {
-			return false, ctx.Err()
+			return emptyString, ctx.Err()
 		}
 		n, err := f.Read(buffer)
 		if n > firstIndex {
 			if _, err := h.Write(buffer[:n]); err != nil {
-				return false, err
+				return emptyString, err
 			}
 		}
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
-			return false, err
+			return emptyString, err
 		}
 	}
-	return hex.EncodeToString(h.Sum(nil)) == t.FinalSHA256, nil
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // Cancel stops the task before removing its own current temporary file.
 func (e *Engine) Cancel(ctx context.Context, id string) error {
-	return e.cancelTask(ctx, id, nil)
+	return e.cancelTask(ctx, id, nil, false)
 }
 
 // CancelSnapshot rejects a stale confirmation after a restart or phase change.
 func (e *Engine) CancelSnapshot(ctx context.Context, shown Task) error {
-	return e.cancelTask(ctx, shown.ID, &shown)
+	return e.cancelTask(ctx, shown.ID, &shown, false)
 }
 
 // RequiresCancelConfirmation is also true before the first progress event.
@@ -1252,15 +1265,37 @@ func (t Task) RequiresCancelConfirmation() bool {
 
 var ErrCancelCleanup = errors.New(errMsgCanceledCleanup)
 
-func (e *Engine) cancelTask(ctx context.Context, id string, shown *Task) error {
+// InProgress includes a queued task that has not yet acquired a worker.
+func (t Task) InProgress() bool {
+	switch t.State {
+	case StateQueued, StateResolving, StateDownloading, StateVerifying, StateFinalizing:
+		return true
+	}
+	return false
+}
+
+// CancelTransfer follows phase changes within one active generation. A new
+// generation or a completed download never belongs to the old progress button.
+func (e *Engine) CancelTransfer(ctx context.Context, shown Task) error {
+	if !shown.InProgress() {
+		return nil
+	}
+	return e.cancelTask(ctx, shown.ID, &shown, true)
+}
+
+func (e *Engine) cancelTask(ctx context.Context, id string, shown *Task, transfer bool) error {
 	e.mu.Lock()
 	if shown != nil {
 		current, ok := e.tasks[id]
 		if r := e.running[id]; r != nil && r.live != nil {
 			current = *r.live
 		}
-		if !ok || current.Generation != shown.Generation || current.State != shown.State || current.State == StateCanceled ||
-			(!shown.RequiresCancelConfirmation() && current.RequiresCancelConfirmation()) {
+		valid := current.State == shown.State && current.State != StateCanceled &&
+			(shown.RequiresCancelConfirmation() || !current.RequiresCancelConfirmation())
+		if transfer {
+			valid = current.InProgress()
+		}
+		if !ok || current.Generation != shown.Generation || !valid {
 			e.mu.Unlock()
 			return nil
 		}
@@ -1287,7 +1322,7 @@ func (e *Engine) cancelTask(ctx context.Context, id string, shown *Task) error {
 	if t.State == StateCompleted {
 		return errors.New(errMsgTaskIsCompleted)
 	}
-	if shown != nil && (t.Generation != shown.Generation || t.State == StateCanceled || (!shown.RequiresCancelConfirmation() && t.RequiresCancelConfirmation())) {
+	if shown != nil && (t.Generation != shown.Generation || t.State == StateCanceled || !transfer && !shown.RequiresCancelConfirmation() && t.RequiresCancelConfirmation()) {
 		return nil
 	}
 	return e.cancelIdle(ctx, t)

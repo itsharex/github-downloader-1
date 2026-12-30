@@ -102,6 +102,9 @@ func (s *Service) SetRelayChoices(choices []RelayChoice) {
 	next := make(map[string]*relayState, len(choices))
 	s.relayOrder = make([]string, emptyCount, len(choices))
 	for _, choice := range choices {
+		if choice.TargetsGitHubAPI() {
+			continue
+		}
 		source := choice.Source()
 		state := s.relays[source.ID]
 		if state == nil {
@@ -209,6 +212,7 @@ func (s *Service) SetFallbackEnabled(enabled bool) {
 }
 
 type AssetPolicy struct {
+	ManualRetry      bool
 	Order            AssetOrder
 	RelayOrder       []string
 	ValidatorSource  string
@@ -462,8 +466,17 @@ func (s *Service) requestRelay(req *http.Request, source RelaySource, state *rel
 	s.mu.Lock()
 	if err == nil {
 		o.Status = res.StatusCode
-		if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden || res.StatusCode == http.StatusTooManyRequests || res.StatusCode == http.StatusServiceUnavailable {
-			state.cooling = retryAfter(res.Header.Get(headerRetryAfter))
+		now := time.Now()
+		until := retryAfterTime(res.Header.Get(headerRetryAfter), now)
+		if market && res.StatusCode >= http.StatusBadRequest && !until.IsZero() {
+			if until.After(state.cooling) {
+				state.cooling = until
+			}
+		} else if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden || res.StatusCode == http.StatusTooManyRequests || res.StatusCode == http.StatusServiceUnavailable {
+			state.cooling = now.Add(time.Minute)
+			if until.After(state.cooling) {
+				state.cooling = until
+			}
 		}
 	}
 	if !market && version == s.exitVersion {
@@ -503,17 +516,6 @@ func (s *Service) requestRelay(req *http.Request, source RelaySource, state *rel
 		s.mu.Unlock()
 	}}
 	return res, version, nil
-}
-
-func retryAfter(value string) time.Time {
-	until := time.Now().Add(time.Minute)
-	if date, err := http.ParseTime(value); err == nil && date.After(until) {
-		return date
-	}
-	if duration, err := time.ParseDuration(value + secondsSuffix); err == nil && time.Now().Add(duration).After(until) {
-		return time.Now().Add(duration)
-	}
-	return until
 }
 
 // ProbeRelay is an explicit small Range check, not a full-file integrity claim.

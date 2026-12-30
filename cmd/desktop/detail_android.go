@@ -77,6 +77,19 @@ func (p *phone) projectFrame(actions func(context.Context), body func(context.Co
 func (p *phone) resolveDetail(ctx context.Context, pr project, refresh bool) (app.MobilePreview, error) {
 	req, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	if pr.stats != nil {
+		req = app.WithMarketStats(req, func(id string, stats app.MarketStats) {
+			if (pr.choice == nil || id == pr.choice.PackageID) && stats.ID == pr.id {
+				mygo.RunOnMain(func() {
+					// A successful parent is already durable, even if the
+					// caller closed the detail during the release request.
+					if p.market.Peek() {
+						pr.accept(stats)
+					}
+				})
+			}
+		})
+	}
 	q := pr.query
 	var v app.MobilePreview
 	var err error
@@ -116,7 +129,7 @@ func (p *phone) detailContent(ctx context.Context, w *mygo.Window, pr project, r
 		name = projectLabel(q.Owner+sep+q.Repo, q.Repo)
 	}
 	url := repoRoot + q.Owner + sep + q.Repo
-	meta := ui.NewSignal(github.Repository{Stars: pr.stars})
+	meta := ui.NewSignalFunc(github.Repository{Stars: pr.starCount()}, nil)
 
 	list := ui.NewSignal[*app.MobilePreview](nil)
 	retry := ui.NewSignal(false)
@@ -131,8 +144,8 @@ func (p *phone) detailContent(ctx context.Context, w *mygo.Window, pr project, r
 			repositoryID.Set(v.Release.RepositoryID)
 		}
 		if v.Repository.ID != first {
-			if v.Repository.Stars == nil {
-				v.Repository.Stars = pr.stars
+			if v.Repository.Stars == nil && pr.stats == nil {
+				v.Repository.Stars = pr.starCount()
 			}
 			meta.Set(v.Repository)
 		}

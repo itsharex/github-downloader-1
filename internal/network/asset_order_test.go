@@ -17,13 +17,21 @@ func officialFirstOrder() AssetOrder {
 }
 
 func TestAllAssetOrdersDriveDialAndRelaySequence(t *testing.T) {
+	checkTransferOrders(t, githubHost)
+}
+
+func TestMarketOrdersDriveDialAndRelaySequence(t *testing.T) {
+	checkTransferOrders(t, iconHost)
+}
+
+func checkTransferOrders(t *testing.T, host string) {
 	for _, order := range []AssetOrder{
 		{PreferredIP, SystemDNS, ThirdParty}, {PreferredIP, ThirdParty, SystemDNS},
 		{SystemDNS, PreferredIP, ThirdParty}, {SystemDNS, ThirdParty, PreferredIP},
 		{ThirdParty, PreferredIP, SystemDNS}, {ThirdParty, SystemDNS, PreferredIP},
 	} {
 		t.Run(string(order[firstIndex])+hyphen+string(order[secondIndex]), func(t *testing.T) {
-			hosts := &Hosts{snapshot: HostsSnapshot{ConfirmedAt: time.Now(), Entries: map[string][]string{githubHost: {test8888}}}}
+			hosts := &Hosts{snapshot: HostsSnapshot{ConfirmedAt: time.Now(), Entries: map[string][]string{host: {test8888}}}}
 			s := New(hosts, false)
 			defer s.Close()
 			s.SetFallbackEnabled(true)
@@ -49,11 +57,17 @@ func TestAllAssetOrdersDriveDialAndRelaySequence(t *testing.T) {
 				return nil, errors.New(testOffline)
 			}
 			s.relayClient.Transport = diagnosticTransport(func(*http.Request) (*http.Response, error) { calls <- ThirdParty; return nil, errors.New(testOffline) })
-			req, requestErr := http.NewRequestWithContext(t.Context(), http.MethodGet, assetTestURL, nil)
-			if requestErr != nil {
-				t.Fatal(requestErr)
+			var err error
+			if host == iconHost {
+				_, err = s.MarketRoutes().Catalog(t.Context(), marketTestCommit, marketDigest())
+			} else {
+				req, requestErr := http.NewRequestWithContext(t.Context(), http.MethodGet, assetTestURL, nil)
+				if requestErr != nil {
+					t.Fatal(requestErr)
+				}
+				_, _, err = s.DoAsset(req, AssetPolicy{SHA256: testSHA})
 			}
-			if _, _, err := s.DoAsset(req, AssetPolicy{SHA256: testSHA}); err == nil {
+			if err == nil {
 				t.Fatal(msgNoRouteSucceeded)
 			}
 			var got []AssetRoute

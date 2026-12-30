@@ -30,9 +30,10 @@ type localCache struct {
 }
 
 type ipFailure struct {
-	until    time.Time
-	delay    time.Duration
-	verified bool
+	retryable bool
+	until     time.Time
+	delay     time.Duration
+	verified  bool
 }
 
 // Caller holds local.mu. Publish the complete generation as one SQLite value.
@@ -174,6 +175,20 @@ func (s *Service) localCooling(host, ip string) bool {
 	return time.Now().Before(s.local.failures[host+slash+ip].until)
 }
 
+func (s *Service) claimRetryAddress(host, ip string) bool {
+	l := &s.local
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	key := host + slash + ip
+	f := l.failures[key]
+	if !f.retryable || !time.Now().Before(f.until) {
+		return false
+	}
+	f.retryable = false
+	l.failures[key] = f
+	return true
+}
+
 // Reuse a successful verification only while fresh DNS answers still
 // contain the address. A DNS refresh alone never renews the HTTPS check.
 func (s *Service) refreshSessionChoices(host string) {
@@ -260,6 +275,7 @@ func (s *Service) rejectAddress(host, ip string, retryable bool) {
 		l.failures = make(map[string]ipFailure)
 	}
 	f.until = now.Add(delay)
+	f.retryable = retryable
 	if l.choices[host].IP == ip {
 		f.verified = !l.choices[host].sessionOnly
 		l.promote(host, now)

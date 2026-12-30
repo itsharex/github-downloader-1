@@ -59,13 +59,15 @@ func TestLocalCommandsAndCandidateValidation(t *testing.T) {
 	}
 }
 
-func TestFallbackOptInPersistsAndInvalidChoiceIsRejected(t *testing.T) {
+func TestFallbackPreferencePersistsAndInvalidChoiceIsRejected(t *testing.T) {
 	dir := t.TempDir()
 	var out, diagnostics bytes.Buffer
 	for _, step := range []struct {
 		args    []string
 		enabled string
 	}{
+		{[]string{commandFallback}, testEnabledTrue},
+		{[]string{commandFallback, optionOff}, testEnabledFalse},
 		{[]string{commandFallback}, testEnabledFalse},
 		{[]string{commandFallback, optionOn}, testEnabledTrue},
 		{[]string{commandFallback}, testEnabledTrue},
@@ -145,7 +147,7 @@ func TestRelayInventoryAndExplicitCheckArguments(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &data); err != nil {
 		t.Fatal(err)
 	}
-	if data.Enabled || len(data.Sources) != wantCount4 || data.Sources[fourthIndex].ID != testGhproxyNet {
+	if !data.Enabled || len(data.Sources) != wantCount4 || data.Sources[fourthIndex].ID != testGhproxyNet {
 		t.Fatal(data)
 	}
 	for _, args := range [][]string{{commandRelayTest}, {commandRelayTest, testUnknown}, {commandRelayTest, testGhproxyNet, testExtra}} {

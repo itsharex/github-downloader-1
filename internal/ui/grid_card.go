@@ -15,10 +15,6 @@ const (
 	keyCardAssetChanged = "asset_changed"
 	compactIndigoDark6  = "#304384"
 	compactIndigo6      = "#C1D0FF"
-	compactAmber3       = "#FFF4D5"
-	compactAmber6       = "#F3D673"
-	compactAmberDark7   = "#714F19"
-	compactAmberDark3   = "#302008"
 	compactTeal9        = "#12A594"
 	compactViolet9      = "#6E56CF"
 	compactBlue8        = "#5EB1EF"
@@ -37,16 +33,15 @@ var (
 	gridCardSelectedHover = pair(compactBlue8, compactBlueDark7)
 	gridCategoryFill      = s.LightDark(white.Alpha(ratio0p75), white.Alpha(ratio0p1))
 	gridCardHover         = pair(compactIndigo6, compactIndigoDark6)
-	gridCardAlert         = pair(compactAmber3, compactAmberDark3)
-	gridCardAlertHover    = pair(compactAmber6, compactAmberDark7)
 	gridIconColors        = [...]string{marketIndigo9, compactTeal9, compactViolet9, hueRedHex, hueOrangeHex, hueBlueHex, hueGreenHex, scrollInkLight}
 
-	compactCategoryStyle = s.Of(s.Justify(s.Center), s.Padding(dip0, dip10), s.MaxWidth(s.Fill))
-	gridCardPin          = s.Of(s.Background(pair(marketSlate3Light, detailEdgeDark)), s.TextColor(marketTagInk), s.Radius(dip11), s.Width(dip22), s.Height(dip22), s.Align(s.Center), s.Justify(s.Center))
-	gridCardMeta         = s.Of(captionStyle, s.TextColor(marketTagInk), s.SingleLine(true))
-	gridCategory         = s.Of(s.Align(s.Center), s.Gap(dip4), s.Height(dip20), s.Radius(dip10), s.Padding(dip0, dip7), s.Background(gridCategoryFill), s.TextColor(marketTagInk))
-	gridCardButton       = s.Of(quietButtonStyle, labelStyle, s.Height(dip36), s.Radius(dip10), s.Background(marketInset), s.Hover(s.Background(navSelectionColor), s.TextColor(accentText)), s.Pressed(s.Background(marketActionInk.Alpha(ratio0p18))))
-	gridDownload         = s.Of(gridCardButton, s.Background(marketActionFill), s.TextColor(marketActionInk), s.Hover(marketActionActive), s.FocusVisible(marketActionActive), s.Pressed(s.Background(s.Hex(hex003794)), s.TextColor(white)))
+	standardCategoryStyle = s.Of(s.Shrink(flexUnit), s.MinWidth(dip0), s.MaxWidth(dip172))
+	compactCategoryStyle  = s.Of(s.Justify(s.Center), s.Padding(dip0, dip10), s.MaxWidth(s.Fill), s.Background(s.LightDark(s.Hex(marketSlate3Light), white.Alpha(ratio0p1))))
+	gridCardPin           = s.Of(s.Background(pair(marketSlate3Light, detailEdgeDark)), s.TextColor(marketTagInk), s.Radius(dip11), s.Width(dip22), s.Height(dip22), s.Align(s.Center), s.Justify(s.Center))
+	gridCardMeta          = s.Of(captionStyle, s.TextColor(marketTagInk), s.SingleLine(true))
+	gridCategory          = s.Of(s.Align(s.Center), s.Gap(dip4), s.Height(dip20), s.Radius(dip10), s.Padding(dip0, dip7), s.Background(gridCategoryFill), s.TextColor(marketTagInk))
+	gridCardButton        = s.Of(quietButtonStyle, labelStyle, s.Height(dip36), s.Radius(dip10), s.Background(marketInset), s.Hover(s.Background(navSelectionColor), s.TextColor(accentText)), s.Pressed(s.Background(marketActionInk.Alpha(ratio0p18))))
+	gridDownload          = s.Of(gridCardButton, s.Background(marketActionFill), s.TextColor(marketActionInk), s.Hover(marketActionActive), s.FocusVisible(marketActionActive), s.Pressed(s.Background(s.Hex(hex003794)), s.TextColor(white)))
 )
 
 func gridCategoryBadge(icon, name string, style s.Attr) {
@@ -104,18 +99,19 @@ func (g gridCardGlass) PaintMaterial(p *ui.Painter, box ui.Rect, radii [cornerCo
 	}, radii[firstIndex])
 }
 
-func gridCardColors(c library.Card) (s.Color, s.Color) {
-	if gridCardProblem(c) != emptyString {
-		return gridCardAlert, gridCardAlertHover
-	}
-	return gridCardBase, gridCardHover
-}
-
 func gridCardArt(name string, bitmap func() *ui.Bitmap, compact bool) {
 	side, radius, font := float32(standardArtSide), float32(standardArtRadius), float32(fontSize15)
 	if compact {
 		side, radius, font = compactArtSide, compactRadius, fontSize20
 	}
+	cardArtwork(name, bitmap, side, radius, font)
+}
+
+func detailArtwork(name string, bitmap func() *ui.Bitmap) {
+	cardArtwork(name, bitmap, dip56, dip14, fontSize20)
+}
+
+func cardArtwork(name string, bitmap func() *ui.Bitmap, side, radius, font float32) {
 	ui.Box().IgnoreInput(true).Style(s.Width(side), s.Height(side), s.Align(s.Center), s.Justify(s.Center), s.Shrink(dip0)).Children(func() {
 		ui.Show(func() bool { return bitmap() != nil }, func() {
 			ui.Image(func() ui.ImageSource { return bitmap() }).Style(s.Width(side), s.Height(side), s.Radius(radius))

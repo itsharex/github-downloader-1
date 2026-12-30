@@ -15,9 +15,11 @@ import (
 )
 
 const (
-	SchemaVersion           = 1
+	LegacySchemaVersion     = 1
+	SchemaVersion           = 2
 	MatchVersion            = 1
-	ClientVersion           = "0.6.0"
+	ClientVersion           = "0.7.0"
+	catalogReadmeVersion    = "0.6.0"
 	catalogSnapshotVersion  = "0.5.0"
 	catalogMarketVersion    = "0.4.11"
 	catalogDoHVersion       = "0.4.10"
@@ -67,10 +69,13 @@ func utc(s string) bool {
 }
 func optionalText(v string) bool { return utf8.RuneCountInString(v) <= MaxText }
 func SupportsMinimum(v string) bool {
-	return v == empty || v == firstClientVersion || v == previousClientVersion || v == catalogDiscoveryVersion || v == catalogHealthVersion || v == catalogAuthVersion || v == catalogRetryVersion || v == catalogReportVersion || v == catalogDNSRetryVersion || v == catalogIconVersion || v == catalogBackoffVersion || v == catalogDoHVersion || v == catalogMarketVersion || v == catalogSnapshotVersion || v == ClientVersion
+	return v == empty || v == firstClientVersion || v == previousClientVersion || v == catalogDiscoveryVersion || v == catalogHealthVersion || v == catalogAuthVersion || v == catalogRetryVersion || v == catalogReportVersion || v == catalogDNSRetryVersion || v == catalogIconVersion || v == catalogBackoffVersion || v == catalogDoHVersion || v == catalogMarketVersion || v == catalogSnapshotVersion || v == catalogReadmeVersion || v == ClientVersion
+}
+func (s Source) Supported() bool {
+	return (s.Schema == LegacySchemaVersion || s.Schema == SchemaVersion) && s.Match == MatchVersion && SupportsMinimum(s.Minimum)
 }
 func (s Source) validate() error {
-	if s.Schema != SchemaVersion || s.Match != MatchVersion || !SupportsMinimum(s.Minimum) {
+	if !s.Supported() {
 		return ErrVersion
 	}
 	if !uuid.MatchString(s.ID) || !label(s.Name) || !optionalText(s.Publisher) || utf8.RuneCountInString(s.Description) > MaxDescription || len(s.Categories) > MaxCategories {
@@ -228,6 +233,24 @@ func (r Result) valid(f Profile) bool {
 func sampleOrder(a, b Sample) int {
 	return cmp.Or(strings.Compare(a.Name, b.Name), cmp.Compare(number(a.ID), number(b.ID)))
 }
+
+const maxRepositoryTopics = 20
+
+// Valid checks a complete set of repository fields. A verified empty topic
+// list is valid, a missing list is not evidence that a repository has none.
+func (s RepositoryStats) Valid() bool {
+	if !utc(s.Checked) || s.Stars != nil && *s.Stars < zero || s.Language != empty && !raw(s.Language) ||
+		s.Topics == nil || len(s.Topics) > maxRepositoryTopics {
+		return false
+	}
+	for _, topic := range s.Topics {
+		if !label(topic) {
+			return false
+		}
+	}
+	return true
+}
+
 func (d Display) validate(p Package) error {
 	if !utc(d.Observed) {
 		return ErrInvalid
@@ -289,6 +312,9 @@ func (c Catalog) validate() error {
 			return fmt.Errorf(errDisplay, i, ErrInvalid)
 		}
 		delete(byID, d.ID)
+		if d.Stats != nil && (c.Schema != SchemaVersion || !d.Stats.Valid()) {
+			return fmt.Errorf(errDisplay, i, ErrInvalid)
+		}
 		if err := d.validate(p); err != nil {
 			return fmt.Errorf(errDisplay, i, err)
 		}

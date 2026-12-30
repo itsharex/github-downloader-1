@@ -23,6 +23,8 @@ type catalogUI struct {
 	busy                            *ui.Signal[bool]
 	query, category, platform, arch *ui.Signal[string]
 	view                            *ui.Signal[*app.CatalogView]
+	artwork                         *ui.Signal[*app.CatalogView]
+	stats                           map[string]app.MarketStats
 	published                       func() map[int64]*app.CatalogItem
 	item                            *ui.Signal[*app.CatalogItem]
 	changes, serial                 uint64
@@ -37,13 +39,20 @@ type catalogUI struct {
 	tracked                         map[*app.CatalogItem]*trackedMarketRelease
 	snapshots                       map[*app.CatalogItem]*marketRelease
 	known                           map[int64]app.RepositoryCache
+	removedDownloads                *ui.Signal[map[int64]store.Entry]
 }
 
 func (v *desktopShell) newCatalogUI() *catalogUI {
 	d := &catalogUI{v: v, order: ui.NewSignal(marketByListing), busy: ui.NewSignal(false),
+		stats:             make(map[string]app.MarketStats),
 		confirmedListings: ui.NewSignalFunc(map[int64]int32{}, nil),
-		quick:             ui.NewSignal[*marketDownload](nil),
-		query:             ui.NewSignal(emptyString), category: ui.NewSignal(emptyString), platform: ui.NewSignal(keyReleasePlatform), arch: ui.NewSignal(keyReleaseArch), view: ui.NewSignal[*app.CatalogView](nil), item: ui.NewSignal[*app.CatalogItem](nil),
+		removedDownloads: ui.NewSignalFunc(map[int64]store.Entry{}, func(a, b map[int64]store.Entry) bool {
+			return maps.EqualFunc(a, b, func(x, y store.Entry) bool {
+				return x.Repo == y.Repo && x.RepositoryID == y.RepositoryID && slices.Equal(x.History, y.History)
+			})
+		}),
+		quick: ui.NewSignal[*marketDownload](nil),
+		query: ui.NewSignal(emptyString), category: ui.NewSignal(emptyString), platform: ui.NewSignal(keyReleasePlatform), arch: ui.NewSignal(keyReleaseArch), view: ui.NewSignal[*app.CatalogView](nil), item: ui.NewSignal[*app.CatalogItem](nil),
 		flight: ui.NewSignal[*marketFlight](nil), pending: ui.NewSet[int64](), refreshed: ui.NewSignal(emptyCount), live: make(map[string]*marketRelease)}
 	// The library grid and inspector must resolve the same published item.
 	d.published = ui.NewMemoFunc(func() map[int64]*app.CatalogItem {
@@ -61,6 +70,9 @@ func (v *desktopShell) newCatalogUI() *catalogUI {
 func catalogProblem(err error) string {
 	if reason := network.TLSReason(err); reason != emptyString {
 		return string(reason)
+	}
+	if reason := network.AddressReason(err); reason != emptyString {
+		return reason
 	}
 	switch {
 	case err == nil:
@@ -96,6 +108,24 @@ func (d *catalogUI) feedback(key string) {
 	}
 }
 
+func (d *catalogUI) reportError(err error) {
+	var refresh *app.CatalogRefreshError
+	if errors.As(err, &refresh) && errors.Is(err, github.ErrReleaseWithdrawn) {
+		err = refresh.Cause
+	}
+	var missing *missingMarketRelease
+	switch {
+	case errors.As(err, &missing):
+		d.v.toastError(keyMarketRefreshFailed, fmt.Sprintf(d.v.tr(missing.message)(), missing.name))
+	case err != nil:
+		if key := catalogProblem(err); key == catInvalid {
+			d.v.toastError(keyMarketRefreshFailed, errorText(d.v.language.Peek(), err, false))
+		} else {
+			d.feedback(key)
+		}
+	}
+}
+
 // Each operation captures its inputs on the UI thread and publishes a single
 // snapshot. Leaving a view invalidates callbacks even if cancellation was late.
 func (d *catalogUI) run(fn func(context.Context) (func(), error)) {
@@ -117,21 +147,7 @@ func (d *catalogUI) run(fn func(context.Context) (func(), error)) {
 			}
 			d.stop = nil
 			d.busy.Set(false)
-			var refresh *app.CatalogRefreshError
-			if errors.As(err, &refresh) && errors.Is(err, github.ErrReleaseWithdrawn) {
-				err = refresh.Cause
-			}
-			var missing *missingMarketRelease
-			switch {
-			case errors.As(err, &missing):
-				d.v.toastError(keyMarketRefreshFailed, fmt.Sprintf(d.v.tr(missing.message)(), missing.name))
-			case err != nil:
-				if key := catalogProblem(err); key == catInvalid {
-					d.v.toastError(keyMarketRefreshFailed, errorText(d.v.language.Peek(), err, false))
-				} else {
-					d.feedback(key)
-				}
-			}
+			d.reportError(err)
 			if done != nil {
 				done()
 			}
@@ -153,6 +169,10 @@ func (d *catalogUI) update(view *app.CatalogView) {
 		}
 	}
 	changed := old != nil && (old.Binding.ID != view.Binding.ID || old.Binding.Commit != view.Binding.Commit || old.Binding.Hash != view.Binding.Hash)
+	if d.v.app != nil && d.v.app.CatalogChanges() == view.Changes && d.item.Peek() == nil && d.quick.Peek() == nil {
+		// The durable view now includes the provisional dialog observations.
+		clear(d.stats)
+	}
 	d.view.Set(view)
 	if changed {
 		if len(d.live) != emptyCount {

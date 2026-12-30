@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"time"
 )
@@ -63,7 +64,25 @@ const (
 var ErrCatalogLimit = errors.New(errCatalogLimit)
 var ErrCatalogStale = errors.New(errCatalogStale)
 
+const (
+	MarketReleaseKey     = "market/signed-release"
+	MarketProofKey       = "market/manifest"
+	MarketLegacyStatsKey = "market/artwork-stats"
+	sqlDropArtworkStats  = "DELETE FROM settings WHERE key=?"
+)
+
+// MarketRelease is written atomically with the accepted list. Keep it even
+// when a subscription is removed so a new binding cannot reset the floor.
+type MarketRelease struct {
+	Head   string
+	Commit string
+	Index  []byte
+}
+
 type CatalogSource struct {
+	RejectedArtwork                                    json.RawMessage `json:"-"`
+	MarketRelease                                      *MarketRelease  `json:"-"`
+	MarketProof                                        json.RawMessage `json:"-"`
 	Local                                              bool
 	ID, Generation, RepoID, OwnerID                    int64
 	Name, Commit, Representation, ETag, Modified, UUID string
@@ -136,8 +155,20 @@ func catalogChanged(res sql.Result, e error) error {
 	}
 	return nil
 }
-func (s *Store) CheckCatalog(ctx context.Context, c CatalogSource) error {
-	return catalogChanged(s.db.ExecContext(ctx, sqlUpdateCheck, timestamp(c.Success), timestamp(c.Due), timestamp(c.Retry), c.Reason, c.ETag, c.Modified, c.Enabled, c.ID, c.Generation))
+func (s *Store) CheckCatalog(ctx context.Context, c CatalogSource) (err error) {
+	args := []any{timestamp(c.Success), timestamp(c.Due), timestamp(c.Retry), c.Reason, c.ETag, c.Modified, c.Enabled, c.ID, c.Generation}
+	if c.MarketProof == nil && c.RejectedArtwork == nil {
+		return catalogChanged(s.db.ExecContext(ctx, sqlUpdateCheck, args...))
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer rollback(tx, &err)
+	if err = catalogChanged(tx.ExecContext(ctx, sqlUpdateCheck, args...)); err != nil {
+		return err
+	}
+	return s.commitCatalog(ctx, tx, c)
 }
 func (s *Store) RemoveCatalog(ctx context.Context, c CatalogSource) error {
 	return catalogChanged(s.db.ExecContext(ctx, sqlRemoveSource, c.ID, c.Generation))
@@ -243,7 +274,71 @@ func (s *Store) replaceCatalog(ctx context.Context, c CatalogSource, items []Cat
 			return err
 		}
 	}
-	return tx.Commit()
+	return s.commitCatalog(ctx, tx, c)
+}
+
+func rejectArtwork(ctx context.Context, tx *sql.Tx, marker []byte) error {
+	if _, err := tx.ExecContext(ctx, sqlDropArtworkStats, MarketLegacyStatsKey); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, sqlPutInsertSettings, MarketArtworkKey, marker)
+	return err
+}
+
+// RejectMarketArtwork also retires observations derived from those bytes.
+func (s *Store) RejectMarketArtwork(ctx context.Context, marker []byte) (err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer rollback(tx, &err)
+	if err = rejectArtwork(ctx, tx, marker); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err == nil {
+		s.artworkRevision.Add(oneRow)
+	}
+	return err
+}
+
+// An interrupted refresh must never expose a new catalog without its
+// descriptors, even when only the metadata for the same commit changed.
+func (s *Store) commitCatalog(ctx context.Context, tx *sql.Tx, c CatalogSource) error {
+	if c.MarketProof != nil {
+		if !c.IsMarket() {
+			return ErrCatalogStale
+		}
+		if _, err := tx.ExecContext(ctx, sqlPutInsertSettings, MarketProofKey, []byte(c.MarketProof)); err != nil {
+			return err
+		}
+	}
+	if r := c.MarketRelease; r != nil {
+		if !c.IsMarket() || c.Commit != r.Commit {
+			return ErrCatalogStale
+		}
+		data, e := json.Marshal(r)
+		if e != nil {
+			return e
+		}
+		if _, err := tx.ExecContext(ctx, sqlPutInsertSettings, MarketReleaseKey, data); err != nil {
+			return err
+		}
+	}
+	if c.RejectedArtwork != nil {
+		if c.MarketProof == nil {
+			return ErrCatalogStale
+		}
+		if err := rejectArtwork(ctx, tx, c.RejectedArtwork); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if c.RejectedArtwork != nil {
+		s.artworkRevision.Add(oneRow)
+	}
+	return nil
 }
 func (s *Store) CatalogPage(ctx context.Context, id int64, after string, limit int) ([]CatalogPackage, error) {
 	rows, e := s.db.QueryContext(ctx, sqlReadPage, id, after, limit)

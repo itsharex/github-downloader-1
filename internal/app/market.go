@@ -12,7 +12,7 @@ import (
 )
 
 // RepositoryCache identifies the local icon and public metadata only.
-// Membership, history and preferences come exclusively from active cards.
+// Membership and preferences come exclusively from active cards.
 type RepositoryCache struct {
 	EntryID  int64
 	Repo     string
@@ -40,6 +40,23 @@ func (a *App) repositoryCache(ctx context.Context, ids []int64) (map[int64]Repos
 	return out, nil
 }
 
+// RemovedMarketDownloads complements active library cards without adding removed
+// repositories to the library, its version checks or its subscription targets.
+func (a *App) RemovedMarketDownloads(ctx context.Context, view *CatalogView) (map[int64]store.Entry, error) {
+	if view == nil {
+		return nil, nil
+	}
+	return a.Store.RemovedDownloads(ctx, view.repositoryIDs())
+}
+
+func (view *CatalogView) repositoryIDs() []int64 {
+	ids := make([]int64, len(view.Items))
+	for n := range view.Items {
+		ids[n] = view.Items[n].Package.Repository.NumericID()
+	}
+	return ids
+}
+
 type MarketLoad uint8
 
 const (
@@ -48,6 +65,7 @@ const (
 	MarketRefresh
 	MarketResume
 	marketMaintenance
+	marketLocal
 )
 
 const marketFirstRetry = time.Minute
@@ -153,7 +171,7 @@ func (a *App) finishInitialMarket(ctx context.Context, p CatalogPreview, err err
 		delay = marketFirstRetry
 	}
 	a.catalog.marketRetry = a.catalogNow().Add(delay)
-	if retry := network.RetryAt(err); retry.After(a.catalog.marketRetry) {
+	if retry := catalogRetryAt(err); retry.After(a.catalog.marketRetry) {
 		a.catalog.marketRetry = retry
 	}
 	return err
@@ -167,22 +185,13 @@ func (a *App) saveInitialMarket(ctx context.Context, p CatalogPreview) error {
 	if id, err := a.marketSource(ctx); err != nil || id != unsetID {
 		return err
 	}
-	var err error
-	if p.seedArtwork != nil {
-		// Publish the already verified icons only after the transaction commits.
-		art := p.seedArtwork
-		art.decoded.revision = a.Store.ArtworkRevision() + singleItem
-		if err = a.Store.SeedMarket(ctx, p.binding, p.items, art.data); err == nil {
-			a.catalog.artwork = art.decoded
-		}
-	} else {
-		err = a.Store.ReplaceCatalog(ctx, p.binding, p.items)
-	}
-	if err != nil {
+	if err := a.recheckArtworkLocked(ctx, &p.binding, p.proof); err != nil {
 		return err
 	}
-	a.saveMarketListings(ctx, p)
-	a.acceptMarketIndexLocked(p)
+	if err := a.Store.ReplaceCatalog(ctx, p.binding, p.items); err != nil {
+		return err
+	}
+	a.acceptMarketIndexLocked(ctx, p)
 	a.catalog.changes.Add(singleItem)
 	return nil
 }
@@ -192,8 +201,8 @@ func (a *App) MarketView(ctx context.Context, mode MarketLoad) (CatalogView, err
 	return a.marketView(ctx, mode, false)
 }
 
-// MarketList returns a complete catalog without waiting for optional remote
-// artwork. CatalogChanges notifies the desktop when the new cache is ready.
+// MarketList returns the catalog without waiting for artwork I/O or decoding.
+// CatalogChanges notifies the desktop when a new cache is ready.
 func (a *App) MarketList(ctx context.Context, mode MarketLoad) (CatalogView, error) {
 	return a.marketView(ctx, mode, true)
 }
@@ -263,12 +272,11 @@ func (a *App) marketView(ctx context.Context, mode MarketLoad, async bool) (resu
 		return CatalogView{}, github.ErrCatalogIdentity
 	}
 	a.marketArtwork(ctx, &view, mode, async)
-	step = time.Now()
-	ids := make([]int64, len(view.Items))
-	for n, item := range view.Items {
-		ids[n] = item.Package.Repository.NumericID()
+	if err := a.loadMarketStats(ctx, view.Items); err != nil {
+		return view, err
 	}
-	view.Repositories, err = a.repositoryCache(ctx, ids)
+	step = time.Now()
+	view.Repositories, err = a.repositoryCache(ctx, view.repositoryIDs())
 	network.RouteStep(ctx, network.MarketRepositories, step, err)
 	if err != nil {
 		return view, err

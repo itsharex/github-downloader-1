@@ -105,6 +105,8 @@ func (a *App) load(ctx context.Context) error {
 		return err
 	}
 	p := saved.Preferences
+	// Discard just the retired endpoint, keeping the order of all other channels.
+	p.Relays = slices.DeleteFunc(p.Relays, network.RelayChoice.TargetsGitHubAPI)
 	// Old builds saved a master switch even when individual choices were inactive.
 	if saved.UseAliDoH == nil || *saved.UseAliDoH {
 		switch {

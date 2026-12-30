@@ -17,7 +17,13 @@ func (s *Service) rawFile(ctx context.Context, repo, ref, file string) (*http.Re
 	if !discoveryRepoRE.MatchString(repo) || strings.HasSuffix(repo, slash+discoveryParent) || strings.HasSuffix(repo, slash+discoveryDot) {
 		return nil, ErrAccountEndpoint
 	}
-	ctx, cancel := context.WithTimeout(FirstHop(ctx), marketRawTimeout)
+	timeout := marketRawTimeout
+	if IsMarketRequest(ctx) && repo == ProjectCatalog && marketBulkFile(file) {
+		// Allow lists and concurrent icon parts to keep streaming. Each blocking read still has
+		// the short idle deadline and the caller bounds the entire refresh.
+		timeout = marketBulkRawTimeout
+	}
+	ctx, cancel := context.WithTimeout(FirstHop(ctx), timeout)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawRepositoryBase+repo+slash+ref+slash+file, nil)
 	if err != nil {
 		cancel()
@@ -25,7 +31,7 @@ func (s *Service) rawFile(ctx context.Context, repo, ref, file string) (*http.Re
 	}
 	var res *http.Response
 	if IsMarketRequest(ctx) && repo == ProjectCatalog && file != string(CatalogLegacyIcons) {
-		res, err = s.marketRaw(req)
+		res, err = s.doMarketRead(req, marketRawIdleTimeout, marketRawIdleTimeout, marketRawIdleTimeout)
 	} else {
 		res, err = s.do(req, nil)
 	}
@@ -38,14 +44,19 @@ func (s *Service) rawFile(ctx context.Context, repo, ref, file string) (*http.Re
 }
 
 // Each blocking read gets an idle budget within the whole-file deadline.
-// A local timeout may fall back to the API. Caller cancellation must not.
-type marketRawBody struct {
+// The caller retains the overall deadline across all reads.
+type marketBody struct {
 	io.ReadCloser
 	ctx   context.Context
 	timer *time.Timer
+	idle  time.Duration
 }
 
-func (b *marketRawBody) finishWait(err error) error {
+func newMarketBody(ctx context.Context, abort context.CancelCauseFunc, timeout, idle time.Duration) *marketBody {
+	return &marketBody{ctx: ctx, idle: idle, timer: time.AfterFunc(timeout, func() { abort(context.DeadlineExceeded) })}
+}
+
+func (b *marketBody) finishWait(err error) error {
 	b.timer.Stop()
 	if errors.Is(err, context.Canceled) && context.Cause(b.ctx) == context.DeadlineExceeded {
 		return context.DeadlineExceeded
@@ -53,23 +64,10 @@ func (b *marketRawBody) finishWait(err error) error {
 	return err
 }
 
-func (b *marketRawBody) Read(p []byte) (int, error) {
-	b.timer.Reset(marketRawIdleTimeout)
+func (b *marketBody) Read(p []byte) (int, error) {
+	b.timer.Reset(b.idle)
 	n, err := b.ReadCloser.Read(p)
 	return n, b.finishWait(err)
-}
-
-func (s *Service) marketRaw(req *http.Request) (*http.Response, error) {
-	ctx, abort := context.WithCancelCause(req.Context())
-	body := &marketRawBody{ctx: ctx, timer: time.AfterFunc(marketRawIdleTimeout, func() { abort(context.DeadlineExceeded) })}
-	res, err := s.do(req.WithContext(ctx), nil)
-	if err = body.finishWait(err); err != nil {
-		abort(nil)
-		return nil, err
-	}
-	body.ReadCloser = res.Body
-	res.Body = body
-	return res, nil
 }
 
 type CatalogResource string
@@ -77,12 +75,13 @@ type CatalogResource string
 const (
 	CatalogList        CatalogResource = marketCatalog
 	CatalogListings    CatalogResource = "listings.json"
+	CatalogStats       CatalogResource = "stats.json"
 	CatalogLegacyIcons CatalogResource = "icons.json"
 )
 
 // RawCatalog never uses a relay. Only MarketRoutes can forward digest-bound files.
 func (s *Service) RawCatalog(ctx context.Context, repo, commit string, kind CatalogResource) (*http.Response, error) {
-	if !ValidCatalogCommit(commit) || !(kind == CatalogList || (kind == CatalogLegacyIcons || kind == CatalogListings) && repo == ProjectCatalog) {
+	if !ValidCatalogCommit(commit) || !(kind == CatalogList || (kind == CatalogLegacyIcons || kind == CatalogListings || kind == CatalogStats) && repo == ProjectCatalog) {
 		return nil, ErrAccountEndpoint
 	}
 	return s.rawFile(ctx, repo, commit, string(kind))
@@ -107,7 +106,7 @@ func ReadRawResponse(res *http.Response, limit int64) (data []byte, err error) {
 	return data, nil
 }
 
-// RawFallback permits checking a missing file through its canonical API endpoint.
+// RawFallback also allows a missing file to be retried on an eligible path.
 func RawFallback(ctx context.Context, err error) bool {
 	if ctx.Err() != nil || errors.Is(err, ErrBudget) || IsProxyFailure(err) || errors.Is(err, context.Canceled) {
 		return false

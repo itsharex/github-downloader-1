@@ -214,7 +214,6 @@ const (
 	relayGhProxyEdgeone = "gh-proxy-edgeone"
 	relayGhproxyNet     = "ghproxy-net"
 	releasesSegment     = "releases"
-	secondsSuffix       = "s"
 	textGHProxy         = "GH-Proxy"
 	textGHProxyCDN      = "GH-Proxy CDN"
 	textGHProxyEdgeOne  = "GH-Proxy EdgeOne"

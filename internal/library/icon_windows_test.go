@@ -74,7 +74,7 @@ func TestProjectIconPreventsPackageExtraction(t *testing.T) {
 	for _, task := range []string{testDownload1, testSecond} {
 		card.History[firstIndex].TaskID = task
 		data, err := i.RefreshVisible(t.Context(), card, nil)
-		rec, _, loadErr := i.cached(t.Context(), card.ID, card.Repo)
+		rec, _, loadErr := i.cached(t.Context(), card.ID, card.Repo, false)
 		if err != nil || loadErr != nil || rec.Embedded || rec.FileKey != emptyString || !bytes.Equal(data, project) || calls != sampleCount2 {
 			t.Fatal(err, loadErr, rec, calls)
 		}

@@ -5,119 +5,69 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"io"
 	"net/http"
-	"slices"
+	"net/http/httptrace"
 	"strconv"
-	"sync"
+	"strings"
 	"time"
 )
 
 const (
+	marketHeadRef           = "refs/heads/catalog-head"
+	marketHeadName          = "catalog-head.json"
+	marketHeadLimit         = 4096
 	marketRawBase           = rawRepositoryBase + ProjectCatalog + slash
 	marketIndex             = "icons-index.json"
+	marketCatalogIndex      = "catalog-index.json"
 	marketCatalog           = "catalog.json"
 	marketPartPrefix        = "icons-"
 	marketPartSuffix        = ".part"
 	marketAttempt           = 6 * time.Second
+	marketRouteShare        = 2
 	marketRelayBudget       = 15 * time.Second
 	marketRelayWait         = 2 * time.Second
 	marketCooldown          = time.Minute
+	marketBulkRawTimeout    = 24 * time.Second
 	marketRawTimeout        = 8 * time.Second
 	marketRawIdleTimeout    = 3 * time.Second
-	marketWebTimeout        = 3 * time.Second
-	marketWebFailureLimit   = 2
-	marketWebCooldown       = 5 * time.Minute
+	marketWebConnectTimeout = 5 * time.Second
+	marketWebIdleTimeout    = 6 * time.Second
+	marketWebHeaderTimeout  = 5 * time.Second
 	marketPreferredTimeout  = 2 * time.Second
 	marketPreferredCooldown = 5 * time.Minute
+	marketAPIForbidden      = "GitHub API disabled for marketplace requests"
 	marketInvalid           = "invalid marketplace file"
 )
 
+var ErrMarketAPI = errors.New(marketAPIForbidden)
 var ErrMarketFile = errors.New(marketInvalid)
 var errMarketDigest = errors.New(routeDigest)
-var errMarketWebCooling = errors.New(routeWebCooling)
 
 type marketConnectKey struct{}
 
-// MarketRequest scopes the shorter budgets to built-in marketplace traffic.
+// MarketRequest scopes file timeouts and forbids GitHub API sends on every hop.
 func MarketRequest(ctx context.Context) context.Context {
 	return context.WithValue(ctx, marketConnectKey{}, true)
 }
 
 func IsMarketRequest(ctx context.Context) bool { return ctx.Value(marketConnectKey{}) != nil }
 
-type marketWebBody struct {
-	io.ReadCloser
-	once   sync.Once
-	finish func(error)
-}
-
-func (b *marketWebBody) Read(p []byte) (int, error) {
-	n, err := b.ReadCloser.Read(p)
-	if err != nil && !errors.Is(err, io.EOF) {
-		b.once.Do(func() { b.finish(err) })
+// The caller bounds the entire transfer. Reset the first-byte deadline on
+// connection reuse or establishment, then only time out stalled reads.
+func (s *Service) doMarketRead(req *http.Request, connect, header, idle time.Duration) (*http.Response, error) {
+	ctx, cancel := context.WithCancelCause(req.Context())
+	body := newMarketBody(ctx, cancel, connect, idle)
+	trace := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) {
+		body.timer.Reset(header)
+	}}
+	res, err := s.do(req.WithContext(httptrace.WithClientTrace(ctx, trace)), nil)
+	if err = body.finishWait(err); err != nil {
+		cancel(nil)
+		return nil, err
 	}
-	return n, err
-}
-
-func (b *marketWebBody) Close() error {
-	err := b.ReadCloser.Close()
-	b.once.Do(func() { b.finish(err) })
-	return err
-}
-
-// A page lookup shares one deadline across candidate IPs, DNS and retries.
-// The caller owns identity validation and fallback to the official API.
-func (s *Service) doMarketWeb(req *http.Request) (*http.Response, error) {
-	parent := req.Context()
-	l := &s.local
-	l.mu.Lock()
-	cooling := time.Now().Before(l.webRetryAt)
-	since := l.since
-	l.mu.Unlock()
-	if cooling {
-		RouteDuration(parent, MarketWebSkipped, noLatency, errMarketWebCooling)
-		return nil, errMarketWebCooling
-	}
-	ctx, cancel := context.WithTimeout(parent, marketWebTimeout)
-	res, err := s.do(req.WithContext(ctx), nil)
-	finish := func(bodyErr error) {
-		defer cancel()
-		if parent.Err() != nil {
-			return
-		}
-		failure := err
-		if res != nil {
-			failure = CheckStatus(res)
-			if failure == nil {
-				failure = ctx.Err()
-			}
-			if failure == nil {
-				failure = bodyErr
-			}
-		}
-		l.mu.Lock()
-		defer l.mu.Unlock()
-		if l.since != since {
-			return
-		}
-		if !MarketFallback(failure) {
-			l.webFailures = emptyCount
-			l.webRetryAt = time.Time{}
-			return
-		}
-		l.webFailures++
-		if l.webFailures >= marketWebFailureLimit {
-			l.webRetryAt = time.Now().Add(marketWebCooldown)
-			l.webFailures = emptyCount
-		}
-	}
-	if err != nil {
-		finish(nil)
-	} else {
-		res.Body = &marketWebBody{ReadCloser: res.Body, finish: finish}
-	}
-	return res, err
+	body.ReadCloser = &cancelBody{ReadCloser: res.Body, cancel: func() { cancel(nil) }}
+	res.Body = body
+	return res, nil
 }
 
 func (s *Service) marketCooling(host, ip string) bool {
@@ -138,22 +88,42 @@ func (s *Service) coolMarketIP(host, ip string) {
 // MarketRoutes is scoped to one catalog or artwork read. Skip
 // failed sites for later parts, without demoting them for Release downloads.
 type MarketRoutes struct {
-	service    *Service
-	mu         sync.Mutex
-	order      []string
-	relayFirst bool
+	service *Service
+	order   []string
+	routes  AssetOrder
 }
 
 func (s *Service) MarketRoutes() *MarketRoutes {
-	if !s.hasEnabledRelay() {
-		return &MarketRoutes{service: s}
+	m := &MarketRoutes{service: s, routes: s.AssetOrder()}
+	if s.hasEnabledRelay() {
+		m.order = s.RelayOrder()
 	}
-	return &MarketRoutes{service: s, order: s.RelayOrder(), relayFirst: s.AssetOrder()[firstIndex] == ThirdParty}
+	return m
 }
 
-// Index is the trust anchor. It never goes through a relay.
+// Old publications lack a digest for these indexes. Never forward them
+// without a separate, authenticated descriptor.
+func (m *MarketRoutes) CatalogIndex(ctx context.Context, commit string) ([]byte, error) {
+	return m.read(ctx, commit, marketCatalogIndex, CatalogMetadataLimit, emptyString, RelaySource{})
+}
+
 func (m *MarketRoutes) Index(ctx context.Context, commit string) ([]byte, error) {
 	return m.read(ctx, commit, marketIndex, CatalogMetadataLimit, emptyString, RelaySource{})
+}
+
+const (
+	CatalogRootIndex CatalogResource = marketCatalogIndex
+	CatalogIconIndex CatalogResource = marketIndex
+)
+
+// Metadata only accepts fixed public files. A descriptor cannot choose a URL.
+func (m *MarketRoutes) Metadata(ctx context.Context, commit string, kind CatalogResource, digest string) ([]byte, error) {
+	switch kind {
+	case CatalogRootIndex, CatalogIconIndex, CatalogStats, CatalogListings, CatalogLegacyIcons:
+		return m.verified(ctx, commit, string(kind), CatalogMetadataLimit, digest)
+	default:
+		return nil, ErrMarketFile
+	}
 }
 
 func (m *MarketRoutes) Catalog(ctx context.Context, commit, digest string) ([]byte, error) {
@@ -169,7 +139,7 @@ func (m *MarketRoutes) IconPart(ctx context.Context, commit string, part int, di
 
 // MarketFallback excludes explicit denials, policy limits and proxy failures.
 func MarketFallback(err error) bool {
-	if err == nil || IsProxyFailure(err) || errors.Is(err, ErrBudget) || errors.Is(err, context.Canceled) {
+	if err == nil || errors.Is(err, ErrMarketAPI) || IsProxyFailure(err) || errors.Is(err, ErrBudget) || errors.Is(err, context.Canceled) {
 		return false
 	}
 	var status *StatusError
@@ -180,31 +150,114 @@ func MarketFallback(err error) bool {
 	return true
 }
 
-func (m *MarketRoutes) verified(ctx context.Context, commit, file string, limit int64, digest string) ([]byte, error) {
+func (m *MarketRoutes) verified(ctx context.Context, commit, file string, limit int64, digest string) (result []byte, resultErr error) {
 	if sum, err := hex.DecodeString(digest); err != nil || len(sum) != sha256.Size || !ValidCatalogCommit(commit) {
 		return nil, ErrMarketFile
 	}
-	var officialErr error
-	m.mu.Lock()
-	order, relayFirst := slices.Clone(m.order), m.relayFirst
-	m.mu.Unlock()
-	if !relayFirst {
-		data, err := m.read(ctx, commit, file, limit, digest, RelaySource{})
-		if len(order) == emptyCount || !MarketFallback(err) {
+	// A later verified response can resolve a mismatch. A missing file or
+	// transport failure cannot turn it into a legacy index fallback.
+	var failure error
+	// The metadata deadline can expire before the parent refresh. Preserve
+	// both causes so a digest conflict cannot become a deferrable timeout.
+	defer func() {
+		if resultErr != nil && errors.Is(failure, ErrMarketFile) && !errors.Is(resultErr, ErrMarketFile) {
+			resultErr = errors.Join(resultErr, failure)
+		}
+	}()
+	routes := m.routes[:]
+	if m.service.ProxyEnabled() {
+		routes = m.routes.ProxyRoutes()
+	}
+	for i, route := range routes {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if route == ThirdParty {
+			if len(m.order) == emptyCount {
+				continue
+			}
+			// The optional metadata budget can be shorter than the relay
+			// group budget. Leave time for the next official path.
+			budget := marketRelayBudget
+			if deadline, ok := ctx.Deadline(); ok && i+indexStep < len(routes) {
+				budget = min(budget, time.Until(deadline)/marketRouteShare)
+			}
+			data, err := m.relayFile(ctx, commit, file, limit, digest, nil, budget)
+			if err == nil || !RawFallback(ctx, err) {
+				return data, err
+			}
+			if errors.Is(err, ErrMarketFile) && !errors.Is(failure, errMarketDigest) {
+				failure = err
+			}
+			continue
+		}
+		if route == PreferredIP && len(m.service.candidates(iconHost)) == emptyCount {
+			continue
+		}
+		// The two official paths must not borrow a pooled connection from
+		// another path. Explicit proxies own resolution and use a single hop.
+		path := assetPath{route: route, entryHost: iconHost}
+		attempt := context.WithValue(ctx, assetRouteKey{}, path)
+		data, err := m.read(attempt, commit, file, limit, digest, RelaySource{})
+		// A trusted digest proves this file exists at this commit even if
+		// a Raw edge has not caught up. Never retry a denial or cooldown.
+		if !RawFallback(ctx, err) {
 			return data, err
 		}
-		officialErr = err
+		if !errors.Is(failure, ErrMarketFile) || errors.Is(err, errMarketDigest) {
+			failure = err
+		}
 		RouteFallback(ctx, err)
 	}
-	relayCtx, cancel := context.WithTimeout(ctx, marketRelayBudget)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return nil, failure
+}
+
+// Head is the only mutable marketplace path. Treat a failed signature like
+// a failed digest and continue to the next authorized site, never to REST.
+func (m *MarketRoutes) Head(ctx context.Context, verify func([]byte) error) ([]byte, error) {
+	if verify == nil {
+		return nil, ErrMarketFile
+	}
+	ctx = WithRouteStage(MarketRequest(ctx), MarketRef)
+	data, err := m.read(ctx, marketHeadRef, marketHeadName, marketHeadLimit, emptyString, RelaySource{})
+	if err == nil {
+		if err = verify(data); err == nil {
+			return data, nil
+		}
+	}
+	if !RawFallback(ctx, err) || len(m.order) == emptyCount {
+		return nil, err
+	}
+	RouteFallback(ctx, err)
+	data, fallback := m.relayFile(ctx, marketHeadRef, marketHeadName, marketHeadLimit, emptyString, verify, marketRelayBudget)
+	if fallback == nil {
+		return data, nil
+	}
+	if !errors.Is(fallback, errNoAvailableRelay) {
+		if errors.Is(err, ErrMarketFile) {
+			return nil, errors.Join(err, fallback)
+		}
+		return nil, fallback
+	}
+	return nil, err
+}
+
+func (m *MarketRoutes) relayFile(ctx context.Context, commit, file string, limit int64, digest string, verify func([]byte) error, budget time.Duration) ([]byte, error) {
+	// Exhausting the relay budget stops attempts, but only the caller's
+	// cancellation or deadline can supersede a recorded digest mismatch.
+	relayCtx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	sources := m.service.availableRelays(order, emptyString)
-	if relayFirst && len(sources) == emptyCount {
+	sources := m.service.availableRelays(m.order, emptyString)
+	if len(sources) == emptyCount {
 		RouteFallback(ctx, errNoAvailableRelay)
 	}
 	// Only retry occupied slots. Snapshot the wake channel before trying
 	// them so a slot released during the scan cannot be missed.
 	remaining := marketRelayWait
+	var failure error
 	for len(sources) > emptyCount && relayCtx.Err() == nil {
 		m.service.mu.Lock()
 		wake := m.service.relayWake
@@ -215,23 +268,28 @@ func (m *MarketRoutes) verified(ctx context.Context, commit, file string, limit 
 				break
 			}
 			data, err := m.read(relayCtx, commit, file, limit, digest, source)
+			if err == nil && verify != nil {
+				err = verify(data)
+			}
 			if err == nil {
-				// Keep subsequent parts on the working group after an official failure.
-				m.mu.Lock()
-				m.relayFirst = true
-				m.mu.Unlock()
 				return data, nil
 			}
-			if IsProxyFailure(err) {
-				return nil, err
+			var status *StatusError
+			if !marketBulkFile(file) && errors.As(err, &status) && !RawFallback(ctx, err) {
+				// requestRelay already applies the cooldown to this service.
+				status.RelayID = source.ID
+				return nil, errors.Join(err, failure)
+			}
+			if IsProxyFailure(err) || errors.Is(err, ErrMarketAPI) {
+				return nil, errors.Join(err, failure)
+			}
+			// Empty and oversized bodies fail before the digest or signature check.
+			if errors.Is(err, ErrMarketFile) && !errors.Is(failure, errMarketDigest) {
+				failure = err
 			}
 			RouteFallback(ctx, err)
 			if errors.Is(err, errRelayBusy) {
 				pending = append(pending, source)
-			} else if !errors.Is(err, context.Canceled) {
-				m.mu.Lock()
-				m.order = slices.DeleteFunc(m.order, func(id string) bool { return id == source.ID })
-				m.mu.Unlock()
 			}
 		}
 		if len(pending) == emptyCount || remaining <= noDelay || relayCtx.Err() != nil {
@@ -253,24 +311,29 @@ func (m *MarketRoutes) verified(ctx context.Context, commit, file string, limit 
 		sources = pending
 	}
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, errors.Join(ctx.Err(), failure)
 	}
-	if officialErr != nil {
-		return nil, officialErr
+	if failure == nil {
+		return nil, errNoAvailableRelay
 	}
-	return m.read(ctx, commit, file, limit, digest, RelaySource{})
+	return nil, failure
+}
+
+func marketBulkFile(file string) bool {
+	return file == marketCatalog || strings.HasSuffix(file, marketPartSuffix)
 }
 
 func (m *MarketRoutes) read(ctx context.Context, commit, file string, limit int64, digest string, source RelaySource) (data []byte, err error) {
-	if !ValidCatalogCommit(commit) {
+	if !ValidCatalogCommit(commit) && !(commit == marketHeadRef && file == marketHeadName) {
 		return nil, ErrMarketFile
 	}
+	ctx = MarketRequest(ctx)
 	s := m.service
 	var res *http.Response
 	if source.ID == emptyString {
 		start := time.Now()
 		defer func() { RouteStep(ctx, MarketRawDone, start, err) }()
-		res, err = s.rawFile(MarketRequest(ctx), ProjectCatalog, commit, file)
+		res, err = s.rawFile(ctx, ProjectCatalog, commit, file)
 	} else {
 		ctx, cancel := context.WithTimeout(FirstHop(ctx), marketAttempt)
 		defer cancel()
@@ -278,9 +341,12 @@ func (m *MarketRoutes) read(ctx context.Context, commit, file string, limit int6
 		if requestErr != nil {
 			return nil, requestErr
 		}
+		// A missing optional file must not disable the site for unrelated
+		// files. Retain the bulk-transfer cooldown and service-wide limits.
+		bulk := marketBulkFile(file)
 		s.mu.Lock()
 		state := s.relays[source.ID]
-		allowed := state != nil && state.status.RelaySource == source && !time.Now().Before(state.marketUntil) && s.relayAllowedLocked(state, false)
+		allowed := state != nil && state.status.RelaySource == source && (!bulk || !time.Now().Before(state.marketUntil)) && s.relayAllowedLocked(state, false)
 		s.mu.Unlock()
 		if !allowed {
 			return nil, errNoAvailableRelay
@@ -290,8 +356,12 @@ func (m *MarketRoutes) read(ctx context.Context, commit, file string, limit int6
 		// A relay may support Release assets but not Raw. Don't keep retrying
 		// it for artwork or manual refreshes, or affect attachment downloads.
 		defer func() {
-			if err == nil || IsProxyFailure(err) || errors.Is(err, context.Canceled) ||
+			if !bulk || err == nil || errors.Is(err, ErrMarketAPI) || IsProxyFailure(err) || errors.Is(err, context.Canceled) ||
 				errors.Is(err, errRelayBusy) || errors.Is(err, errNoAvailableRelay) || errors.Is(err, ErrBudget) {
+				return
+			}
+			var status *StatusError
+			if errors.As(err, &status) && status.RetryAfter == zeroText {
 				return
 			}
 			s.mu.Lock()

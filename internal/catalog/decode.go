@@ -1,4 +1,4 @@
-// Package catalog implements the v1 portable registry protocol.
+// Package catalog implements the v1 and v2 portable registry protocols.
 package catalog
 
 import (

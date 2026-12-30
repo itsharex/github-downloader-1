@@ -19,12 +19,17 @@ import (
 
 const fixtureSafeReasonRaw = "https://example.test/file?token=private"
 
-func TestCancelPreservesProgress(t *testing.T) {
+func TestCancelTaskOnClick(t *testing.T) {
 	tt, v := shellFixture(t)
 	tt.SetReduceMotion(true)
 	v.page.Set(pageDownloads)
 	calls := sampleCount0
-	v.cancel = func(id string) { calls++ }
+	v.cancel = func(id string) {
+		if id != testA {
+			t.Fatal(id)
+		}
+		calls++
+	}
 	v.tasks.Set([]downloader.Task{{ID: testA, Path: testDownloadsToolZip, State: downloader.StateDownloading, Resource: downloader.Resource{Size: sampleBytes10000}, Committed: sampleBytes5000}})
 	tt.Frame()
 	tt.Frame()
@@ -41,37 +46,24 @@ func TestCancelPreservesProgress(t *testing.T) {
 	tt.MoveTo(ui.Point{X: p.X - testDIP65, Y: p.Y})
 	tt.Release(ui.Point{X: p.X - testDIP65, Y: p.Y})
 	tt.Frame()
-	if tt.HasText(v.tr(keyCancelTaskNow)()) {
+	if calls != wantCount0 {
 		t.Fatal(msgCancelFollowedPointerOutside)
 	}
 	tt.ClickAt(p)
 	tt.Frame()
-	if !tt.HasText(v.tr(keyCancelTaskNow)()) {
-		t.Fatal(msgNoConfirmation)
+	if calls != wantCount1 || tt.HasText(v.tr(keyKeepTask)()) {
+		t.Fatal(calls, tt.Texts())
 	}
-	tt.ClickAt(p)
-	tt.Frame()
-	if calls != wantCount0 {
-		t.Fatalf(msgCancelDispatchedDTimesBeforeConfirmation, calls)
-	}
-	click(t, tt, v.tr(keyCancel)())
-	tt.Key(noModifiers, ui.KeyEscape)
-	tt.Frame()
-	if calls != wantCount0 || tt.HasText(v.tr(keyCancelTaskNow)()) {
-		t.Fatal(msgEscapeDidNotDismiss)
-	}
-	click(t, tt, v.tr(keyCancel)())
-	updated := v.tasks.Peek()[firstIndex]
-	updated.Generation++
-	v.tasks.Set([]downloader.Task{updated})
-	tt.Frame()
-	if tt.HasText(v.tr(keyCancelTaskNow)()) {
-		t.Fatal(msgStaleConfirmation)
-	}
-	click(t, tt, v.tr(keyCancel)())
-	click(t, tt, v.tr(keyCancelTaskNow)())
-	if calls != wantCount1 {
-		t.Fatal(calls)
+	for _, state := range []string{downloader.StatePaused, downloader.StateVerifying, downloader.StateFailed, downloader.StateQueued} {
+		task := v.tasks.Peek()[firstIndex]
+		task.State = state
+		v.tasks.Set([]downloader.Task{task})
+		tt.Frame()
+		before := calls
+		click(t, tt, v.tr(keyCancel)())
+		if calls != before+singleItem || tt.HasText(v.tr(keyKeepTask)()) {
+			t.Fatal(state, calls, tt.Texts())
+		}
 	}
 }
 
@@ -169,6 +161,190 @@ func TestAppHistoryScrollbarClearance(t *testing.T) {
 	tt.Frame()
 	if after, ok := tt.AccessNamed(v.tr(keyShowFile)()); !ok || after.Bounds.Y >= show.Bounds.Y {
 		t.Fatal(show.Bounds, after.Bounds)
+	}
+}
+
+func TestNarrowDetailScrollbarTargets(t *testing.T) {
+	tt, v := introBeforeOpen(t, strings.Repeat(introSampleEnglish+introParagraph, sampleCount30), &introMock{})
+	cards := sampleCards(singleItem)
+	card := &cards[firstIndex]
+	card.RepositoryID = sampleID42
+	for i := range sampleCount20 {
+		card.History = append(card.History, store.History{Tag: testV1, Path: fmt.Sprintf(testAssetZip, i)})
+	}
+	v.cards.Set(cards)
+	v.inspecting.Set(appInspection{id: card.ID})
+	tt.Frame()
+	tt.Advance(time.Second)
+	tt.Resize(minimumWindowWidth, minimumWindowHeight)
+	tt.SetScale(testRatio1p5)
+	tt.Frame()
+	tt.Advance(time.Second)
+	dialog, ok := tt.AccessByRole(ui.RoleDialog, emptyString)
+	version, found := tt.Find(v.tr(keyDetailVersion)())
+	intro, visible := tt.Find(v.tr(keyIntro)())
+	if !ok || !found || !visible {
+		t.Fatal(tt.Texts())
+	}
+	right := dialog.Bounds.X + dialog.Bounds.W - readingDialogInset
+	drag := func(pt ui.Point) {
+		tt.MoveTo(pt)
+		tt.Frame()
+		tt.Press(pt, noModifiers)
+		pt.Y += dip12
+		tt.MoveTo(pt)
+		tt.Release(pt)
+		tt.Frame()
+	}
+	// Dragging the history must leave the README in place.
+	drag(ui.Point{X: right - scrollTrack*ratio0p5, Y: version.Center().Y})
+	moved, found := tt.Find(v.tr(keyDetailVersion)())
+	still, visible := tt.Find(v.tr(keyIntro)())
+	if !found || !visible || moved.Y >= version.Y || still != intro {
+		t.Error(version, moved, intro, still)
+	}
+	// The adjacent track moves the entire overview, including the README.
+	outer := ui.Point{X: right + scrollTrack*ratio0p5, Y: version.Center().Y}
+	drag(outer)
+	if after, ok := tt.Find(v.tr(keyIntro)()); !ok || after.Y >= intro.Y {
+		t.Error(intro, after)
+	}
+	// At the bottom the README toolbar and the start of its own track must both be reachable.
+	tt.Scroll(outer, dip0, dialog.Bounds.H)
+	tt.Frame()
+	tt.Advance(time.Second)
+	toolbar, shown := tt.Find(v.tr(keyIntro)())
+	first, present := tt.Find(introSampleEnglish)
+	if !shown || !present || toolbar.Y < version.Y-dip16 || first.Y <= toolbar.Y+toolbar.H {
+		t.Fatal(version, toolbar, first)
+	}
+	drag(ui.Point{X: right - detailReadmeInset + scrollTrack*ratio0p5, Y: first.Y + dip4})
+	after, ok := tt.Find(introSampleEnglish)
+	fixed, shown := tt.Find(v.tr(keyIntro)())
+	if !ok || !shown || after.Y >= first.Y || fixed != toolbar {
+		t.Error(first, after, toolbar, fixed)
+	}
+	// A side-by-side overview has no outer range. Returning to the stacked
+	// layout should restore the reader, including its inner offset.
+	tt.Resize(testDIP1920, testDIP1080)
+	tt.Frame()
+	tt.Advance(time.Second)
+	tt.Resize(minimumWindowWidth, minimumWindowHeight)
+	tt.Frame()
+	tt.Advance(time.Second)
+	restored, shown := tt.Find(v.tr(keyIntro)())
+	text, present := tt.Find(introSampleEnglish)
+	if !shown || !present || restored.Y != fixed.Y || text.Y != after.Y {
+		t.Error(fixed, restored, after, text)
+	}
+	tt.Resize(testDIP1920, testDIP1080)
+	tt.Frame()
+	tt.Advance(time.Second)
+	click(t, tt, v.tr(keyReleaseAssets)())
+	tt.Resize(minimumWindowWidth, minimumWindowHeight)
+	tt.Frame()
+	tt.Advance(time.Second)
+	click(t, tt, v.tr(keyAppDetails)())
+	tt.Advance(time.Second)
+	restored, shown = tt.Find(v.tr(keyIntro)())
+	text, present = tt.Find(introSampleEnglish)
+	if !shown || !present || restored.Y != fixed.Y || text.Y != after.Y {
+		t.Error(fixed, restored, after, text)
+	}
+}
+
+func TestDetailHistoryResizeAtEnd(t *testing.T) {
+	tt, v := introBeforeOpen(t, introSampleEnglish, &introMock{})
+	tt.SetScale(testRatio1p5)
+	tt.Resize(minimumWindowWidth, minimumWindowHeight)
+	cards := sampleCards(singleItem)
+	c := &cards[firstIndex]
+	c.RepositoryID = sampleID42
+	for i := range sampleCount6 {
+		c.History = append(c.History, store.History{Tag: testV1, Path: fmt.Sprintf(testAssetZip, i)})
+	}
+	v.cards.Set(cards)
+	v.inspecting.Set(appInspection{id: c.ID})
+	tt.Frame()
+	tt.Advance(time.Second)
+	start, ok := tt.Find(v.tr(keyDetailVersion)())
+	if !ok {
+		t.Fatal(tt.Texts())
+	}
+	tt.Scroll(start.Center(), dip0, testDIP5000)
+	tt.Frame()
+	tt.Advance(time.Second)
+	before, ok := tt.Find(v.tr(keyDetailVersion)())
+	if !ok || before.Y >= start.Y {
+		t.Fatal(start, before)
+	}
+	tt.Resize(testDIP1920, testDIP1080)
+	tt.Frame()
+	tt.Advance(time.Second)
+	tt.Resize(minimumWindowWidth, minimumWindowHeight)
+	tt.Frame()
+	tt.Advance(time.Second)
+	if after, ok := tt.Find(v.tr(keyDetailVersion)()); !ok || after.Y != before.Y {
+		t.Error(before, after)
+	}
+}
+
+func TestDetailReaderResizeAtEnd(t *testing.T) {
+	for _, paragraphs := range []int{sampleCount8, sampleCount30} {
+		tt, v := introBeforeOpen(t, strings.Repeat(introSampleEnglish+introParagraph, paragraphs), &introMock{})
+		tt.SetScale(testRatio1p5)
+		tt.Resize(minimumWindowWidth, minimumWindowHeight)
+		cards := sampleCards(singleItem)
+		card := &cards[firstIndex]
+		card.RepositoryID = sampleID42
+		v.cards.Set(cards)
+		v.inspecting.Set(appInspection{id: card.ID})
+		tt.Frame()
+		tt.Advance(time.Second)
+		dialog, _ := tt.AccessByRole(ui.RoleDialog, emptyString)
+		version, _ := tt.Find(v.tr(keyDetailVersion)())
+		tt.Scroll(ui.Point{X: dialog.Bounds.X + dialog.Bounds.W - readingDialogInset + scrollTrack*ratio0p5, Y: version.Center().Y}, dip0, testDIP5000)
+		tt.Frame()
+		tt.Advance(time.Second)
+		first, ok := tt.Find(introSampleEnglish)
+		if !ok {
+			t.Fatal(tt.Texts())
+		}
+		tt.Scroll(first.Center(), dip0, testDIP5000)
+		tt.Frame()
+		tt.Advance(time.Second)
+		end, ok := tt.Find(introSampleEnglish)
+		if !ok || end.Y >= first.Y {
+			t.Fatal(paragraphs, first, end)
+		}
+		toolbar, _ := tt.Find(v.tr(keyIntro)())
+		tt.Resize(minimumWindowWidth, testDIP1080)
+		tt.Frame()
+		tt.Advance(time.Second)
+		tt.Resize(minimumWindowWidth, minimumWindowHeight)
+		tt.Frame()
+		tt.Advance(time.Second)
+		if restored, ok := tt.Find(v.tr(keyIntro)()); !ok || restored.Y != toolbar.Y {
+			t.Error(paragraphs, toolbar, restored)
+		}
+		for _, switchTab := range []bool{false, true} {
+			tt.Resize(testDIP1920, testDIP1080)
+			tt.Frame()
+			tt.Advance(time.Second)
+			if switchTab {
+				click(t, tt, v.tr(keyReleaseAssets)())
+			}
+			tt.Resize(minimumWindowWidth, minimumWindowHeight)
+			tt.Frame()
+			tt.Advance(time.Second)
+			if switchTab {
+				click(t, tt, v.tr(keyAppDetails)())
+				tt.Advance(time.Second)
+			}
+			if restored, ok := tt.Find(introSampleEnglish); !ok || restored.Y != end.Y {
+				t.Error(paragraphs, switchTab, end, restored)
+			}
+		}
 	}
 }
 
@@ -767,68 +943,64 @@ func TestArtLeaseCleanup(t *testing.T) {
 }
 
 const (
-	cardCount14                                 = 14
-	cardCount150                                = 150
-	fileFile0000Zip                             = "file-0000.zip"
-	fileFile04DZip                              = "file-%04d.zip"
-	fileFile0999Zip                             = "file-0999.zip"
-	formatCategoryCounts0F                      = "category-counts-%.0f"
-	formatHeading03D                            = "Heading%03d"
-	formatHeading03DNNLine03                    = "## Heading%03d\n\nLine%03d\n\n"
-	msgAnchorMissing                            = "anchor missing"
-	msgBitmapRetainedAfterLeavingLibrary        = "bitmap retained after leaving library"
-	msgBoxDidNotClear                           = "box did not clear"
-	msgCancelDispatchedDTimesBeforeConfirmation = "cancel dispatched %d times before confirmation"
-	msgCancelDispatchedOnPress                  = "cancel dispatched on press"
-	msgCancelFollowedPointerOutside             = "cancel followed pointer outside"
-	msgCategoryDraftLost                        = "category draft lost"
-	msgCategorySearch                           = "category search"
-	msgEquivalentRepositoryNotRestored          = "equivalent repository not restored"
-	msgEscapeDidNotDismiss                      = "escape did not dismiss"
-	msgEscapeDidNotRestoreAssets                = "escape did not restore assets"
-	msgExpectedOnlyMountedRows                  = "expected only mounted rows"
-	msgFilenameDidNotSelect                     = "filename did not select"
-	msgFindCommand                              = "find command"
-	msgFindDidNotIsolateLastRow                 = "find did not isolate last row"
-	msgHiddenSearchActivated                    = "hidden search activated"
-	msgIncorrectResults                         = "incorrect results"
-	msgInitialSelection                         = "initial selection"
-	msgInputLost                                = "input lost"
-	msgLeaseRetainedAfterLeavingLibrary         = "lease retained after leaving library"
-	msgMisalignedCounts                         = "misaligned counts"
-	msgMissingCancel                            = "missing cancel"
-	msgMissingCount                             = "missing count"
-	msgMovedDuringRefresh                       = "moved during refresh"
-	msgNoConfirmation                           = "no confirmation"
-	msgNoRange                                  = "no range"
-	msgNotAllSelected                           = "not all selected"
-	msgNotesDidNotScrollToAVisible              = "notes did not scroll to a visible heading"
-	msgOldAssetsStillActive                     = "old assets still active"
-	msgOutsideClickDidNotDismissTheAdd          = "outside click did not dismiss the add form"
-	msgReadingPositionLost                      = "reading position lost"
-	msgRenameCommand                            = "rename command"
-	msgSearchDidNotTakeFocus                    = "search did not take focus"
-	msgSelectionReset                           = "selection reset"
-	msgStaleConfirmation                        = "stale confirmation"
-	msgSwitchLabelInactive                      = "switch label inactive"
-	msgTextSelectionStolen                      = "text selection stolen"
-	sample258Abc                                = "#258abc"
-	sampleCompiler                              = "Compiler"
-	sampleDifferentThing                        = "different/thing"
-	sampleKFGJ                                  = " KFGJ "
-	sampleKaifagongju                           = "kaifagongju"
-	sampleNothingHere                           = "nothing-here"
-	sampleObsolete                              = "obsolete"
-	sampleResourcesTitle                        = "Resources"
-	sampleTestNotes                             = "Test notes"
-	sampleTestrepo                              = "testrepo"
-	text10                                      = "10"
-	text14                                      = "14"
-	text0999                                    = "0999"
-	text开发                                      = "开发"
-	text开发工具                                    = "开发工具"
-	text待保存                                     = "待保存"
-	urlGithubComJqlangJqIssues                  = "https://github.com/jqlang/jq/issues"
-	urlGithubComJqlangJqReleasesDownload        = "https://github.com/jqlang/jq/releases/download/v2/windows.zip"
-	urlGithubComORReleasesDownloadInteraction   = "https://github.com/o/r/releases/download/v2/windows.zip"
+	cardCount14                               = 14
+	cardCount150                              = 150
+	fileFile0000Zip                           = "file-0000.zip"
+	fileFile04DZip                            = "file-%04d.zip"
+	fileFile0999Zip                           = "file-0999.zip"
+	formatCategoryCounts0F                    = "category-counts-%.0f"
+	formatHeading03D                          = "Heading%03d"
+	formatHeading03DNNLine03                  = "## Heading%03d\n\nLine%03d\n\n"
+	msgAnchorMissing                          = "anchor missing"
+	msgBitmapRetainedAfterLeavingLibrary      = "bitmap retained after leaving library"
+	msgBoxDidNotClear                         = "box did not clear"
+	msgCancelDispatchedOnPress                = "cancel dispatched on press"
+	msgCancelFollowedPointerOutside           = "cancel followed pointer outside"
+	msgCategoryDraftLost                      = "category draft lost"
+	msgCategorySearch                         = "category search"
+	msgEquivalentRepositoryNotRestored        = "equivalent repository not restored"
+	msgEscapeDidNotRestoreAssets              = "escape did not restore assets"
+	msgExpectedOnlyMountedRows                = "expected only mounted rows"
+	msgFilenameDidNotSelect                   = "filename did not select"
+	msgFindCommand                            = "find command"
+	msgFindDidNotIsolateLastRow               = "find did not isolate last row"
+	msgHiddenSearchActivated                  = "hidden search activated"
+	msgIncorrectResults                       = "incorrect results"
+	msgInitialSelection                       = "initial selection"
+	msgInputLost                              = "input lost"
+	msgLeaseRetainedAfterLeavingLibrary       = "lease retained after leaving library"
+	msgMisalignedCounts                       = "misaligned counts"
+	msgMissingCancel                          = "missing cancel"
+	msgMissingCount                           = "missing count"
+	msgMovedDuringRefresh                     = "moved during refresh"
+	msgNoRange                                = "no range"
+	msgNotAllSelected                         = "not all selected"
+	msgNotesDidNotScrollToAVisible            = "notes did not scroll to a visible heading"
+	msgOldAssetsStillActive                   = "old assets still active"
+	msgOutsideClickDidNotDismissTheAdd        = "outside click did not dismiss the add form"
+	msgReadingPositionLost                    = "reading position lost"
+	msgRenameCommand                          = "rename command"
+	msgSearchDidNotTakeFocus                  = "search did not take focus"
+	msgSelectionReset                         = "selection reset"
+	msgSwitchLabelInactive                    = "switch label inactive"
+	msgTextSelectionStolen                    = "text selection stolen"
+	sample258Abc                              = "#258abc"
+	sampleCompiler                            = "Compiler"
+	sampleDifferentThing                      = "different/thing"
+	sampleKFGJ                                = " KFGJ "
+	sampleKaifagongju                         = "kaifagongju"
+	sampleNothingHere                         = "nothing-here"
+	sampleObsolete                            = "obsolete"
+	sampleResourcesTitle                      = "Resources"
+	sampleTestNotes                           = "Test notes"
+	sampleTestrepo                            = "testrepo"
+	text10                                    = "10"
+	text14                                    = "14"
+	text0999                                  = "0999"
+	text开发                                    = "开发"
+	text开发工具                                  = "开发工具"
+	text待保存                                   = "待保存"
+	urlGithubComJqlangJqIssues                = "https://github.com/jqlang/jq/issues"
+	urlGithubComJqlangJqReleasesDownload      = "https://github.com/jqlang/jq/releases/download/v2/windows.zip"
+	urlGithubComORReleasesDownloadInteraction = "https://github.com/o/r/releases/download/v2/windows.zip"
 )

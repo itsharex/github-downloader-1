@@ -94,21 +94,26 @@ func (i *Icons) local(ctx context.Context, id int64, repo string) ([]byte, error
 	return m.PNG, nil
 }
 
+// ClearLocal lets the caller resolve automatic artwork with the current catalog.
+func (i *Icons) ClearLocal(ctx context.Context, id int64, repo string) error {
+	return i.db.Put(ctx, fmt.Sprintf(localIconKeyFormat, id), localIcon{Repo: repo})
+}
+
 // SetLocal stores a normalized user choice outside the disposable network
 // cache. Passing nil restores the previously discovered image, if any.
 func (i *Icons) SetLocal(ctx context.Context, id int64, repo string, data []byte) ([]byte, error) {
-	var err error
-	if data != nil {
-		data, err = Thumbnail(data)
-		if err != nil {
+	if data == nil {
+		if err := i.ClearLocal(ctx, id, repo); err != nil {
 			return nil, err
 		}
+		return i.Load(ctx, id, repo)
+	}
+	data, err := Thumbnail(data)
+	if err != nil {
+		return nil, err
 	}
 	if err = i.db.Put(ctx, fmt.Sprintf(localIconKeyFormat, id), localIcon{repo, data}); err != nil {
 		return nil, err
-	}
-	if data == nil {
-		return i.Load(ctx, id, repo)
 	}
 	return data, nil
 }
@@ -128,14 +133,11 @@ func (i *Icons) load(ctx context.Context, id int64, repo string, projectOnly boo
 	if local, err := i.local(ctx, id, repo); local != nil || err != nil {
 		return local, err
 	}
-	rec, data, err := i.cached(ctx, id, repo)
-	if projectOnly && rec.Embedded {
-		return nil, err
-	}
+	_, data, err := i.cached(ctx, id, repo, projectOnly)
 	return data, err
 }
 
-func (i *Icons) cached(ctx context.Context, id int64, repo string) (record iconRecord, imageData []byte, returnErr error) {
+func (i *Icons) cached(ctx context.Context, id int64, repo string, projectOnly bool) (record iconRecord, imageData []byte, returnErr error) {
 	var rec iconRecord
 	err := i.db.Get(ctx, fmt.Sprintf(iconKeyFormat, id), &rec)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -147,7 +149,7 @@ func (i *Icons) cached(ctx context.Context, id int64, repo string) (record iconR
 	if !strings.EqualFold(rec.Repo, repo) {
 		return iconRecord{}, nil, nil
 	}
-	if rec.Hash == emptyString {
+	if rec.Hash == emptyString || (projectOnly && rec.Embedded) {
 		return rec, nil, nil
 	}
 	f, err := os.Open(i.filename(id))
@@ -248,7 +250,7 @@ func (i *Icons) refresh(ctx context.Context, card Card, renderSVG SVGRenderer) (
 	if local, err := i.local(ctx, id, repo); local != nil || err != nil {
 		return local, retry, err
 	}
-	rec, old, err := i.cached(ctx, id, repo)
+	rec, old, err := i.cached(ctx, id, repo, false)
 	if err != nil {
 		return old, retry, err
 	}

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/lifei6671/github-downloader/internal/network"
@@ -15,6 +16,11 @@ import (
 )
 
 const (
+	marketWebBudget    = 15 * time.Second
+	marketTreeBudget   = 8 * time.Second
+	marketBlobURL      = catalogHost + ProjectCatalog + catalogPage
+	marketMarker       = "catalog-index.sha256-"
+	marketTreeFile     = "file"
 	marketBranch       = "catalog"
 	marketTreeURL      = catalogHost + ProjectCatalog + "/tree/" + marketBranch
 	marketBranchType   = "branch"
@@ -33,25 +39,44 @@ const (
 )
 
 func marketIdentity(b CatalogBinding) bool {
-	return b.RepoID == store.MarketRepository && b.OwnerID == store.MarketOwner && b.Name == ProjectCatalog
+	return b.RepoID == store.MarketRepository && b.OwnerID == store.MarketOwner && strings.EqualFold(b.Name, ProjectCatalog)
 }
 
-func marketCanRetry(ctx context.Context, err error) bool {
-	return ctx.Err() == nil && network.MarketFallback(err) && !errors.Is(err, ErrCatalogIdentity) && !errors.Is(err, ErrCatalog)
+type marketRef struct{ Name, RefType, CurrentOid string }
+type marketDirectory struct {
+	Items []struct{ Name, Path, ContentType string }
 }
 
-// Verify the public branch and both numeric identities before reading Raw.
-// Neither the repository identity nor the ref comes from a relay.
+var errMarketPageMissing = errors.New(marketPageMissing)
+
+// Both official views bind the directory to a public repository and branch.
+// Reserve time for the file view even if the directory view stalls.
 func (c CatalogReader) webMarket(ctx context.Context) (binding CatalogBinding, resultErr error) {
 	start := time.Now()
 	defer func() { network.RouteStep(ctx, network.MarketWebDone, start, resultErr) }()
 	ctx = network.WithRouteStage(ctx, network.MarketWeb)
-	ctx, cancel := context.WithTimeout(network.FirstHop(ctx), releaseTimeout)
+	ctx, cancel := context.WithTimeout(network.FirstHop(ctx), marketWebBudget)
 	defer cancel()
-	doc, err := (&Client{HTTP: c.HTTP}).readHTML(ctx, marketTreeURL)
+	first, stop := context.WithTimeout(ctx, marketTreeBudget)
+	binding, err := c.marketPage(first, marketTreeURL)
+	stop()
+	if err == nil || !network.RawFallback(ctx, err) || errors.Is(err, ErrCatalogIdentity) || errors.Is(err, ErrCatalog) {
+		return binding, err
+	}
+	if reason := network.TLSReason(err); reason != emptyString && reason != network.TLSTimeout && reason != network.TLSInterrupted {
+		return CatalogBinding{}, err
+	}
+	network.RouteFallback(ctx, err)
+	return c.marketPage(ctx, marketBlobURL)
+}
+
+func (c CatalogReader) marketPage(ctx context.Context, endpoint string) (CatalogBinding, error) {
+	client := Client{HTTP: c.HTTP}
+	doc, err := client.readHTML(ctx, endpoint)
 	if err != nil {
 		return CatalogBinding{}, err
 	}
+	var digest string
 	var commit string
 	var wrongRef bool
 	meta := make(map[string]string)
@@ -69,15 +94,43 @@ func (c CatalogReader) webMarket(ctx context.Context) (binding CatalogBinding, r
 			var data struct {
 				Payload struct {
 					CodeViewTreeRoute struct {
-						RefInfo struct{ Name, RefType, CurrentOid string }
+						RefInfo marketRef
+						Tree    marketDirectory
 					}
+					CodeViewBlobLayoutRoute struct {
+						RefInfo marketRef
+						Path    string
+					}
+					CodeViewFileTreeLayoutRoute struct{ FileTree map[string]marketDirectory }
 				}
 			}
 			if json.Unmarshal([]byte(nodeText(n)), &data) != nil {
 				return
 			}
-			ref := data.Payload.CodeViewTreeRoute.RefInfo
+			tree := data.Payload.CodeViewTreeRoute
+			ref, directory := tree.RefInfo, tree.Tree
+			if endpoint == marketBlobURL {
+				blob := data.Payload.CodeViewBlobLayoutRoute
+				if blob.Path != string(network.CatalogList) {
+					return
+				}
+				ref, directory = blob.RefInfo, data.Payload.CodeViewFileTreeLayoutRoute.FileTree[emptyString]
+			}
 			if ref.Name == marketBranch && ref.RefType == marketBranchType {
+				if commit != emptyString && commit != ref.CurrentOid {
+					wrongRef = true
+				}
+				for _, item := range directory.Items {
+					sum, ok := strings.CutPrefix(item.Name, marketMarker)
+					if !ok {
+						continue
+					}
+					decoded, err := hex.DecodeString(sum)
+					if err != nil || len(decoded) != sha256.Size || item.Name != item.Path || item.ContentType != marketTreeFile || digest != emptyString {
+						wrongRef = true
+					}
+					digest = sum
+				}
 				commit = ref.CurrentOid
 			} else if ref.Name != emptyString || ref.RefType != emptyString {
 				wrongRef = true
@@ -87,27 +140,70 @@ func (c CatalogReader) webMarket(ctx context.Context) (binding CatalogBinding, r
 	if wrongRef {
 		return CatalogBinding{}, ErrCatalog
 	}
-	if !ValidCommit(commit) || meta[metaRepoID] == emptyString || meta[metaOwnerID] == emptyString || meta[metaFullName] == emptyString || meta[metaPublic] == emptyString {
-		return CatalogBinding{}, errors.New(marketPageMissing)
+	// A partial page cannot override a conflicting identity already present.
+	expected := map[string]string{metaRepoID: strconv.Itoa(store.MarketRepository), metaOwnerID: strconv.Itoa(store.MarketOwner), metaFullName: ProjectCatalog, metaPublic: strconv.FormatBool(true)}
+	missing := !ValidCommit(commit)
+	for key, want := range expected {
+		if meta[key] == emptyString {
+			missing = true
+			continue
+		}
+		if meta[key] != want {
+			return CatalogBinding{}, ErrCatalogIdentity
+		}
 	}
-	if meta[metaRepoID] != strconv.Itoa(store.MarketRepository) || meta[metaOwnerID] != strconv.Itoa(store.MarketOwner) || meta[metaFullName] != ProjectCatalog || meta[metaPublic] != strconv.FormatBool(true) {
-		return CatalogBinding{}, ErrCatalogIdentity
+	if missing {
+		return CatalogBinding{}, errMarketPageMissing
 	}
-	return CatalogBinding{RepoID: store.MarketRepository, OwnerID: store.MarketOwner, Name: ProjectCatalog, Commit: commit, Representation: CatalogMedia}, nil
+	return CatalogBinding{RepoID: store.MarketRepository, OwnerID: store.MarketOwner, Name: ProjectCatalog, Commit: commit, IndexSHA: digest, Representation: CatalogMedia}, nil
+}
+
+// MarketListIndex can also rediscover optional extensions after a client
+// upgrade on an unchanged commit. An absent index denotes a legacy source.
+func (c CatalogReader) MarketListIndex(ctx context.Context, commit string) ([]byte, error) {
+	if c.Market == nil || !ValidCommit(commit) {
+		return nil, ErrCatalog
+	}
+	ctx = network.WithRouteStage(network.MarketRequest(ctx), network.MarketIndex)
+	if c.Proof.Commit == commit && c.Proof.IndexSHA != emptyString {
+		return c.verifiedMetadata(ctx, commit, network.CatalogRootIndex, c.Proof.IndexSHA)
+	}
+	data, err := c.Market.CatalogIndex(ctx, commit)
+	return optionalRaw(ctx, data, err)
 }
 
 func (c CatalogReader) catalogData(ctx context.Context, b *CatalogFile, snapshot string) (result []byte, resultErr error) {
 	start := time.Now()
 	defer func() { network.RouteStep(ctx, network.MarketListDone, start, resultErr) }()
 	ctx = network.WithRouteStage(ctx, network.MarketList)
-	var expected string
-	if c.Market != nil {
-		raw, err := c.MarketIconIndex(ctx, b.Commit)
-		if err != nil && !marketCanRetry(ctx, err) {
-			return nil, err
+	if c.Market != nil || network.IsMarketRequest(ctx) {
+		var raw []byte
+		var err error
+		if c.Market != nil {
+			c.Proof = MarketProof{Commit: b.Commit, IndexSHA: b.IndexSHA}
+			raw, err = c.MarketListIndex(ctx, b.Commit)
+			if err != nil {
+				if b.SignedHead != emptyString || !network.RawFallback(ctx, err) || errors.Is(err, network.ErrMarketFile) {
+					return nil, err
+				}
+				network.RouteFallback(ctx, err)
+			}
 		}
-		network.RouteFallback(ctx, err)
-		if raw != nil && err == nil {
+		if raw == nil {
+			// Older publications may only have a digest in the artwork
+			// manifest. If unavailable, only official Raw can serve the list.
+			raw, err = c.MarketIconIndex(ctx, b.Commit)
+			if err != nil {
+				if c.Raw == nil || !network.MarketFallback(err) {
+					return nil, err
+				}
+				network.RouteFallback(ctx, err)
+			}
+			b.IconIndex = raw
+		} else {
+			b.CatalogIndex = raw
+		}
+		if raw != nil {
 			var index struct {
 				Version  int
 				ID       string `json:"catalog_id"`
@@ -116,34 +212,30 @@ func (c CatalogReader) catalogData(ctx context.Context, b *CatalogFile, snapshot
 			if json.Unmarshal(raw, &index) != nil || index.Version != marketIndexVersion || index.ID != store.MarketCatalog || index.Snapshot == emptyString {
 				return nil, ErrCatalog
 			}
-			b.IconIndex = raw
-			expected = index.Snapshot
-			if expected == snapshot {
+			if digest, err := hex.DecodeString(index.Snapshot); err != nil || len(digest) != sha256.Size {
+				return nil, ErrCatalog
+			}
+			if index.Snapshot == snapshot {
 				return nil, nil
 			}
-			data, err := c.Market.Catalog(ctx, b.Commit, expected)
-			if !marketFileCanRetry(ctx, err) {
-				return data, err
-			}
-			network.RouteFallback(ctx, err)
+			return c.Market.Catalog(ctx, b.Commit, index.Snapshot)
 		}
+		// A legacy publication can be read directly from its official
+		// commit. An unverified file is never forwarded to a relay.
+		if c.Raw == nil {
+			return nil, ErrCatalog
+		}
+		return c.rawJSON(ctx, b.Name, b.Commit, network.CatalogList, catalogLimit)
 	}
-	// No published index for ordinary subscriptions or legacy snapshots.
-	// Never retry an indexed Raw failure without its digest.
-	if expected == emptyString && c.Raw != nil {
+	// Ordinary subscriptions and publisher verification retain Contents.
+	if c.Raw != nil {
 		data, err := c.rawJSON(ctx, b.Name, b.Commit, network.CatalogList, catalogLimit)
-		if !marketFileCanRetry(ctx, err) {
+		if !network.RawFallback(ctx, err) || errors.Is(err, ErrCatalogIdentity) || errors.Is(err, ErrCatalog) {
 			return data, err
 		}
 		network.RouteFallback(ctx, err)
 	}
 	data, _, err := c.read(ctx, b.Name, catalogFile+b.Commit, CatalogBinding{})
-	if err == nil && expected != emptyString {
-		sum := sha256.Sum256(data)
-		if hex.EncodeToString(sum[:]) != expected {
-			return nil, network.ErrMarketFile
-		}
-	}
 	return data, err
 }
 

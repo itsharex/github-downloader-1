@@ -45,6 +45,7 @@ const (
 	introLinkEnd     = "](%s)"
 	introNoLink      = "()<> \t\r\n"
 	introSpaceRune   = ' '
+	introIndent      = " \t"
 	introAllMatches  = -1
 	introRootFile    = "README.md"
 	introAlign       = "align"
@@ -354,14 +355,23 @@ func inspectIntro(src string) ([]readme.Link, string) {
 
 func parseIntro(b readme.Book) *introDocument {
 	d := &introDocument{book: b}
-	if !readme.Markdown(b.Path) {
+	text := b.Text
+	if asciiDocument(b.Path) {
+		text = asciiMarkdown(text)
+	} else if !readme.Markdown(b.Path) {
 		for _, row := range strings.Split(b.Text, lineBreak) {
+			// Leading indentation must not turn escaped prose into a code
+			// block, where the Markdown parser would leave entities visible.
+			if row != emptyString && strings.ContainsRune(introIndent, rune(row[firstIndex])) {
+				d.raw(fmt.Sprintf(introEntity, row[firstIndex]))
+				row = row[singleItem:]
+			}
 			d.words(row)
 			d.raw(introParagraph)
 		}
 		return d
 	}
-	doc := parser.Parse(b.Text)
+	doc := parser.Parse(text)
 	src := doc.Source()
 	cursor := firstIndex
 	for i := singleItem; i < doc.Len(); i++ {

@@ -12,20 +12,22 @@ import (
 )
 
 const (
-	commitSHA        = "1234567890abcdef1234567890abcdef12345678"
-	validator        = `"version"`
-	retryDelay       = "120"
-	assetNumber      = "345678"
-	updatedAsset     = "345687"
-	sizeOne          = `"size":1`
-	sizeZero         = `"size":0`
-	newName          = "Changed"
-	marketParentData = `{"id":123456,"private":false,"full_name":"example-owner/example-app","language":"Go","stargazers_count":42}`
-	marketTestStars  = 42
-	marketTestLang   = "Go"
-	secondRepoID     = "123457"
-	secondRepoName   = "second-app"
-	rotationBudget   = 3
+	commitSHA         = "1234567890abcdef1234567890abcdef12345678"
+	validator         = `"version"`
+	retryDelay        = "120"
+	assetNumber       = "345678"
+	updatedAsset      = "345687"
+	sizeOne           = `"size":1`
+	sizeZero          = `"size":0`
+	newName           = "Changed"
+	marketParentData  = `{"id":123456,"private":false,"full_name":"example-owner/example-app","language":"Go","stargazers_count":42,"topics":["desktop-app"]}`
+	clearedParentData = `{"id":123456,"private":false,"full_name":"example-owner/example-app","language":null,"stargazers_count":0,"topics":[]}`
+	marketTestTopic   = "desktop-app"
+	marketTestStars   = 42
+	marketTestLang    = "Go"
+	secondRepoID      = "123457"
+	secondRepoName    = "second-app"
+	rotationBudget    = 3
 )
 
 type fixtureAPI struct {
@@ -68,6 +70,9 @@ func TestRotate(t *testing.T) {
 		t.Fatal(e)
 	}
 	info := b.Market[tree.Packages[zero].ID]
+	if old.Display[zero].Stats != nil {
+		t.Fatal(ErrVersion)
+	}
 	if info.Stars == nil || *info.Stars != marketTestStars || info.Language != marketTestLang || !info.Matches(tree.Packages[zero], old.Display[zero]) || len(info.Assets) == zero {
 		t.Fatal(info)
 	}
@@ -265,8 +270,174 @@ func bulkRotation(t *testing.T, count int) (Catalog, Tree, Batch, []string) {
 	return old, tree, Batch{SourceID: sampleID, Commit: commitSHA, StageChanges: true, Market: make(map[string]MarketApp)}, replies
 }
 
+func TestCatalogStatsRevalidatedTopics(t *testing.T) {
+	_, tree, _ := example(t)
+	tree.Schema = SchemaVersion
+	b := Batch{SourceID: sampleID, Commit: commitSHA}
+	poll, _ := fakePoll(http.StatusOK, marketParentData, latestBody, firstBody)
+	rows, state, err := tree.Rotate(t.Context(), poll, Catalog{}, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, data, err := tree.Build(rows, Catalog{}, newTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = state.Bind(old); err != nil {
+		t.Fatal(err)
+	}
+	state.Entries[zero].Due = zero
+	b.Previous = state
+	recheck, api := fakePoll(http.StatusNotModified, empty, empty, empty)
+	recheck.Now = poll.Now
+	rows, _, err = tree.Rotate(t.Context(), recheck, old, b)
+	if err != nil || !api.condition || rows.Rows[zero].Issue != empty {
+		t.Fatal(err, rows)
+	}
+	stats := rows.Rows[zero].Display.Stats
+	if stats == nil || len(stats.Topics) != one || stats.Topics[zero] != marketTestTopic {
+		t.Fatal(stats)
+	}
+	if _, same, err := tree.Build(rows, old, newTime); err != nil || !bytes.Equal(same, data) {
+		t.Fatal(err, rows)
+	}
+}
+
+func TestPublishedStatsStayOutsideCatalog(t *testing.T) {
+	_, tree, _ := example(t)
+	b := Batch{SourceID: sampleID, Commit: commitSHA, Stats: make(map[string]MarketStats), Market: make(map[string]MarketApp)}
+	id := tree.Packages[zero].ID
+	poll, _ := fakePoll(http.StatusOK, marketParentData, latestBody, firstBody)
+	rows, state, err := tree.Rotate(t.Context(), poll, Catalog{}, b)
+	if err != nil || poll.Requests != rotationBudget {
+		t.Fatal(err, poll.Requests)
+	}
+	old, data, err := tree.Build(rows, Catalog{}, newTime)
+	if err != nil || old.Schema != LegacySchemaVersion || old.Display[zero].Stats != nil {
+		t.Fatal(err, old.Schema)
+	}
+	s := b.Stats[id]
+	if !s.valid() || s.Checked >= b.Market[id].Checked || s.Topics == nil || len(*s.Topics) != one || (*s.Topics)[zero] != marketTestTopic {
+		t.Fatal(s)
+	}
+	if err = state.Bind(old); err != nil {
+		t.Fatal(err)
+	}
+	state.Entries[zero].Due = zero
+	b.Previous = state
+	clear(b.Stats)
+	recheck, api := fakePoll(http.StatusNotModified, empty, empty, empty)
+	recheck.Now = poll.Now
+	rows, _, err = tree.Rotate(t.Context(), recheck, old, b)
+	if err != nil || !api.condition || recheck.Requests != rotationBudget || rows.Rows[zero].Issue != empty || b.Stats[id].Checked <= s.Checked ||
+		b.Stats[id].Topics == nil || len(*b.Stats[id].Topics) != one || (*b.Stats[id].Topics)[zero] != marketTestTopic {
+		t.Fatal(err, b.Stats)
+	}
+	// A subsequent 200 clears all fields even if the release request fails.
+	clear(b.Stats)
+	clear(b.Market)
+	partial, _ := fakePoll(http.StatusOK, clearedParentData)
+	partial.Now = poll.Now
+	rows, _, err = tree.Rotate(t.Context(), partial, old, b)
+	s = b.Stats[id]
+	if err != nil || rows.Rows[zero].Issue != Retry || s.Stars == nil || *s.Stars != zero || s.Language != empty ||
+		s.Topics == nil || len(*s.Topics) != zero || len(b.Market) != zero {
+		t.Fatal(err, s, b.Market)
+	}
+	if _, same, err := tree.Build(rows, old, newTime); err != nil || !bytes.Equal(data, same) {
+		t.Fatal(err, rows)
+	}
+	clear(b.Stats)
+	unverified, _ := fakePoll(http.StatusOK, wrongBody)
+	unverified.Now = poll.Now
+	if _, _, err = tree.Rotate(t.Context(), unverified, old, b); err != nil || len(b.Stats) != zero {
+		t.Fatal(err, b.Stats)
+	}
+}
+
+func TestCatalogRepositoryStats(t *testing.T) {
+	_, tree, _ := example(t)
+	tree.Schema = SchemaVersion
+	poll, _ := fakePoll(http.StatusOK, marketParentData, latestBody, firstBody)
+	b := Batch{SourceID: sampleID, Commit: commitSHA}
+	result, _, err := tree.Rotate(t.Context(), poll, Catalog{}, b)
+	if err != nil || poll.Requests != rotationBudget {
+		t.Fatal(err, poll.Requests)
+	}
+	c, _, err := tree.Build(result, Catalog{}, newTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := c.Display[zero]
+	stats := d.Stats
+	if stats == nil || stats.Stars == nil || *stats.Stars != marketTestStars || stats.Language != marketTestLang ||
+		len(stats.Topics) != one || stats.Topics[zero] != marketTestTopic || stats.Checked >= d.Observed {
+		t.Fatal(stats)
+	}
+	// A change to repository statistics does not redate the release.
+	poll, _ = fakePoll(http.StatusOK, strings.Replace(marketParentData, marketTestLang, newName, one), latestBody, firstBody)
+	poll.Now = func() time.Time { return time.Now().Add(time.Hour) }
+	result, _, err = tree.Rotate(t.Context(), poll, c, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, _, err := tree.Build(result, c, newTime)
+	if err != nil || updated.Revision != c.Revision+one || updated.Display[zero].Observed != d.Observed ||
+		updated.Display[zero].Stats.Language != newName || updated.Display[zero].Stats.Checked == stats.Checked {
+		t.Fatal(err, updated.Revision)
+	}
+	for _, corrupt := range []func(*Catalog){
+		func(c *Catalog) { c.Schema = LegacySchemaVersion },
+		func(c *Catalog) { c.Display[zero].Stats.Stars = new(int64(-one)) },
+		func(c *Catalog) { c.Display[zero].Stats.Checked = empty },
+		func(c *Catalog) { c.Display[zero].Stats.Topics = []string{empty} },
+	} {
+		bad, err := Read(bytes.NewReader(marshal(t, c)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		corrupt(&bad)
+		if _, err = Read(bytes.NewReader(marshal(t, bad))); err == nil {
+			t.Fatal(ErrInvalid)
+		}
+	}
+}
+
+func TestCatalogParentSurvivesReleaseFailure(t *testing.T) {
+	old, tree, _ := example(t)
+	old.Schema, tree.Schema = SchemaVersion, SchemaVersion
+	poll, _ := fakePoll(http.StatusOK, marketParentData)
+	rows, _, err := tree.Rotate(t.Context(), poll, old, Batch{SourceID: sampleID, Commit: commitSHA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := rows.Rows[zero]
+	stats := row.Display.Stats
+	if row.Issue != Retry || stats == nil || stats.Language != marketTestLang ||
+		len(stats.Topics) != one || stats.Topics[zero] != marketTestTopic ||
+		row.Display.Observed != old.Display[zero].Observed || row.Display.releaseHash() != old.Display[zero].releaseHash() {
+		t.Fatal(row)
+	}
+}
+
 func TestBulkRotationPublishesOnce(t *testing.T) {
 	old, tree, b, replies := bulkRotation(t, bulkCount)
+	checkBulkRotation(t, old, tree, b, replies)
+}
+
+func TestBulkRotationSchemaUpgrade(t *testing.T) {
+	old, tree, b, replies := bulkRotation(t, bulkCount)
+	old.Packages = tree.publishedPackages()
+	for _, pkg := range old.Packages {
+		old.Display = append(old.Display, Display{ID: pkg.ID, Observed: newTime, Status: NoRelease, Profiles: []Result{}})
+	}
+	tree.Schema = SchemaVersion
+	checkBulkRotation(t, old, tree, b, replies)
+}
+
+func checkBulkRotation(t *testing.T, old Catalog, tree Tree, b Batch, replies []string) {
+	t.Helper()
+	b.Stats = make(map[string]MarketStats)
 	poll, api := fakePoll(http.StatusOK, replies...)
 	result, state, err := tree.Rotate(t.Context(), poll, old, b)
 	if err != nil || state.Pending != bulkCount-MaxBatch || poll.Requests != MaxBatch*rotationBudget || len(result.Rows) != zero {
@@ -283,6 +454,7 @@ func TestBulkRotationPublishesOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	clear(b.Market)
+	clear(b.Stats)
 	next, _ := fakePoll(http.StatusOK, api.queue...)
 	next.Now = poll.Now
 	result, state, err = tree.Rotate(t.Context(), next, old, b)
@@ -295,6 +467,13 @@ func TestBulkRotationPublishesOnce(t *testing.T) {
 	}
 	for i, pkg := range c.Packages {
 		app := b.Market[pkg.ID]
+		stats := b.Stats[pkg.ID]
+		if !stats.valid() || stats.Topics == nil || len(*stats.Topics) != one || (*stats.Topics)[zero] != marketTestTopic || stats.Checked >= app.Checked {
+			t.Fatal(pkg.ID, stats)
+		}
+		if c.Schema != tree.Schema || (c.Display[i].Stats != nil) != (tree.Schema == SchemaVersion) {
+			t.Fatal(pkg.ID, c.Schema, c.Display[i].Stats)
+		}
 		if app.Language != marketTestLang || app.Stars == nil || *app.Stars != marketTestStars || !app.Matches(pkg, c.Display[i]) || state.Entries[i].Staged != nil {
 			t.Fatal(pkg.ID)
 		}

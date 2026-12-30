@@ -121,12 +121,29 @@ func TestCatalogDigests(t *testing.T) {
 		if got.CatalogOrigin != sampleCatalogOrigin || got.ExpectedSHA256 != tc.expected || got.Verified() != (tc.official != emptyString) || got.CatalogVerified() != (tc.expected != emptyString) {
 			t.Fatal(got)
 		}
-		if tc.expected != emptyString {
-			if err = os.WriteFile(path, []byte(testEvil), privateFileMode); err != nil {
-				t.Fatal(err)
-			}
-			if _, err = e.EnqueueBatch(ctx, filepath.Dir(path), []Selection{choice}); err == nil {
-				t.Fatal(choice)
+		// A damaged completed file must never satisfy the selection. Preserve
+		// the conflicting file and enforce the original checks on a fresh task.
+		dir := filepath.Dir(path)
+		if reused, err := e.EnqueueBatch(ctx, dir, []Selection{choice}); err != nil || reused.Skipped != singleItem {
+			t.Fatal(reused, err)
+		}
+		if err = os.WriteFile(path, []byte(testEvil), privateFileMode); err != nil {
+			t.Fatal(err)
+		}
+		next, err := e.EnqueueBatch(ctx, dir, []Selection{choice})
+		if err != nil || len(next.Added) != singleItem {
+			t.Fatal(tc, next, err)
+		}
+		copyTask := next.Added[firstIndex]
+		if copyTask.Path == path || copyTask.ExpectedSHA256 != tc.expected || copyTask.Resource.SHA256 != tc.official {
+			t.Fatal(tc, copyTask)
+		}
+		if err := e.RunQueued(ctx, copyTask.ID, nil); err != nil {
+			t.Fatal(err)
+		}
+		for file, want := range map[string]string{path: testEvil, copyTask.Path: testData} {
+			if data, err := os.ReadFile(file); err != nil || string(data) != want {
+				t.Fatal(file, data, err)
 			}
 		}
 	}

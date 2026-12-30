@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 
+	"golang.org/x/mod/semver"
+
 	"github.com/lifei6671/github-downloader/internal/downloader"
 	"github.com/lifei6671/github-downloader/internal/github"
 )
@@ -48,9 +50,13 @@ func (a *App) ClearDownloadRecords(ctx context.Context, records []downloader.Tas
 
 const executeBits = 0o111
 
+const changedDownloadMessage = "downloaded file has changed"
+
+var ErrDownloadChanged = errors.New(changedDownloadMessage)
+
 // OpenDownload is only called on an explicit open action. Windows ShellExecute
 // handles both executables (including installers) and associated documents.
-func OpenDownload(task downloader.Task, launch, open func(string) error) error {
+func OpenDownload(ctx context.Context, task downloader.Task, launch, open func(string) error) error {
 	if task.State != downloader.StateCompleted || !filepath.IsAbs(task.Path) {
 		return os.ErrInvalid
 	}
@@ -59,7 +65,24 @@ func OpenDownload(task downloader.Task, launch, open func(string) error) error {
 		return err
 	}
 	if !info.Mode().IsRegular() {
-		return os.ErrInvalid
+		return ErrDownloadChanged
+	}
+	size := task.Committed
+	if size == emptyCount && task.Resource.Size > emptyCount {
+		size = task.Resource.Size
+	}
+	digest := task.FileDigest()
+	if size > emptyCount || digest != emptyString {
+		// Opening may launch an executable. Verify the bytes again even if a
+		// view has recently inspected the same path.
+		var fresh downloader.LocalFiles
+		ok, err := fresh.Matches(ctx, task.Path, size, digest)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return ErrDownloadChanged
+		}
 	}
 	if runtime.GOOS != systemWindows && info.Mode()&executeBits != emptyCount {
 		if err := launch(task.Path); err == nil {
@@ -76,6 +99,27 @@ func (a *App) Recent(ctx context.Context) ([]string, error) {
 		return nil, nil
 	}
 	return list, err
+}
+
+// NewerMenuRelease only triggers verification. The official stable
+// endpoint (or the mixed channel's first page) determines the actual head.
+func NewerMenuRelease(candidate, head github.Release) bool {
+	if candidate.ID == unsetID || candidate.PublishedAt.IsZero() {
+		return false
+	}
+	if candidate.Tag == head.Tag {
+		return head.ID != unsetID && candidate.ID != head.ID && !head.PublishedAt.IsZero() && candidate.PublishedAt.After(head.PublishedAt)
+	}
+	// A maintainer can promote a newer maintenance release on an older
+	// version line, including a tag differing only in build metadata.
+	if !head.PublishedAt.IsZero() && !candidate.PublishedAt.Equal(head.PublishedAt) {
+		return candidate.PublishedAt.After(head.PublishedAt)
+	}
+	next, previous := github.ComparableTag(candidate.Tag), github.ComparableTag(head.Tag)
+	if semver.IsValid(next) && semver.IsValid(previous) {
+		return semver.Compare(next, previous) > equalOrder
+	}
+	return head.Tag == emptyString || candidate.PublishedAt.After(head.PublishedAt)
 }
 
 // MenuReleases uses the same notification as download completion. Reading

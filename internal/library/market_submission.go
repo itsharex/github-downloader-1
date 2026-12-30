@@ -23,8 +23,8 @@ func (i *Icons) SubmissionIcon(ctx context.Context, id int64, repo, branch strin
 	if err != nil || local != nil {
 		return emptyString, err
 	}
-	rec, data, err := i.cached(ctx, id, repo)
-	if err != nil || data == nil || rec.Embedded || rec.PendingImage || rec.Reason != emptyString ||
+	rec, data, err := i.cached(ctx, id, repo, true)
+	if err != nil || data == nil || rec.PendingImage || rec.Reason != emptyString ||
 		!iconRepo.MatchString(repo) || rec.Ref != branch || !submissionSegment.MatchString(branch) ||
 		rec.Path == emptyString || iconPath(repo, branch, rec.Path) != rec.Path {
 		return emptyString, err

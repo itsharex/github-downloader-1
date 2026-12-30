@@ -19,7 +19,17 @@ import (
 )
 
 func (v *desktopShell) downloadRelease(r github.Release, asset github.Asset) {
-	v.download(v.releaseResource(r, asset), asset.Name)
+	pick := v.releaseSelection(r, asset)
+	if pick.ExpectedSHA256 != emptyString {
+		v.downloadBatch([]downloader.Selection{pick})
+		return
+	}
+	v.download(pick.Resource, pick.Name)
+}
+
+// The inspector may retain a file after the library's catalog view changes.
+func (v *desktopShell) releaseSelection(r github.Release, asset github.Asset) downloader.Selection {
+	return downloader.Selection{Resource: v.releaseResource(r, asset), Name: asset.Name, ExpectedSHA256: asset.CatalogSHA256}
 }
 
 func (v *desktopShell) releaseResource(r github.Release, asset github.Asset) downloader.Resource {
@@ -313,7 +323,39 @@ const (
 	eventReleaseList = "release_list"
 )
 
-func (v *desktopShell) releaseMenu(trigger ui.Element, current func() github.Release, choice *app.SearchSelection, disabled func() bool, choose func(github.Release), failed func(error), placement ...ui.Placement) {
+func (v *desktopShell) releaseMenu(trigger ui.Element, current func() github.Release, choice *app.SearchSelection, disabled func() bool, choose func(github.Release), failed func(error), listed func(github.ReleaseListPage), wide func() bool) {
+	load := func(ctx context.Context, r github.Release, page, size int) (github.ReleaseListPage, error) {
+		if choice != nil {
+			return choice.Menu(ctx, page, size)
+		}
+		return v.app.MenuReleases(ctx, r.Owner, r.Repo, r.RepositoryID, page, size)
+	}
+	accept := func(list github.ReleaseListPage, err error) bool {
+		if choice != nil && v.projects.detail.Peek() != choice {
+			return false
+		}
+		if err != nil {
+			failed(err)
+			return false
+		}
+		if choice != nil && list.ConfirmedEmpty {
+			v.projects.detail.Set(nil)
+			v.projects.noRelease(choice)
+			return false
+		}
+		if listed != nil {
+			listed(list)
+		}
+		return true
+	}
+	v.releasePopover(trigger, current, disabled, choose, load, accept, wide)
+}
+
+// Each source owns its release policy. The popover owns pagination and
+// cancels page requests when the user closes it or leaves the repository.
+func (v *desktopShell) releasePopover(trigger ui.Element, current func() github.Release, disabled func() bool, choose func(github.Release),
+	load func(context.Context, github.Release, int, int) (github.ReleaseListPage, error),
+	accept func(github.ReleaseListPage, error) bool, wide func() bool) {
 	open := ui.NewSignal(false)
 	trigger.Disabled(func() bool { return v.app == nil || disabled() }).OnClick(func() { open.Set(!open.Peek()) })
 	// Loading the menu itself may update the tracked tag for this repository.
@@ -321,7 +363,7 @@ func (v *desktopShell) releaseMenu(trigger ui.Element, current func() github.Rel
 		r := current()
 		return v.page.Get() + singleSpace + r.Owner + pathSlash + r.Repo
 	}, func(_, _ string) { open.Set(false) })
-	ui.Popover(trigger, open, func(panel ui.Element) {
+	contents := func(panel ui.Element) {
 		panel.Style(menuPanel, detailPopup, s.Width(dip300), s.Gap(dip6))
 		r := current()
 		page := ui.NewSignal(firstMenuPage)
@@ -334,29 +376,16 @@ func (v *desktopShell) releaseMenu(trigger ui.Element, current func() github.Rel
 			ui.OnCleanup(cancel)
 			loading.Set(true)
 			v.work(func() {
-				var list github.ReleaseListPage
-				var err error
-				if choice != nil {
-					list, err = choice.Menu(ctx, n, size)
-				} else {
-					list, err = v.app.MenuReleases(ctx, r.Owner, r.Repo, r.RepositoryID, n, size)
-				}
+				list, err := load(ctx, r, n, size)
 				if err != nil && ctx.Err() == nil {
 					v.app.RecordEvent(eventReleaseList, err)
 				}
 				v.post(func() {
-					if ctx.Err() != nil || choice != nil && v.projects.detail.Peek() != choice {
+					if ctx.Err() != nil {
 						return
 					}
-					if err != nil {
+					if !accept(list, err) {
 						open.Set(false)
-						failed(err)
-						return
-					}
-					if choice != nil && list.ConfirmedEmpty {
-						open.Set(false)
-						v.projects.detail.Set(nil)
-						v.projects.noRelease(choice)
 						return
 					}
 					shown.Set(list)
@@ -372,7 +401,8 @@ func (v *desktopShell) releaseMenu(trigger ui.Element, current func() github.Rel
 			})
 		}, func() {
 			ui.Show(func() bool { return len(items.Get()) == emptyCount }, func() {
-				ui.Text(v.tr(keyReleaseNoVersions)).Style(captionStyle, s.Padding(dip16), s.Width(s.Fill), s.TextAlign(s.Center))
+				ui.Text(v.tr(keyReleaseNoVersions)).Hidden(func() bool { return shown.Get().More }).
+					Style(captionStyle, s.Padding(dip16), s.Width(s.Fill), s.TextAlign(s.Center))
 			}, func() {
 				count := len(items.Peek())
 				scroll := menuScroll(ui.ScrollView()).Style(s.Width(s.Fill), s.Height(float32(min(count, visibleReleaseRows)*dip34)))
@@ -406,7 +436,14 @@ func (v *desktopShell) releaseMenu(trigger ui.Element, current func() github.Rel
 				})
 			})
 		})
-	}, placement...)
+	}
+	ui.DynamicOn(wide, func(right bool) {
+		align := s.Start
+		if right {
+			align = s.End
+		}
+		ui.Popover(trigger, open, contents, ui.Placement{Side: ui.SideBottom, Align: align, Offset: dip5})
+	})
 }
 
 const (

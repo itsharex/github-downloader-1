@@ -277,6 +277,12 @@ func (a *changedTagAccount) Do(req *http.Request) (*http.Response, error) {
 }
 
 func TestRecycledBoundPathAfterTagChange(t *testing.T) {
+	for _, id := range []int64{unsetID, sampleID1} {
+		checkRecycledBoundPath(t, id)
+	}
+}
+
+func checkRecycledBoundPath(t *testing.T, id int64) {
 	ctx := t.Context()
 	l, _ := testLib(t)
 	a := &changedTagAccount{}
@@ -290,11 +296,17 @@ func TestRecycledBoundPathAfterTagChange(t *testing.T) {
 	}
 	a.repoBody = checkRecycledRepoBody
 	before := a.releases
-	if err := l.Check(ctx, schedule, true, sampleID1, nil); err != nil {
+	if err := l.Check(ctx, schedule, true, id, nil); err != nil {
 		t.Fatal(err)
 	}
+	// The single check detects a recycled repository before the tag probe.
+	// Batch checks can still detect it when the tag causes a full review.
+	wantProbes := singleItem
+	if id != unsetID {
+		wantProbes = emptyCount
+	}
 	cards, err := l.Cards(ctx, schedule)
-	if err != nil || len(cards) != singleItem || a.probes != singleItem || a.releases != before || cards[firstIndex].Problem != keyIdentityChanged || cards[firstIndex].Latest.Tag != emptyString {
+	if err != nil || len(cards) != singleItem || a.probes != wantProbes || a.releases != before || cards[firstIndex].Problem != keyIdentityChanged || cards[firstIndex].Latest.Tag != emptyString {
 		t.Fatal(err, a.probes, a.releases, before, cards)
 	}
 }

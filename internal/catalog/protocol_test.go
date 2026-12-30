@@ -72,7 +72,7 @@ func TestProtocol(t *testing.T) {
 		t.Fatal(ErrInvalid)
 	}
 	for i, mutate := range []func(*Catalog){
-		func(c *Catalog) { c.Schema++ }, func(c *Catalog) { c.Match++ }, func(c *Catalog) { c.Minimum = upper },
+		func(c *Catalog) { c.Schema = SchemaVersion + one }, func(c *Catalog) { c.Match++ }, func(c *Catalog) { c.Minimum = upper },
 		func(c *Catalog) { c.Display = nil }, func(c *Catalog) { c.Display = []Display{} },
 		func(c *Catalog) { c.Display[zero].Profiles[zero].Group = otherTag },
 		func(c *Catalog) {

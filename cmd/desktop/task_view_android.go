@@ -81,7 +81,7 @@ func (p *phone) taskHeader(row *ui.Signal[transferRow]) {
 			app.Role(ui.RoleButton).Label(p.tr(taskAppTitle)).Style(rowPress).OnClick(func() { p.details(pr.Get()) })
 		}
 		app.Children(func() {
-			ui.Image(func() ui.ImageSource { return pr.Get().icon }).Style(s.Width(logoSize), s.Height(logoSize), s.Radius(gap))
+			ui.Image(func() ui.ImageSource { return pr.Get().image() }).Style(s.Width(logoSize), s.Height(logoSize), s.Radius(gap))
 			ui.Column().Style(flex, s.Gap(apkGapXS)).Children(func() {
 				ui.Text(func() string { return pr.Get().name }).Style(appName).TruncateMiddle()
 				if t.Resource.Tag != emptyString {

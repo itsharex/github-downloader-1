@@ -188,17 +188,18 @@ func (p *phone) searchInitial(input *ui.Signal[string]) {
 	p.recentChips(func(term string) { view.Blur(); input.Set(term) })
 	p.searchGuide()
 	ui.Show(p.market.Get, func() {
-		ui.DynamicOn(p.catalog.Get, func(list *marketList) {
+		ui.Dynamic(func() {
+			list := p.catalog.Get()
 			var popular []*marketEntry
 			for _, entry := range list.entries {
-				if entry.apkCount > first && entry.project.stars != nil {
+				if entry.apkCount > first && entry.project.starCount() != nil {
 					popular = append(popular, entry)
 				}
 			}
 			if len(popular) == first {
 				return
 			}
-			slices.SortStableFunc(popular, func(a, b *marketEntry) int { return cmp.Compare(*b.project.stars, *a.project.stars) })
+			slices.SortStableFunc(popular, func(a, b *marketEntry) int { return cmp.Compare(*b.project.starCount(), *a.project.starCount()) })
 			ui.Text(p.tr(labelSearchPopular)).Style(settingHint, s.FontWeight(s.Semibold))
 			ui.Row().Style(line, s.Gap(apkGapSM), s.Wrap(true)).Children(func() {
 				for _, entry := range popular[:min(searchPopularCount, len(popular))] {
@@ -264,10 +265,15 @@ func (p *phone) searchResult(pr project, local *marketEntry) {
 		}
 		divider()
 		ui.Row().Style(line, s.Gap(smallGap)).Children(func() {
-			if pr.stars != nil {
+			ui.Show(func() bool { return pr.starCount() != nil }, func() {
 				iconGlyph(detailStarIcon, pad, transferAmber)
-				ui.Text(detailStars(*pr.stars)).Style(settingHint)
-			}
+				ui.Text(func() string {
+					if stars := pr.starCount(); stars != nil {
+						return detailStars(*stars)
+					}
+					return emptyString
+				}).Style(settingHint)
+			})
 			ui.Box().Style(flex)
 			p.marketDownload(pr, labelGet, iconDownloads)
 		})
@@ -349,7 +355,18 @@ func (p *phone) search(text string) {
 					if !refresh {
 						results = rows.Get()
 					}
+					localSignals := make(map[int64]marketSignals, len(p.catalog.Peek().entries))
+					for _, entry := range p.catalog.Peek().entries {
+						localSignals[entry.project.id] = entry.project.marketSignals
+					}
 					for _, entry := range res.Items {
+						if !res.FetchedAt.IsZero() {
+							observation := app.MarketStats{ID: entry.ID, FullName: entry.Owner + sep + entry.Repo, Language: entry.Language, LanguageAt: res.FetchedAt}
+							if entry.Stars != github.SearchStarsUnknown {
+								observation.Stars, observation.StarsAt = new(int64(entry.Stars)), res.FetchedAt
+							}
+							localSignals[entry.ID].accept(observation)
+						}
 						if !seen[entry.ID] {
 							seen[entry.ID] = true
 							results = append(results, entry)
@@ -418,8 +435,8 @@ func (p *phone) search(text string) {
 					}
 					pr := project{stars: stars, query: github.Query{Owner: e.Owner, Repo: e.Repo}, id: e.ID, name: projectLabel(e.Owner+sep+e.Repo, e.Repo), description: e.Description}
 					for _, item := range p.catalog.Get().entries {
-						if item.project.id == pr.id {
-							pr.icon = item.project.icon
+						if item.project.id == pr.id && strings.EqualFold(item.project.stats.Peek().FullName, e.Owner+sep+e.Repo) {
+							pr.marketSignals = item.project.marketSignals
 							pr.category = item.project.category
 							break
 						}

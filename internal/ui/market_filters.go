@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -115,10 +116,21 @@ func (d *catalogUI) browse() {
 			if byTarget {
 				d.refreshed.Get()
 			}
+			query := strings.ToLower(strings.TrimSpace(d.query.Get()))
 			for j := range view.Items {
 				i := cells[view.Items[j].Package.ID]
-				if !i.MatchesMarket(d.query.Get(), terms) {
-					continue
+				if !i.MatchesMarket(query, terms) {
+					id := i.Package.Repository.NumericID()
+					meta := d.repository(id).Metadata
+					if tracked := owned.Get()[id]; tracked != nil {
+						meta = tracked.Metadata
+					}
+					card := d.sharedCard(i, library.Card{Metadata: meta})
+					if !slices.ContainsFunc(card.Metadata.Topics, func(topic string) bool {
+						return strings.Contains(strings.ToLower(topic), query)
+					}) {
+						continue
+					}
 				}
 				if byTarget && !matchesTarget(&view.Items[j], i, system, cpu) {
 					continue

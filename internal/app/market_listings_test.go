@@ -14,6 +14,7 @@ import (
 
 	"github.com/lifei6671/github-downloader/internal/catalog"
 	"github.com/lifei6671/github-downloader/internal/github"
+	"github.com/lifei6671/github-downloader/internal/network"
 	"github.com/lifei6671/github-downloader/internal/store"
 )
 
@@ -27,9 +28,8 @@ const (
 	tomoruListed              = "2026-12-29T00:34:25Z"
 	baselineSize              = 525
 	legacyListings            = "market/listings"
-	listingTail               = "/contents/listings.json"
 	laterRevision             = listingBaselineRevision + wantCount3
-	listingSyncWindow         = listingSaveReserve + 500*time.Millisecond
+	listingSyncWindow         = marketMetadataSaveReserve + 500*time.Millisecond
 )
 
 func TestMarketListingHistory(t *testing.T) {
@@ -67,16 +67,21 @@ type listingHTTP struct {
 	*catalogHTTP
 	dates    []byte
 	requests int
+	stall    bool
 }
 
-func (r *listingHTTP) Do(req *http.Request) (*http.Response, error) {
-	if !strings.HasSuffix(req.URL.Path, listingTail) {
-		return r.catalogHTTP.Do(req)
+func (r *listingHTTP) RawCatalog(ctx context.Context, name, commit string, kind network.CatalogResource) (*http.Response, error) {
+	if kind != network.CatalogListings {
+		return r.catalogHTTP.RawCatalog(ctx, name, commit, kind)
 	}
-	if req.URL.RawQuery != marketRefQuery+strings.Repeat(r.sha, shaLength) || req.Header.Get(marketAccept) != github.CatalogMedia {
+	if name != github.ProjectCatalog || commit != strings.Repeat(r.sha, shaLength) {
 		return nil, github.ErrCatalog
 	}
 	r.requests++
+	if r.stall {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	status := http.StatusOK
 	if r.dates == nil {
 		status = http.StatusNotFound
@@ -151,7 +156,7 @@ func TestMarketListingAfterSnapshot(t *testing.T) {
 	updated := time.Unix(stamp, emptyCount).UTC()
 	future := updated.Add(time.Second)
 	r.dates = bytes.ReplaceAll(valid, []byte(updated.Format(time.RFC3339)), []byte(future.Format(time.RFC3339)))
-	if _, err := PrepareMarketSeed(ctx, github.CatalogReader{HTTP: r}); !errors.Is(err, catalog.ErrInvalid) {
+	if _, err := PrepareMarketSeed(ctx, fixtureReader(r)); !errors.Is(err, catalog.ErrInvalid) {
 		t.Error(err)
 	}
 	a, err := Open(ctx, t.TempDir(), true)
@@ -184,15 +189,8 @@ func TestMarketListingTimeoutPreservesCatalog(t *testing.T) {
 	mustCatalog(t, err)
 	defer a.Close()
 	r, id, stamp := listingFixture(t)
-	var stalled bool
-	a.catalog.reader = fakeAPI(func(req *http.Request) (*http.Response, error) {
-		if !strings.HasSuffix(req.URL.Path, listingTail) {
-			return r.Do(req)
-		}
-		stalled = true
-		<-req.Context().Done()
-		return nil, req.Context().Err()
-	})
+	r.stall = true
+	a.catalog.reader = r
 	// Simulate a first sync with little time left after the main download.
 	work, cancel := context.WithTimeout(ctx, listingSyncWindow)
 	defer cancel()
@@ -202,10 +200,10 @@ func TestMarketListingTimeoutPreservesCatalog(t *testing.T) {
 	mustCatalog(t, run.err)
 	view, err := a.MarketView(ctx, MarketCached)
 	mustCatalog(t, err)
-	if !stalled || len(view.Items) != singleItem || view.Listed[id] != emptyCount {
-		t.Fatal(stalled, view.Listed)
+	if r.requests != singleItem || len(view.Items) != singleItem || view.Listed[id] != emptyCount {
+		t.Fatal(r.requests, view.Listed)
 	}
-	a.catalog.reader = r
+	r.stall = false
 	view, err = a.MarketView(ctx, MarketRefresh)
 	mustCatalog(t, err)
 	if view.Listed[id] != stamp {
@@ -219,7 +217,7 @@ func TestMarketListingSkipsRequestDuringSaveReserve(t *testing.T) {
 	defer a.Close()
 	r, _, _ := listingFixture(t)
 	a.catalog.reader = r
-	ctx, cancel := context.WithTimeout(t.Context(), listingSaveReserve)
+	ctx, cancel := context.WithTimeout(t.Context(), marketMetadataSaveReserve)
 	defer cancel()
 	p, err := a.readSource(ctx, github.ProjectCatalog, store.CatalogSource{Enabled: true}, a.marketReader())
 	mustCatalog(t, err)
@@ -231,7 +229,7 @@ func TestMarketListingSkipsRequestDuringSaveReserve(t *testing.T) {
 func TestMarketListingOfflineSeed(t *testing.T) {
 	r, id, stamp := listingFixture(t)
 	ctx := t.Context()
-	data, err := PrepareMarketSeed(ctx, github.CatalogReader{HTTP: r})
+	data, err := PrepareMarketSeed(ctx, fixtureReader(r))
 	mustCatalog(t, err)
 	a, err := Open(ctx, t.TempDir(), true)
 	mustCatalog(t, err)

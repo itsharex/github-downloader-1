@@ -274,10 +274,11 @@ func TestProjectSearchCache(t *testing.T) {
 		return got
 	}
 	got := read(testSearchWord)
+	fetchedAt := got.FetchedAt
 	got.Items[firstIndex].Repo = emptyString
 	read(testSearchPlayer)
 	got = read(testSearchWord)
-	if got.Items[firstIndex].Repo != testSearchWord || s.calls.Load() != testSearchCount {
+	if fetchedAt.IsZero() || !got.FetchedAt.Equal(fetchedAt) || got.Items[firstIndex].Repo != testSearchWord || s.calls.Load() != testSearchCount {
 		t.Fatal(got, s.calls.Load())
 	}
 	s.generation.Add(singleItem)
@@ -538,12 +539,12 @@ func TestMobileSearchRestart(t *testing.T) {
 		mustCatalog(t, a.Store.SaveSearchPage(ctx, digest, saved, searchCacheLimit))
 		return saved.Saved
 	}
-	backdate(firstSearchPage, searchTTL-time.Minute)
+	fetchedAt := backdate(firstSearchPage, searchTTL-time.Minute)
 	backdate(testSearchCount, searchTTL-time.Minute)
 	mustCatalog(t, a.Close())
 	failure = context.DeadlineExceeded
 	a = open()
-	if page := read(firstSearchPage); !page.StaleAt.IsZero() || len(page.Items) != singleItem || page.Items[firstIndex].ID != testSearchProjectID {
+	if page := read(firstSearchPage); !page.FetchedAt.Equal(fetchedAt) || !page.StaleAt.IsZero() || len(page.Items) != singleItem || page.Items[firstIndex].ID != testSearchProjectID {
 		t.Fatal(page)
 	}
 	if page := read(testSearchCount); !page.StaleAt.IsZero() || len(page.Items) != emptyCount || calls != before {
@@ -555,7 +556,7 @@ func TestMobileSearchRestart(t *testing.T) {
 		failure = err
 		a = open()
 		before = calls
-		if page := read(firstSearchPage); !page.StaleAt.Equal(at) || len(page.Items) != singleItem || calls != before+singleItem {
+		if page := read(firstSearchPage); !page.FetchedAt.Equal(at) || !page.StaleAt.Equal(at) || len(page.Items) != singleItem || calls != before+singleItem {
 			t.Fatal(page, calls)
 		}
 		mustCatalog(t, a.Close())

@@ -138,6 +138,14 @@ func TestFailedRecordDiscardConfirmation(t *testing.T) {
 	if tt.HasText(v.tr(keyConfirmClearRecords)()) {
 		t.Fatal(tt.Texts())
 	}
+	click(t, tt, v.tr(keyRemoveRecord)())
+	updated := v.tasks.Peek()[firstIndex]
+	updated.Generation++
+	v.tasks.Set([]downloader.Task{updated})
+	tt.Frame()
+	if tt.HasText(v.tr(keyConfirmClearRecords)()) {
+		t.Fatal(tt.Texts())
+	}
 }
 
 func TestTaskRecordExit(t *testing.T) {

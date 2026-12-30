@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/netip"
+	"strings"
 	"sync"
 	"time"
 )
@@ -17,6 +18,10 @@ import (
 // RouteEvent contains only controlled codes and transport metadata, never
 // request URLs, headers, response bodies or raw error text.
 type RouteEvent struct {
+	API           APIAction   `json:"api,omitempty"`
+	Resource      apiResource `json:"resource,omitempty"`
+	Authenticated bool        `json:"authenticated,omitempty"`
+
 	DurationMS float64    `json:"duration_ms"`
 	ElapsedMS  float64    `json:"elapsed_ms"`
 	TCPMS      float64    `json:"tcp_ms,omitempty"`
@@ -41,66 +46,87 @@ type RouteEvent struct {
 	Retry      string     `json:"retry_reason,omitempty"`
 }
 
+type APIAction string
+
+const (
+	APISent    APIAction = "api_sent"
+	APIBlocked APIAction = "api_blocked"
+)
+
 type RouteStage string
 
 const (
-	MarketIdentity     RouteStage = "market_identity"
-	MarketRef          RouteStage = "market_ref"
-	MarketWeb          RouteStage = "market_web"
-	MarketIndex        RouteStage = "market_index"
-	MarketList         RouteStage = "market_list"
-	MarketIcons        RouteStage = "market_icons"
-	MarketCache        RouteStage = "market_unchanged"
-	MarketIconCache    RouteStage = "market_icons_cached"
-	MarketIconsDone    RouteStage = "market_icons_done"
-	MarketDone         RouteStage = "market_done"
-	MarketWebDone      RouteStage = "market_web_done"
-	MarketWebSkipped   RouteStage = "market_web_skipped"
-	MarketRelayWait    RouteStage = "market_relay_wait"
-	MarketRawDone      RouteStage = "market_raw_done"
-	MarketIdentityDone RouteStage = "market_identity_done"
-	MarketRefDone      RouteStage = "market_ref_done"
-	MarketIndexDone    RouteStage = "market_index_done"
-	MarketListDone     RouteStage = "market_list_done"
-	MarketLocal        RouteStage = "market_local_snapshot"
-	MarketFetch        RouteStage = "market_fetch"
-	MarketValidate     RouteStage = "market_validate"
-	MarketSave         RouteStage = "market_save"
-	MarketViewRead     RouteStage = "market_view"
-	MarketRepositories RouteStage = "market_repositories"
-	MarketReady        RouteStage = "market_list_ready"
-	MarketPresented    RouteStage = "market_ui_applied"
-	MarketIndexReuse   RouteStage = "market_index_reused"
-	MarketPartDone     RouteStage = "market_part_done"
-	MarketIconRead     RouteStage = "market_icons_read"
-	MarketIconVerify   RouteStage = "market_icons_validate"
-	MarketIconSave     RouteStage = "market_icons_save"
-	DownloadRequest    RouteStage = "download"
-	DownloadDone       RouteStage = "download_done"
-	routeHTTP                     = "http_%d"
-	routeNoRange                  = "range_unsupported"
-	routeBudget                   = "rate_limited"
-	routeProxyAuth                = "proxy_auth"
-	routeProxyConnect             = "proxy_connect"
-	routeProxyTunnel              = "proxy_tunnel"
-	routeProxyResponse            = "proxy_response"
-	routeInvalidFile              = "market_file_invalid"
-	routeDigest                   = "sha256_mismatch"
-	routeUnavailable              = "relay_unavailable"
-	routeBusy                     = "relay_busy"
-	routeWebCooling               = "market_web_cooldown"
-	routeExitChanged              = "exit_changed"
-	routeDial                     = "dial_failed"
-	routeIdle                     = "idle_timeout"
+	apiRepository RouteStage = "repository"
+	apiRelease    RouteStage = "release"
+	apiReadme     RouteStage = "readme"
+	apiAccount    RouteStage = "account"
+	apiOther      RouteStage = "api_other"
 )
 
-func routeReason(err error) string {
+const (
+	MarketIdentity        RouteStage = "market_identity"
+	MarketRef             RouteStage = "market_ref"
+	MarketWeb             RouteStage = "market_web"
+	MarketIndex           RouteStage = "market_index"
+	MarketList            RouteStage = "market_list"
+	MarketIcons           RouteStage = "market_icons"
+	MarketCache           RouteStage = "market_unchanged"
+	MarketIconCache       RouteStage = "market_icons_cached"
+	MarketIconsDone       RouteStage = "market_icons_done"
+	MarketDone            RouteStage = "market_done"
+	MarketWebDone         RouteStage = "market_web_done"
+	MarketStats           RouteStage = "market_stats"
+	MarketListings        RouteStage = "market_listings"
+	MarketAPILimited      RouteStage = "market_api_limited"
+	MarketRelayWait       RouteStage = "market_relay_wait"
+	MarketRawDone         RouteStage = "market_raw_done"
+	MarketIdentityDone    RouteStage = "market_identity_done"
+	MarketRefDone         RouteStage = "market_ref_done"
+	MarketIndexDone       RouteStage = "market_index_done"
+	MarketListDone        RouteStage = "market_list_done"
+	MarketLocal           RouteStage = "market_local_snapshot"
+	MarketFetch           RouteStage = "market_fetch"
+	MarketValidate        RouteStage = "market_validate"
+	MarketSave            RouteStage = "market_save"
+	MarketViewRead        RouteStage = "market_view"
+	MarketRepositories    RouteStage = "market_repositories"
+	MarketReady           RouteStage = "market_list_ready"
+	MarketPresented       RouteStage = "market_ui_applied"
+	MarketIndexReuse      RouteStage = "market_index_reused"
+	MarketPartDone        RouteStage = "market_part_done"
+	MarketIconRead        RouteStage = "market_icons_read"
+	MarketIconVerify      RouteStage = "market_icons_validate"
+	MarketIconSave        RouteStage = "market_icons_save"
+	DownloadRequest       RouteStage = "download"
+	DownloadDone          RouteStage = "download_done"
+	routeHTTP                        = "http_%d"
+	routeNoRange                     = "range_unsupported"
+	routeBudget                      = "rate_limited"
+	routeProxyAuth                   = "proxy_auth"
+	routeProxyConnect                = "proxy_connect"
+	routeProxyTunnel                 = "proxy_tunnel"
+	routeProxyResponse               = "proxy_response"
+	routeMarketAPIBlocked            = "market_api_blocked"
+	routeInvalidFile                 = "market_file_invalid"
+	routeDigest                      = "sha256_mismatch"
+	routeUnavailable                 = "relay_unavailable"
+	routeBusy                        = "relay_busy"
+	routeExitChanged                 = "exit_changed"
+	routeDial                        = "dial_failed"
+	routeIdle                        = "idle_timeout"
+)
+
+// RouteReason returns a safe diagnostic code without exposing raw error text.
+func RouteReason(err error) string {
 	if err == nil {
 		return emptyString
 	}
 	var status *StatusError
 	if reason := TLSReason(err); reason != emptyString {
 		return string(reason)
+	}
+	if reason := AddressReason(err); reason != emptyString {
+		return reason
 	}
 	switch {
 	case errors.As(err, &status):
@@ -119,14 +145,14 @@ func routeReason(err error) string {
 		return routeProxyResponse
 	case errors.Is(err, errMarketDigest):
 		return routeDigest
+	case errors.Is(err, ErrMarketAPI):
+		return routeMarketAPIBlocked
 	case errors.Is(err, ErrMarketFile):
 		return routeInvalidFile
 	case errors.Is(err, errNoAvailableRelay):
 		return routeUnavailable
 	case errors.Is(err, errRelayBusy):
 		return routeBusy
-	case errors.Is(err, errMarketWebCooling):
-		return routeWebCooling
 	case errors.Is(err, errExitChanged):
 		return routeExitChanged
 	}
@@ -184,7 +210,7 @@ func WithRouteStage(ctx context.Context, stage RouteStage) context.Context {
 // the replacement request actually starts.
 func RouteFallback(ctx context.Context, err error) {
 	if l := logFor(ctx); l != nil && l.next == emptyString {
-		l.next = routeReason(err)
+		l.next = RouteReason(err)
 		if l.next == codeRequestFailed && l.lastFailure != emptyString {
 			l.next = l.lastFailure
 		}
@@ -193,7 +219,7 @@ func RouteFallback(ctx context.Context, err error) {
 
 func RouteBodyFailure(ctx context.Context, err error) {
 	if l := logFor(ctx); l != nil {
-		l.next = routeReason(err)
+		l.next = RouteReason(err)
 		switch l.next {
 		case string(registryCanceled):
 			l.next = routeIdle
@@ -219,13 +245,13 @@ func RouteStep(ctx context.Context, stage RouteStage, start time.Time, err error
 }
 func RouteDuration(ctx context.Context, stage RouteStage, duration time.Duration, err error) {
 	if l := logFor(ctx); l != nil {
-		l.write(RouteEvent{ID: l.id, Task: l.task, Stage: stage, Failure: routeReason(err), DurationMS: milliseconds(duration), ElapsedMS: milliseconds(time.Since(l.origin)), Part: l.part})
+		l.write(RouteEvent{ID: l.id, Task: l.task, Stage: stage, Failure: RouteReason(err), DurationMS: milliseconds(duration), ElapsedMS: milliseconds(time.Since(l.origin)), Part: l.part})
 	}
 }
 
 func RouteResult(ctx context.Context, stage RouteStage, err error) {
 	if l := logFor(ctx); l != nil {
-		l.write(RouteEvent{ID: l.id, Task: l.task, Stage: stage, Failure: routeReason(err), Fallback: l.firstFallback != emptyString, Reason: l.firstFallback, DurationMS: milliseconds(time.Since(l.started)), ElapsedMS: milliseconds(time.Since(l.origin)), Part: l.part})
+		l.write(RouteEvent{ID: l.id, Task: l.task, Stage: stage, Failure: RouteReason(err), Fallback: l.firstFallback != emptyString, Reason: l.firstFallback, DurationMS: milliseconds(time.Since(l.started)), ElapsedMS: milliseconds(time.Since(l.origin)), Part: l.part})
 	}
 }
 
@@ -329,7 +355,7 @@ func recordDial(ctx context.Context, ip string, route AssetRoute, tun bool, err 
 	} else {
 		e.AttemptIP, e.TUN = ip, tun
 	}
-	e.Failure = routeReason(err)
+	e.Failure = RouteReason(err)
 	if e.Failure == codeRequestFailed {
 		e.Failure = routeDial
 	}
@@ -359,7 +385,7 @@ func (h *hopLog) finish(ctx context.Context, res *http.Response, err error) {
 		if errors.Is(err, context.Canceled) && context.Cause(ctx) == context.DeadlineExceeded {
 			err = context.DeadlineExceeded
 		}
-		e.Failure = routeReason(err)
+		e.Failure = RouteReason(err)
 	}
 	for i, a := range attempts {
 		if i == len(attempts)-lastIndexOffset && e.IP == emptyString && e.ProxyIP == emptyString && err != nil {
@@ -379,4 +405,71 @@ func (h *hopLog) finish(ctx context.Context, res *http.Response, err error) {
 		}
 	}
 	l.emit(e)
+}
+
+// SetAPILog observes actual request writes and local policy or budget refusals separately.
+// Events never contain the endpoint, account ID or authentication headers.
+func (s *Service) SetAPILog(write func(RouteEvent)) {
+	s.budget.mu.Lock()
+	defer s.budget.mu.Unlock()
+	s.budget.apiLog = write
+}
+
+func apiStage(req *http.Request) RouteStage {
+	ctx := req.Context()
+	if stage, _ := ctx.Value(routeStageKey{}).(RouteStage); stage != emptyString {
+		return stage
+	}
+	if readmeAttempt(ctx) {
+		return apiReadme
+	}
+	if resource := requestResource(ctx); resource != coreResource {
+		return RouteStage(resource)
+	}
+	path := req.URL.Path
+	switch {
+	case IsMarketRequest(ctx) && path == reposPath+ProjectCatalog+CatalogRefPath:
+		return MarketRef
+	case IsMarketRequest(ctx) && path == reposPath+ProjectCatalog:
+		return MarketIdentity
+	case path == userPath || path == starredAPIPath || path == rateLimitPath:
+		return apiAccount
+	case strings.HasPrefix(path, reposPath):
+		parts := strings.SplitN(path, slash, tagPathParts)
+		if len(parts) >= releasesPathParts && slash+parts[repositoryPathParts] == releasesPath {
+			return apiRelease
+		}
+		return apiRepository
+	default:
+		return apiOther
+	}
+}
+
+func (b *requestBudget) traceAPI(req *http.Request, blocked error) *http.Request {
+	b.mu.Lock()
+	write := b.apiLog
+	b.mu.Unlock()
+	if write == nil {
+		return req
+	}
+	ctx := req.Context()
+	event := RouteEvent{Stage: apiStage(req), Resource: requestResource(ctx), Authenticated: principal(ctx) != unsetID}
+	if l := logFor(ctx); l != nil {
+		event.ID, event.Task = l.id, l.task
+	} else {
+		event.ID = rand.Text()
+	}
+	if blocked != nil {
+		event.API, event.Failure = APIBlocked, RouteReason(blocked)
+		write(event)
+		return req
+	}
+	event.API = APISent
+	return req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		WroteRequest: func(info httptrace.WroteRequestInfo) {
+			if info.Err == nil {
+				write(event)
+			}
+		},
+	}))
 }

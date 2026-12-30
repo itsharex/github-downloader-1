@@ -2,8 +2,11 @@ package app
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -59,6 +62,10 @@ func (a *App) marketItem(ctx context.Context, c CatalogChoice) (selectedCatalog,
 	}
 	record := a.marketRecord(selected, p)
 	item.Market, item.assetConflict = record.info, record.assetConflict
+	if a.independentMarketStats(ctx, s) {
+		item.Market.Stars, item.Market.Language = nil, emptyString
+	}
+	item.useDisplayStats()
 	return selected, item, nil
 }
 
@@ -73,6 +80,10 @@ func (a *App) marketRecord(selected selectedCatalog, p catalog.Package) marketRe
 }
 
 type marketAssetChecksums map[string]catalog.Asset
+
+func retainsMarketDigest(prior, expected, official string) bool {
+	return prior == emptyString || strings.EqualFold(prior, expected) || strings.EqualFold(prior, official)
+}
 
 func marketChecksums(info catalog.MarketApp, repo catalog.Repository, r github.Release) marketAssetChecksums {
 	h := info.Release
@@ -116,15 +127,15 @@ func (a *App) addMarketAppLocked(ctx context.Context, c CatalogChoice) error {
 	if err != nil {
 		return err
 	}
-	p, info := item.Package, item.Market
-	stamp := item.Display.Observed
-	if info.Checked != emptyString {
-		stamp = info.Checked
-	}
-	checked, err := time.Parse(time.RFC3339, stamp)
-	if err != nil {
+	// Artwork is revocable. Never promote its display-only observations
+	// to repository metadata that can outlive the pack.
+	items := []CatalogItem{{Package: item.Package, Display: item.Display}}
+	items[firstIndex].useDisplayStats()
+	if err := a.loadStats(ctx, items, false); err != nil {
 		return err
 	}
+	item = items[firstIndex]
+	p := item.Package
 	id := p.Repository.NumericID()
 	cached, err := a.repositoryCache(ctx, []int64{id})
 	if err != nil {
@@ -132,14 +143,19 @@ func (a *App) addMarketAppLocked(ctx context.Context, c CatalogChoice) error {
 	}
 	meta := cached[id].Metadata
 	name := p.Repository.Owner + slash + p.Repository.Name
+	stats := item.Stats().WithLibrary(meta)
+	checked := stats.oldestObservation()
 	if meta.ID == unsetID {
 		meta = github.Repository{ID: id, FullName: name, Description: p.Description, FetchedAt: checked}
-	} else if meta.FullName != name {
-		// Public fields follow the repository ID. Validators belong to the old URL.
+	} else if meta.FullName != name || !stats.sameFields(meta) {
+		// A 304 would revalidate the original URL and body, not this merged copy.
 		meta.FullName = name
 		meta.ETag, meta.LastModified = emptyString, emptyString
+		if !checked.IsZero() && checked.Before(meta.FetchedAt) {
+			meta.FetchedAt = checked
+		}
 	}
-	meta = marketMetadata(meta, info, checked)
+	meta.Stars, meta.Language, meta.Topics = stats.Stars, stats.Language, stats.Topics
 	entry := store.StarEntry{ID: id, Repo: name, Metadata: meta, Fetched: meta.FetchedAt}
 	category := selected.bookmarkCategory(p.Category, a.Preferences().Language)
 	result, err := a.Store.ImportMarket(ctx, entry, category)
@@ -165,28 +181,60 @@ func (i *CatalogItem) MarketChecked() time.Time {
 	return checked
 }
 
+// MarketStatsChecked keeps older repository statistics independent of release freshness.
+func (i *CatalogItem) MarketStatsChecked() time.Time {
+	if !i.cachedStatsAt.IsZero() {
+		return i.cachedStatsAt
+	}
+	if i.Market.Stars != nil || i.Market.Language != emptyString {
+		checked, _ := time.Parse(time.RFC3339, i.Market.Checked)
+		return checked
+	}
+	return time.Time{}
+}
+
 // The catalog supplies the localized product copy. Keep repository data
 // intact when the publisher omits a field.
 func (i *CatalogItem) SharedCard(c library.Card) library.Card {
+	return i.SharedCardWithStats(c, MarketStats{})
+}
+
+func (i *CatalogItem) SharedCardWithStats(c library.Card, current MarketStats) library.Card {
 	c.DisplayName = i.Package.Name
-	c.Metadata = marketMetadata(c.Metadata, i.Market, i.MarketChecked())
+	stats := i.Stats()
+	if current.ID != unsetID && current.matches(i.Package.Repository) {
+		stats = stats.Merge(current)
+	}
+	c.Metadata = stats.RepositoryMetadata(c.Metadata)
 	if i.Package.Description != emptyString {
 		c.Metadata.Description = i.Package.Description
 	}
 	return c
 }
 
-// marketMetadata combines display fields without advancing the freshness of
+// RepositoryMetadata combines display fields without advancing the freshness of
 // the GitHub API cache. A missing field is not a zero star count.
-func marketMetadata(meta github.Repository, info catalog.MarketApp, checked time.Time) github.Repository {
-	newer := !meta.FetchedAt.After(checked)
-	if info.Stars != nil && (meta.Stars == nil || newer) {
-		meta.Stars = info.Stars
-	}
-	if info.Language != emptyString && (meta.Language == emptyString || newer) {
-		meta.Language = info.Language
-	}
+func (s MarketStats) RepositoryMetadata(meta github.Repository) github.Repository {
+	stats := s.WithLibrary(meta)
+	meta.Stars, meta.Language, meta.Topics = stats.Stars, stats.Language, stats.Topics
 	return meta
+}
+
+// WithLibrary selects the latest known value independently for each field.
+func (s MarketStats) WithLibrary(meta github.Repository) MarketStats {
+	if meta.Stars != nil && (s.Stars == nil || meta.FetchedAt.After(s.StarsAt)) {
+		s.Stars, s.StarsAt = meta.Stars, meta.FetchedAt
+	}
+	// A complete GitHub response can explicitly clear language. Legacy
+	// imports may have just a star count without ever observing language.
+	missingLanguage := meta.Language == emptyString && meta.Topics == nil && meta.DefaultBranch == emptyString
+	if !missingLanguage && (s.Language == emptyString && s.LanguageAt.IsZero() || meta.FetchedAt.After(s.LanguageAt)) {
+		s.Language, s.LanguageAt = meta.Language, meta.FetchedAt
+	}
+	if meta.Topics != nil && (s.Topics == nil || meta.FetchedAt.After(s.TopicsAt)) {
+		s.Topics, s.TopicsAt = meta.Topics, meta.FetchedAt
+	}
+	return s
 }
 
 // MarketAssets returns the complete snapshot candidates when available. The
@@ -228,13 +276,14 @@ func (a *App) EnqueueRelease(ctx context.Context, dir string, items []downloader
 	if len(items) == emptyCount || !RequiresMarketValidation(items[firstIndex].Resource) {
 		return a.Downloads.EnqueueBatch(ctx, dir, items)
 	}
+	checks := a.Downloads.CheckCompleted(ctx, items)
 	a.catalog.mu.Lock()
 	defer a.catalog.mu.Unlock()
 	checked, err := a.librarySnapshotSelections(ctx, view, items)
 	if err != nil {
 		return downloader.BatchResult{Failed: items}, err
 	}
-	result, err := a.Downloads.EnqueueBatch(ctx, dir, checked)
+	result, err := a.Downloads.EnqueueCheckedBatch(ctx, dir, checked, checks)
 	if len(result.Failed) != emptyCount {
 		// Validation may have upgraded an attachment to an official digest.
 		// Retry the original snapshot picks, even if validation reordered them.
@@ -281,8 +330,10 @@ func (a *App) librarySnapshotSelections(ctx context.Context, view *CatalogView, 
 		return nil, store.ErrCatalogStale
 	}
 	var choice CatalogChoice
+	var displayed catalog.MarketApp
 	for _, item := range view.Items {
 		if item.Package.Repository.NumericID() == first.RepositoryID {
+			displayed = item.Market
 			s := view.Binding
 			choice = CatalogChoice{SourceID: s.ID, Snapshot: s.Hash, Commit: s.Commit, PackageID: item.Package.ID, Hash: item.Package.Hash()}
 			break
@@ -317,6 +368,7 @@ func (a *App) librarySnapshotSelections(ctx context.Context, view *CatalogView, 
 	}
 	var ids []int64
 	var archives []downloader.Selection
+	original := make(map[int64]downloader.Selection, len(items))
 	for _, pick := range items {
 		r := pick.Resource
 		if r.RepositoryID != plan.RepoID || r.ReleaseID != plan.ReleaseID || r.Tag != plan.Tag || r.Prerelease != plan.Prerelease {
@@ -334,10 +386,27 @@ func (a *App) librarySnapshotSelections(ctx context.Context, view *CatalogView, 
 			return nil, catalog.ErrChanged
 		}
 		ids = append(ids, r.AssetID)
+		original[r.AssetID] = pick
 	}
 	checked, err := a.validatedCatalogSelections(ctx, plan, ids)
 	if err != nil {
 		return nil, err
+	}
+	// The library can supply just a resource and name. Check both the
+	// displayed observation and any explicit constraint on the original pick.
+	prior := marketChecksums(displayed, item.Package.Repository, plan.release())
+	for n := range checked {
+		current := &checked[n]
+		r := current.Resource
+		pick := original[r.AssetID]
+		if !retainsMarketDigest(pick.ExpectedSHA256, current.ExpectedSHA256, r.SHA256) {
+			return nil, catalog.ErrChanged
+		}
+		id := strconv.FormatInt(r.AssetID, catalogBase)
+		if f, ok := prior[id]; ok && f.Name == current.Name && f.Size == r.Size && !retainsMarketDigest(f.SHA, current.ExpectedSHA256, r.SHA256) {
+			return nil, catalog.ErrChanged
+		}
+		current.Redownload = pick.Redownload
 	}
 	return append(checked, archives...), nil
 }
@@ -396,6 +465,54 @@ func (a *App) checkMarketRelease(ctx context.Context, plan CatalogPlan, policy c
 	return a.GitHub.CheckRepositoryRelease(ctx, r, tag, mixed)
 }
 
+// Desktop tasks outlive subscription changes. Only recheck a catalog-only
+// checksum against the publication that supplied it, never a newer release.
+func (a *App) checkDesktopCatalogTask(ctx context.Context, t downloader.Task) error {
+	r := t.Resource
+	if t.ExpectedSHA256 == emptyString || strings.EqualFold(t.ExpectedSHA256, r.SHA256) {
+		return nil
+	}
+	var origin CatalogOrigin
+	if err := json.Unmarshal([]byte(t.CatalogOrigin), &origin); err != nil {
+		return err
+	}
+	if origin.Local || origin.Source != github.ProjectCatalog || origin.UUID != store.MarketCatalog {
+		return nil
+	}
+	s, err := a.Store.CatalogSource(ctx, origin.SourceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !s.IsMarket() || s.Commit != origin.Commit || s.Hash != origin.Snapshot {
+		return nil
+	}
+	if err := a.restoreLocalArtwork(ctx, s); err != nil {
+		return err
+	}
+	a.catalog.mu.Lock()
+	defer a.catalog.mu.Unlock()
+	choice := CatalogChoice{SourceID: s.ID, Commit: s.Commit, Snapshot: s.Hash, PackageID: origin.PackageID, Hash: origin.Hash, History: origin.History}
+	if choice.History != unsetID {
+		choice.HistoryTag = r.Tag
+	}
+	// The destination may have been renamed to resolve a file conflict.
+	u, err := url.Parse(r.URL)
+	if err != nil {
+		return downloader.ErrAssetChanged
+	}
+	plan := CatalogPlan{market: true, Origin: origin, Choice: choice, Provider: r.DigestSource, Owner: r.Owner, Repo: r.Repo,
+		RepoID: r.RepositoryID, ReleaseID: r.ReleaseID, Tag: r.Tag, Prerelease: r.Prerelease, observed: t.CreatedAt}
+	picks := []downloader.Selection{{Name: path.Base(u.Path), Resource: r, ExpectedSHA256: t.ExpectedSHA256}}
+	err = a.validateCatalogSelection(ctx, plan, picks)
+	if errors.Is(err, catalog.ErrChanged) {
+		return downloader.ErrAssetChanged
+	}
+	return err
+}
+
 // CheckMarketResume rechecks the open dialog against local data without
 // changing the saved task or relying on an earlier UI snapshot.
 func (a *App) CheckMarketResume(ctx context.Context, plan CatalogPlan, assetID int64, taskID string) error {
@@ -419,6 +536,30 @@ func (a *App) checkPendingResume(item downloader.Selection, taskID string) error
 		}
 	}
 	return downloader.ErrAssetChanged
+}
+
+// UpdatedMarketPlan returns a newer local observation of the displayed tag.
+// A one-click recommendation depends on the full set of assets, whereas a
+// manual selection only needs its chosen files to remain available.
+func (a *App) UpdatedMarketPlan(ctx context.Context, plan CatalogPlan) (*CatalogPlan, error) {
+	r, ok := a.GitHub.CachedRepositoryRelease(ctx, plan.Owner, plan.Repo, plan.RepoID, plan.Tag, false)
+	if !ok || !r.FetchedAt.After(plan.observed) {
+		return nil, ctx.Err()
+	}
+	if r.ID != plan.ReleaseID || r.Prerelease != plan.Prerelease || validatedMarketAssets(r) == nil {
+		return nil, catalog.ErrChanged
+	}
+	a.catalog.mu.Lock()
+	selected, item, err := a.marketItem(ctx, plan.Choice)
+	a.catalog.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	next, err := a.officialCatalogPlan(selected, item.Package, plan.Choice, r)
+	if err != nil {
+		return nil, err
+	}
+	return &next, nil
 }
 
 // An open plan can outlive a refresh in search, the library or the market.
@@ -495,20 +636,7 @@ func marketSnapshotRelease(item CatalogItem) (github.Release, error) {
 	if err != nil {
 		return github.Release{}, err
 	}
-	entries := item.MarketAssets()
-	if len(entries) == emptyCount {
-		// Older catalogs provide bounded samples rather than the complete release.
-		seen := map[string]bool{}
-		for _, profile := range item.Display.Profiles {
-			for _, sample := range profile.Assets {
-				if !seen[sample.ID] {
-					seen[sample.ID] = true
-					entries = append(entries, catalog.Asset{ID: sample.ID, Name: sample.Name, Size: sample.Size})
-				}
-			}
-		}
-	}
-	for _, asset := range entries {
+	for _, asset := range item.snapshotAssets() {
 		n, e := strconv.ParseInt(asset.ID, catalogBase, catalogBits)
 		if e != nil {
 			return github.Release{}, e
@@ -520,6 +648,25 @@ func marketSnapshotRelease(item CatalogItem) (github.Release, error) {
 		return github.Release{}, err
 	}
 	return p.Policy.Restrict(r)
+}
+
+// Preview and admission must agree on the bounded samples available when
+// the optional full file list is absent or has been rejected.
+func (item *CatalogItem) snapshotAssets() []catalog.Asset {
+	if entries := item.MarketAssets(); len(entries) != emptyCount {
+		return entries
+	}
+	var entries []catalog.Asset
+	seen := map[string]bool{}
+	for _, profile := range item.Display.Profiles {
+		for _, sample := range profile.Assets {
+			if !seen[sample.ID] {
+				seen[sample.ID] = true
+				entries = append(entries, catalog.Asset{ID: sample.ID, Name: sample.Name, Size: sample.Size})
+			}
+		}
+	}
+	return entries
 }
 
 // SnapshotComparison preserves the release identity without treating a

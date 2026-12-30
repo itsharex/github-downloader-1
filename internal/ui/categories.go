@@ -746,7 +746,7 @@ func (a *categoryUI) cardMenu(m *ui.MenuParts, c library.Card) {
 			OnClick(func() { a.submitToMarket(c) })
 	})
 	menuDivider(m)
-	menuDelete(m, v.tr(keyRemoveApp)()).OnClick(func() { v.inspecting.Set(appInspection{id: c.ID, remove: true}) })
+	menuDelete(m, v.tr(keyRemoveApp)()).OnClick(func() { v.removeApp(c.ID) })
 }
 
 func (a *categoryUI) selectCard(id int64, mods ui.Modifiers) {
