@@ -16,7 +16,7 @@
 
 ## 2. 当前流程中的问题
 
-依据[分发方案第 5.10 节](2026-12-15-package-distribution.md)和 [D4 验收记录](2026-12-18-package-distribution-d4-plan.md)，Star 仅作同等条件下的参考。本文沿用这一约束。
+依据[分发方案第 5.10 节](2026-12-15-package-distribution.md)和 [D4 验收记录](2026-12-18-package-distribution-d4-plan.md)，自动发现和 Issue 投稿先执行 500 Star 门槛。下文涉及低 Star 的比较仅适用于历史数据和离线样例，不授予投稿资格。
 
 在[软件源基线](https://github.com/lifei6671/github-downloader-registry/tree/59f3e79f53dde05adc33900f283a02d29d212268396704938407ff349c395bc0/automation)中，`candidates.py` 的 `prioritize` 优先考虑可映射分类、已有匹配或完整性标记、更新时间，最后比较是否达到 500 Star 和仓库 ID。搜索结果尚无四版匹配信息。`discover.py` 的 `collect` 每接纳一个待复核对象就扣一个投稿名额，名额用完即停止。只在最后给三条结果排序，无法发现稍后更值得审核的项目。
 
